@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 
 namespace DocxPrint;
@@ -7,7 +8,7 @@ public enum JobState { Pending, Printing, Done, Failed, Skipped }
 
 public sealed record JobUpdate(int Index, JobState State, int PageCount, TimeSpan Elapsed, string? Message);
 
-public readonly record struct PrintTask(int Index, string Path);
+public readonly record struct PrintTask(int Index, string Path, PrintRule? Rule = null);
 
 public sealed record PrintOptions(
     string PrinterName,
@@ -60,7 +61,7 @@ public static class PrintEngine
         try
         {
             var before = SnapshotWpsPids();
-            app = CreateApp(out var createdAt);
+            app = CreateApp(out _);
             var ownedPids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
 
             // 读不到文档数时按“用户正在使用”处理，宁可少杀也不误杀
@@ -85,86 +86,189 @@ public static class PrintEngine
 
                 var sw = Stopwatch.StartNew();
                 var pages = 0;
-                var printed = false;
                 string? error = null;
+                dynamic? doc = null;
 
-                for (var attempt = 1; attempt <= 2 && !printed && !ct.IsCancellationRequested; attempt++)
+                void CloseDoc()
                 {
-                    dynamic? doc = null;
+                    if (doc is null) return;
+                    try { doc.Close(0); } catch { }
+                    try { Marshal.FinalReleaseComObject((object)doc); } catch { }
+                    doc = null;
+                }
+
+                bool OpenDoc()
+                {
                     try
                     {
-                        progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
-                            attempt == 1 ? "正在送印…" : "重试一次…"));
-
                         watchdog.Beat();
                         doc = app!.Documents.Open(task.Path, false, true, false);   // ReadOnly，不动原文件
                         watchdog.Beat();
-
                         try
                         {
                             var p = (int)doc.ComputeStatistics(2);
                             if (p > 0) pages = p;
                         }
                         catch { }
-
                         watchdog.Beat();
-                        // PrintOut(Background, Append, Range, OutputFileName, From, To, Item, Copies, Pages)
-                        doc.PrintOut(false, false, 0, "", "", "", 0, opt.Copies, opt.Pages);
-                        watchdog.Beat();
-
-                        // 作业已交给后台：之后即使关闭文档失败也不能重打，否则会出两份
-                        printed = true;
-
-                        try { doc.Close(0); } catch { }
-                        try { Marshal.FinalReleaseComObject((object)doc); } catch { }
-                        doc = null;
+                        return true;
                     }
                     catch (Exception ex)
                     {
                         error = ex.Message;
-                        if (doc is not null)
-                        {
-                            try { doc.Close(0); } catch { }
-                            try { Marshal.FinalReleaseComObject((object)doc); } catch { }
-                        }
-
-                        // WPS 被看门狗杀掉后，后续调用全废——重启一个干净实例再试
-                        if (watchdog.Fired)
-                        {
-                            progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
-                                $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
-
-                            var restarted = RestartApp(app);
-                            if (restarted.App is null)
-                                throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
-
-                            app = restarted.App;
-                            preExistingDocs = 0;          // 重启后的实例是我们自己的
-                            watchdog.Arm(restarted.Pids, canKill: restarted.Pids.Count > 0);
-                            if (!TrySetPrinter(app, opt))
-                                throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
-                        }
+                        CloseDoc();
+                        return false;
                     }
                 }
 
-                if (printed)
+                void RestartIfNeeded()
                 {
-                    ok++;
-                    consecutiveFailures = 0;
-                    var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
-                    progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed,
-                        drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）"));
+                    if (!watchdog.Fired) return;
+
+                    progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
+                        $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
+
+                    var restarted = RestartApp(app);
+                    if (restarted.App is null)
+                        throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
+
+                    app = restarted.App;
+                    preExistingDocs = 0;          // 重启后的实例是我们自己的
+                    watchdog.Arm(restarted.Pids, canKill: restarted.Pids.Count > 0);
+                    if (!TrySetPrinter(app, opt))
+                        throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
                 }
-                else if (ct.IsCancellationRequested)
+
+                void ReportNoSegmentSent()
                 {
-                    skipped++;
-                    progress.Report(new JobUpdate(task.Index, JobState.Skipped, pages, sw.Elapsed, "已取消"));
-                }
-                else
-                {
+                    if (ct.IsCancellationRequested)
+                    {
+                        skipped++;
+                        progress.Report(new JobUpdate(task.Index, JobState.Skipped, pages, sw.Elapsed, "已取消"));
+                        return;
+                    }
+
                     failed++;
                     consecutiveFailures++;
                     progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed, error ?? "未知错误"));
+                    Thread.Sleep(500);
+                    if (consecutiveFailures >= 3)
+                        throw new InvalidOperationException("连续 3 份失败，已中止。请检查 WPS 是否正常、文件是否损坏。");
+                }
+
+                // 1) 打开文档、读页数（失败重试一次；WPS 卡死则重启后重试）
+                var opened = false;
+                for (var attempt = 1; attempt <= 2 && !opened; attempt++)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    error = null;
+                    progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
+                        attempt == 1 ? "正在送印…" : "重试一次…"));
+                    opened = OpenDoc();
+                    if (!opened) RestartIfNeeded();
+                }
+
+                if (!opened)
+                {
+                    ReportNoSegmentSent();
+                    continue;
+                }
+
+                // 2) 解析打印计划。校验失败属于规则/文档问题，不算 WPS 故障，不触发连续失败中止。
+                var plan = PrintPlanBuilder.Build(task.Rule, pages, opt.Copies, opt.Pages, out var planError);
+                if (plan is null)
+                {
+                    CloseDoc();
+                    failed++;
+                    progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed,
+                        planError ?? "打印计划无效"));
+                    continue;
+                }
+
+                // 停止在文件边界生效：还没送出第一段就取消，本行直接跳过
+                if (ct.IsCancellationRequested)
+                {
+                    CloseDoc();
+                    skipped++;
+                    progress.Report(new JobUpdate(task.Index, JobState.Skipped, pages, sw.Elapsed, "已取消"));
+                    continue;
+                }
+
+                // 3) 按计划顺序连续提交所有段；段间不等待、不检查取消（已开始的这份要送完）
+                var submitted = 0;
+                for (var s = 0; s < plan.Segments.Count; s++)
+                {
+                    var segment = plan.Segments[s];
+                    var sent = false;
+
+                    for (var attempt = 1; attempt <= 2 && !sent; attempt++)
+                    {
+                        if (doc is null)
+                        {
+                            error = null;
+                            if (!OpenDoc())
+                            {
+                                RestartIfNeeded();
+                                continue;
+                            }
+                        }
+
+                        try
+                        {
+                            progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
+                                attempt == 1 ? "正在送印…" : "重试一次…"));
+                            watchdog.Beat();
+
+                            // Phase 0 实测：WPS 的 PrintOut.Pages 参数不生效；只打某几页必须用 Range=3 + From/To。
+                            var (range, from, to) = MapPageRange(segment.Pages);
+                            // PrintOut(Background, Append, Range, OutputFileName, From, To, Item, Copies, Pages, PageType, PrintToFile)
+                            doc!.PrintOut(false, false, range, "", from, to, 0, segment.Copies, "", 0, false);
+                            watchdog.Beat();
+                            sent = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            error = ex.Message;
+                            CloseDoc();
+                            RestartIfNeeded();
+                        }
+                    }
+
+                    if (!sent) break;
+                    submitted++;
+                }
+
+                CloseDoc();
+
+                // 4) 一段都没送出
+                if (submitted == 0)
+                {
+                    ReportNoSegmentSent();
+                    continue;
+                }
+
+                // 已送出的段仍需等队列排空，保持与下一行串行
+                var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+
+                if (submitted == plan.Segments.Count)
+                {
+                    ok++;
+                    consecutiveFailures = 0;
+                    progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed,
+                        drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）"));
+                }
+                else
+                {
+                    // 部分送出：不自动重打整行（会重复已送出的封面），提示手动处理。
+                    failed++;
+                    consecutiveFailures++;
+                    var detail = plan.Segments.Count == 2 && submitted == 1
+                        ? "封面已送出，整份未送出"
+                        : $"已送出 {submitted}/{plan.Segments.Count} 段，后续未送";
+                    if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                    if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
+                    detail += "（请检查打印机/队列后手动补打）";
+                    progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed, detail));
                     Thread.Sleep(500);
                     if (consecutiveFailures >= 3)
                         throw new InvalidOperationException("连续 3 份失败，已中止。请检查 WPS 是否正常、文件是否损坏。");
@@ -179,6 +283,15 @@ public static class PrintEngine
         }
 
         return new PrintSummary(ok, failed, skipped, total.Elapsed);
+    }
+
+    /// <summary>把抽象页码范围映射成 WPS PrintOut 的 Range / From / To。</summary>
+    private static (int Range, string From, string To) MapPageRange(PageRange pages)
+    {
+        if (pages.Kind == PageRangeKind.All) return (0, string.Empty, string.Empty);
+        return (3,
+            pages.From.ToString(CultureInfo.InvariantCulture),
+            pages.To.ToString(CultureInfo.InvariantCulture));
     }
 
     private static HashSet<int> SnapshotWpsPids()
@@ -257,6 +370,7 @@ public static class PrintEngine
     /// 等队列排空。PrintOut 返回只代表"交给打印后台了"。刚送出时队列可能还没反映，
     /// 所以给 2.5s 宽限；取消时立即返回，避免卡在离线打印机上退不出去。
     /// 等待期间持续给看门狗心跳——等队列不是 COM 卡死，不能被误杀。
+    /// 注意：等的是本机整台打印机队列（含其他人的作业）；共享打印机/他机作业的边界见 README。
     /// </summary>
     private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog)
     {

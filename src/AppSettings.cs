@@ -5,7 +5,16 @@ namespace DocxPrint;
 public sealed class AppSettings
 {
     public string Printer { get; set; } = string.Empty;
+
+    /// <summary>日常整份打印的份数（顶部「份数」）。</summary>
     public int Copies { get; set; } = 1;
+
+    /// <summary>封面/内容分打模式：封皮份数（默认 4）。</summary>
+    public int CoverCopies { get; set; } = 4;
+
+    /// <summary>封面/内容分打模式：内容份数（默认 3）。</summary>
+    public int ContentCopies { get; set; } = 3;
+
     public int TimeoutSec { get; set; } = 180;
 
     /// <summary>单份多久没进展就认为 WPS 卡死（秒）。看门狗会重启 WPS 并重试这一份。</summary>
