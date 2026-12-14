@@ -12,7 +12,7 @@
     <AssemblyName>DocxPrint</AssemblyName>
     <RootNamespace>DocxPrint</RootNamespace>
 
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Product>文印助手</Product>
     <Description>Windows 下按队列批量打印 docx 的小工具</Description>
     <Company>文印助手</Company>
@@ -24,6 +24,7 @@
     <DebugType>none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup></Project>
+
 
 
 
