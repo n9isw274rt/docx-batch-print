@@ -36,6 +36,8 @@ public sealed class MainForm : Form
     private Task<PrintSummary>? _engineTask;
     private bool _running;
     private bool _updateCheckFailed;
+    private bool _updateChecking;
+    private System.Windows.Forms.Timer _updateTimer = null!;
     private bool _allowClose;
     private int _runTotal;
     private int _runDone;
@@ -49,6 +51,9 @@ public sealed class MainForm : Form
         RestoreWindow();
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)!; } catch { }
 
+        _updateTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        _updateTimer.Tick += (_, _) => { if (!_running) _ = CheckForUpdatesAsync(); };
+
         Shown += (_, _) => BeginInvoke(new Action(() =>
         {
             CleanupOldLogs();
@@ -56,6 +61,7 @@ public sealed class MainForm : Form
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
             _ = CheckForUpdatesAsync();
+            _updateTimer.Start();
         }));
     }
 
@@ -327,26 +333,34 @@ public sealed class MainForm : Form
         _btnAbout = NewButton("关于");
         _btnAbout.Click += (_, _) => { using var dlg = new AboutForm(); dlg.ShowDialog(this); };
 
+        // 始终可见，兼作手动“检查更新”的入口
         _lblUpdateStatus = new Label
         {
             AutoSize = true,
-            Visible = false,
-            ForeColor = SystemColors.GrayText,
+            Text = "检查更新",
+            ForeColor = UpdateAccent,
+            Cursor = Cursors.Hand,
             Margin = new Padding(2, 6, 8, 0),
         };
         _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
 
         var skipMenu = new ContextMenuStrip();
+        skipMenu.Items.Add("检查更新", null, (_, _) => { if (!_running) _ = CheckForUpdatesAsync(force: true); });
+        skipMenu.Items.Add(new ToolStripSeparator());
         skipMenu.Items.Add("跳过此版本", null, (_, _) =>
         {
-            if (_lblUpdateStatus.Tag is not UpdateInfo info || _lblUpdateStatus.Tag is null) return;
+            if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
             _cfg.SkippedVersion = info.Version.ToString();
             _cfg.Save();
             ClearPendingUpdate();
             SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
             Log($"已跳过版本 {info.Tag}。");
         });
-        skipMenu.Opening += (_, e) => e.Cancel = _lblUpdateStatus.Tag is not UpdateInfo;
+        skipMenu.Opening += (_, _) =>
+        {
+            foreach (ToolStripItem menuItem in skipMenu.Items)
+                if (menuItem.Text == "跳过此版本") menuItem.Enabled = _lblUpdateStatus.Tag is UpdateInfo;
+        };
         _lblUpdateStatus.ContextMenuStrip = skipMenu;
 
         _btnSettings = NewButton("设置");
@@ -822,6 +836,8 @@ public sealed class MainForm : Form
     /// </summary>
     private async Task CheckForUpdatesAsync(bool force = false)
     {
+        if (_updateChecking) return;
+        _updateChecking = true;
         try
         {
             if (!force && !_cfg.AutoCheckUpdate) return;
@@ -834,7 +850,13 @@ public sealed class MainForm : Form
             }
 
             var last = _cfg.LastUpdateCheckUtc;
-            if (!force && last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24) return;
+            if (!force && last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24)
+            {
+                // 节流期间保持一个可点的手动入口，但不要覆盖“已发现 / 已就绪”的提示
+                if (_pendingUpdate is null && _pendingZip is null)
+                    PostToUi(() => SetUpdateStatus("检查更新", UpdateAccent, clickable: true));
+                return;
+            }
 
             await Task.Delay(force ? TimeSpan.Zero : TimeSpan.FromSeconds(3)).ConfigureAwait(true);
 
@@ -861,7 +883,7 @@ public sealed class MainForm : Form
             var info = result.Info;
             if (info is null)
             {
-                PostToUi(() => SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText));
+                PostToUi(() => SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText, clickable: true));
                 return;
             }
 
@@ -888,6 +910,10 @@ public sealed class MainForm : Form
                 _lblUpdateStatus.Tag = null;
                 SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
             });
+        }
+        finally
+        {
+            _updateChecking = false;
         }
     }
 
@@ -1006,7 +1032,12 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
+        if (_lblUpdateStatus.Tag is not UpdateInfo info)
+        {
+            // 空闲状态（初始 / 已是最新 / 已跳过）：点一下就是手动检查
+            _ = CheckForUpdatesAsync(force: true);
+            return;
+        }
 
         using var dlg = new UpdateForm(info);
         dlg.ShowDialog(this);
@@ -1213,6 +1244,8 @@ public sealed class MainForm : Form
             _engineTask = null;
             _cts?.Dispose();
             _cts = null;
+            _updateTimer?.Stop();
+            _updateTimer?.Dispose();
             SetRunningUi(false);
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
@@ -1387,6 +1420,8 @@ public sealed class MainForm : Form
         {
             _cts?.Dispose();
             _cts = null;
+            _updateTimer?.Stop();
+            _updateTimer?.Dispose();
         }
         base.Dispose(disposing);
     }

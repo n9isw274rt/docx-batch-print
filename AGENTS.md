@@ -63,6 +63,7 @@ tools/make-icon.ps1   生成 src/app.ico
 6. **更新器必须从临时副本启动**，用 `ProcessStartInfo.ArgumentList` 传参（手工拼引号会被目录末尾反斜杠转义）。
 7. **从临时目录运行（如压缩包里直接双击）时禁用自动更新**，`IsRunningFromTemp` 判定。
 8. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
+9. **不要假设 exe 文件名叫 `DocxPrint.exe`**。用户直接运行下载的 `DocxPrint-vX.Y.Z-win-x64.exe` 很常见，更新器必须用当前进程的实际文件名（`Environment.ProcessPath`），否则会报「临时副本创建失败」。
 
 ## 仓库约定
 
@@ -88,4 +89,5 @@ tools/make-icon.ps1   生成 src/app.ico
 - 代码签名（当前未签名，SmartScreen 会拦）
 - 单元测试（尚未建立测试项目）
 - 少数低优先级问题：`Visible=false` 可能隐藏用户自己的 WPS 窗口；未处理异常弹框后继续运行；多屏恢复未 clamp 到工作区
+
 

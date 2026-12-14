@@ -48,8 +48,14 @@ public static class UpdateInstaller
         var sourceDir = args[1];
         var targetDir = args[2];
         var tempRoot = args[4];
+        var exeName = args.Length >= 6 ? args[5] : "DocxPrint.exe";
+        // 只接受纯文件名，防止参数被用来拼路径
+        if (string.IsNullOrEmpty(exeName) || exeName != Path.GetFileName(exeName) ||
+            exeName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return 5;
 
-        if (!File.Exists(Path.Combine(sourceDir, "DocxPrint.exe")))
+        var sourceExe = Path.Combine(sourceDir, "DocxPrint.exe");
+        if (!File.Exists(sourceExe))
             return 3;
 
         try
@@ -77,13 +83,19 @@ public static class UpdateInstaller
             var backup = Path.Combine(tempRoot, "backup");
             CopyDirectory(targetDir, backup);
 
+            void CopyUpdate()
+            {
+                CopyDirectory(sourceDir, targetDir, skipRootFile: "DocxPrint.exe");
+                File.Copy(sourceExe, Path.Combine(targetDir, exeName), overwrite: true);
+            }
+
             try
             {
                 for (var attempt = 0; attempt < 15; attempt++)
                 {
                     try
                     {
-                        CopyDirectory(sourceDir, targetDir);
+                        CopyUpdate();
                         break;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 14)
@@ -98,7 +110,8 @@ public static class UpdateInstaller
                 throw;
             }
 
-            var exe = Path.Combine(targetDir, "DocxPrint.exe");
+            var exe = Path.Combine(targetDir, exeName);
+            if (!File.Exists(exe)) throw new IOException("更新后的程序文件不存在：" + exeName);
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = targetDir, UseShellExecute = true });
             return 0;
         }
@@ -132,7 +145,7 @@ public static class UpdateInstaller
         catch { }
     }
 
-    private static void CopyDirectory(string source, string target)
+    private static void CopyDirectory(string source, string target, string? skipRootFile = null)
     {
         Directory.CreateDirectory(target);
 
@@ -141,8 +154,9 @@ public static class UpdateInstaller
 
         foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
         {
-            var dest = Path.Combine(target, Path.GetRelativePath(source, file));
-            File.Copy(file, dest, overwrite: true);
+            var rel = Path.GetRelativePath(source, file);
+            if (skipRootFile is not null && rel.Equals(skipRootFile, StringComparison.OrdinalIgnoreCase)) continue;
+            File.Copy(file, Path.Combine(target, rel), overwrite: true);
         }
     }
 
@@ -161,8 +175,11 @@ public static class UpdateInstaller
             var stage = Path.Combine(tempRoot, "app");
             CopyDirectory(AppContext.BaseDirectory, stage);
 
-            var exe = Path.Combine(stage, "DocxPrint.exe");
-            if (!File.Exists(exe)) { error = "临时副本创建失败。"; return false; }
+            // 程序可能被改成任意文件名（发布资产就是 DocxPrint-v1.2.0-win-x64.exe），不能写死 DocxPrint.exe
+            var exeName = Path.GetFileName(Environment.ProcessPath);
+            if (string.IsNullOrEmpty(exeName)) exeName = "DocxPrint.exe";
+            var exe = Path.Combine(stage, exeName);
+            if (!File.Exists(exe)) { error = $"临时副本创建失败（找不到 {exeName}）。"; return false; }
 
             // 用 ArgumentList 传参：BaseDirectory 末尾的反斜杠 + 手写引号会把引号转义掉
             var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = stage };
@@ -171,6 +188,7 @@ public static class UpdateInstaller
             psi.ArgumentList.Add(AppContext.BaseDirectory);
             psi.ArgumentList.Add(Environment.ProcessId.ToString());
             psi.ArgumentList.Add(tempRoot);
+            psi.ArgumentList.Add(exeName);
             Process.Start(psi);
             return true;
         }
@@ -181,3 +199,4 @@ public static class UpdateInstaller
         }
     }
 }
+
