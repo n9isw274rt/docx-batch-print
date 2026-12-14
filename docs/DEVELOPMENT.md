@@ -8,7 +8,8 @@
 src/
 ├─ Program.cs      入口：单实例互斥、DPI 设置、全局异常处理、--selftest 与更新器模式
 ├─ MainForm.cs     界面（纯代码构建，无 designer 文件）
-├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、卡死看门狗
+├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打（纯逻辑，可单测）
+├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、分段送印、卡死看门狗
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列
 ├─ UpdateService.cs  版本检查与更新包下载
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
@@ -67,6 +68,18 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 `PRINTER_CONTROL_PURGE` 属于打印机级操作，需要管理员权限（实测普通权限一律返回 5）。
 实现策略为：先尝试 PURGE，失败后逐条调用 `SetJob(JOB_CONTROL_CANCEL)`，
 可取消当前用户提交的作业，其余作业失败并如实报告。
+
+## 封面/内容分打（皮内打印）
+
+队列级打印模式：日常整份 / 封面内容分打（默认日常）。设计见 `docs/design/cover-content-print.md`，要点：
+
+- UI：顶部复选框 + 勾选后展开「封皮/内容」参数行；共享同一队列；`AppSettings` 保存 `CoverCopies` / `ContentCopies`；模式不持久化。
+- 规则：`PrintPlanBuilder`（`src/PrintPlan.cs`，纯逻辑）把 `PrintRule.Cover(P,N)` 编译成 `PrintSegment[]`：
+  `P > N` → `[第1页 × (P-N), 全部 × N]`；`P == N` → `[全部 × N]`；`P < N`、1 页文档 `P > N` 报错。
+- 引擎：每个任务先打开文档取页数 → 解析计划 → 两段连续 `PrintOut` → 最后等一次队列；停止只在文件边界生效；部分送出标失败、不自动重打整行；`--selftest` 的页码范围也走同一 `PageRange`。
+- **WPS 坑**：`PrintOut` 第 9 参 `Pages` 不生效；必须 `Range=3` + `From`/`To` 才能只打某几页（`MapPageRange`）。
+- 封面模式日志/tooltip：`封皮 P + 内容 N×(L-1) = 实际页数`；列表页数列仍是逻辑页数。
+- 测试：`tests/DocxPrint.Tests/PrintPlanTests.cs`；Phase 0 实测记录见设计文档 6.4；真实打印机单面物理顺序仍需真机验证（Xerox 离线时不得拿 priPrinter/PDF 冒充）。
 
 ## 共享打印机与打印队列
 
@@ -129,7 +142,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService.ParseVersion` 的版本解析，以及 `UpdateInstaller` 的更新包准备、更新器最小文件集、只替换主程序 exe / 备份还原和 `--apply-update` 参数校验。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService.ParseVersion` 的版本解析、`UpdateInstaller` 的更新包准备/替换/校验，以及 `PrintPlanBuilder` 的封面/内容分段、页数公式、页码范围解析与校验。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 

@@ -43,7 +43,8 @@ gh release edit v1.1.2 --repo n9isw274rt/docx-batch-print `
 src/                  全部代码（无第三方依赖）
   Program.cs          入口：--selftest、--apply-update、单实例互斥、DPI
   MainForm.cs         主界面 + 更新流程 + 设置/关于对话框调用
-  PrintEngine.cs      STA 打印引擎、卡死看门狗
+  PrintPlan.cs        打印规则与分段计划（日常/封面内容分打）
+  PrintEngine.cs      STA 打印引擎、分段送印、卡死看门狗
   Spooler.cs          winspool P/Invoke（枚举打印机、读队列、清空队列）
   UpdateService.cs    版本检查、下载、SHA256 校验
   UpdateInstaller.cs  就地更新（Prepare/Apply/临时目录清理）
@@ -70,6 +71,17 @@ tools/make-icon.ps1   生成 src/app.ico
 9. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
 10. **不要假设 exe 文件名叫 `DocxPrint.exe`**。用户直接运行下载的 `DocxPrint-vX.Y.Z-win-x64.exe` 很常见，更新器必须用当前进程的实际文件名（`Environment.ProcessPath`），安装后仍以同名文件重启。
 11. 启动时在后台清理 `%TEMP%\DocxPrint-update-*`：带 `app/` 的旧版整目录副本立即清掉；新版临时目录保留一天。清理必须跳过当前程序所在目录，且不能在 `--apply-update` 模式里执行（会删掉更新器自己）。
+
+## 封面/内容分打（皮内打印）约定
+
+- 这是**队列级打印模式**，不是每行方案：顶部复选框 `封面/内容分打`（默认不勾选）+ 勾选后展开的「封皮 P 份 / 内容 N 份」参数行；列表不加列、不加右键菜单、不加对话框，不做快捷预设按钮；日常模式沿用顶部「份数」。
+- 模式共享当前队列：切换不清空、不改顺序/状态；启动默认日常；封皮/内容份数随配置保存（默认 4/3）；打印中禁用模式/参数。
+- 规则固定：第 1 页封皮、`P >= N >= 1`、单面；`P > N` 时先加印第 1 页 `P-N` 份、再整份 `N` 份；`P == N` 等价整份。1 页文档在封面模式失败、不送印，其余继续；不做开始前整批预检；不支持同批混用模式/不同 P/N。
+- **WPS `PrintOut` 第 9 个参数 `Pages` 实测不生效**（`Pages="1"` 仍输出全部页）。页码范围必须用 `Range=3`（wdPrintFromTo）+ `From`/`To`；整份用 `Range=0`。映射集中在 `PrintEngine.MapPageRange`；`--selftest` 的页码范围字符串由 `PrintPlanBuilder` 解析成 `PageRange`。不要把旧 `Pages` 传参方式加回来。
+- 领域模型在 `src/PrintPlan.cs`：`PrintRule`（日常/封面）→ `PrintPlanBuilder` → `PrintPlan/PrintSegment`；引擎只认 `PrintPlan`，不知道“四皮三内/六皮三内”；不引入通用规则引擎。
+- 封面规则两段**连续提交、最后只等一次队列**；段间不等、不检查取消；部分送出（如封面已出、整份失败）标 `Failed`、写明已送出段数、**不自动重打整行**；停止在文件边界生效。
+- 封面模式完成后日志/tooltip 给出实际出纸页数（`封皮 P + 内容 N×(L-1)`）；「页数」列仍是文档逻辑页数。
+- 设计文档：`docs/design/cover-content-print.md`；Phase 0 结论、共享打印机边界都在里面。
 
 ## 共享打印机与队列约定（用户已确认，不要擅自“改进”）
 
@@ -106,7 +118,8 @@ tools/make-icon.ps1   生成 src/app.ico
 
 ## 已知未做的事（接手可从这里挑）
 
-- 只重打失败项 / 单行重打
+- 封面/内容分打：真实打印机单面物理顺序与并发作业插入表现尚未实测（当前 Xerox 离线；priPrinter/PDF 已验证分段与页数）；`Copies` 逐份真机行为待验
+- 只重打失败项 / 单行重打（注意：封面模式“部分送出”的行不能整行重打，会重复已送出的封面）
 - 按修改时间等其他列排序（目前只支持点「文件名」列排序）
 - 页数预统计、总行独立份数
 - 代码签名（当前未签名，SmartScreen 会拦）
