@@ -123,12 +123,15 @@ dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 
 ## 发布流程
 
+> **默认只在本地 commit，不自动 push。发版必须得到用户明确确认**；未确认时不要 `git tag`、不要 `git push`、不要创建 Release。
+
 1. 改 `src/DocxPrint.csproj` 的 `<Version>`
-2. 在 `CHANGELOG.md` 顶部「未发布」下写条目
+2. 在 `CHANGELOG.md` 顶部写条目
 3. 新建 `docs/release-notes/vX.Y.Z.md`
-4. 提交（`release: 文印助手 X.Y.Z`）→ `git tag vX.Y.Z` → `git push origin main --tags`
-5. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
-6. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
+4. 提交（`release: 文印助手 X.Y.Z`）→ 打 tag `vX.Y.Z`
+5. 仅在用户明确同意发版后：`git push origin main --tags`（同时推送 main 与 tag）
+6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
+7. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
 
 自包含包只在 `x.0.0` 由 workflow 自动附带。接手说明见根目录 `AGENTS.md`。
 

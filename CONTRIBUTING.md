@@ -4,7 +4,8 @@
 
 ## 提交
 
-- 直接提交到 `main`，提交后立即推送
+- 直接提交到 `main`，不开 PR、不开分支保护
+- **默认只在本地 commit，不自动 push**；只有用户/维护者明确要求“推送”或“发版”时，才执行 `git push` / 推送 tag
 - 提交信息格式：
 
   ```
@@ -18,6 +19,7 @@
 
 ## 版本与发布
 
+- **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release
 - SemVer：`vX.Y.Z`，tag 只从 `main` 打
 - 发布前必须同步：`<Version>`（csproj）、`CHANGELOG.md`、`docs/release-notes/vX.Y.Z.md`
 - tag 触发 `.github/workflows/release.yml`，产出单文件 exe 和 `SHA256SUMS.txt`

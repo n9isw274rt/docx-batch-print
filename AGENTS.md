@@ -22,13 +22,17 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 # 自检：无界面跑完整打印链路（先装 WPS，拿虚拟打印机试）
 DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
-# 提交（本仓库直接推 main，不开 PR）
-git add -A; git commit -m "fix: ..."; git push
+# 提交：默认只在本地 commit，不要自动 push
+git add -A; git commit -m "fix: ..."
 
-# 发版：改版本号 + 写 CHANGELOG + 写 release notes → 提交 → 打 tag
+# 只有用户明确要求“推送/发版”时才执行下面两步
+# git push origin main
+
+# 发版：得到明确发版指令后，改版本号 + 写 CHANGELOG + 写 release notes
+# → 提交 → 打 tag → 推送 main 与 tag
 git commit -am "release: 文印助手 1.1.2"
 git tag v1.1.2
-git push origin main --tags
+# git push origin main --tags
 gh release edit v1.1.2 --repo n9isw274rt/docx-batch-print `
   --notes-file docs/release-notes/v1.1.2.md --title "v1.1.2 — 摘要" --latest
 ```
@@ -70,6 +74,8 @@ tools/make-icon.ps1   生成 src/app.ico
 ## 仓库约定
 
 - **直接提交到 `main`**，不过 PR、不开分支保护。分支用 `feat/xxx` / `fix/xxx` 可选。
+- **默认只在本地 commit，不自动 push**。只有用户明确说“推送”“发版”“推到 GitHub”时，才执行 `git push`；不得自作主张推送到远端。
+- **发版必须得到用户明确确认**。未确认时只做本地 commit、汇报结果；不 `git tag`、不 push、不创建 Release。
 - **commit 格式**：`type: 中文摘要`，type ∈ `feat` `fix` `docs` `chore` `refactor` `test` `release`。一条 commit 一件事。
 - **版本**：SemVer `vX.Y.Z`，tag 只在 main 上打；`<Version>` 与 tag 一致（CI 也会用 tag 注入）。
 - **发版三件套**：tag + `docs/release-notes/vX.Y.Z.md` + CHANGELOG 条目，缺一不可。
