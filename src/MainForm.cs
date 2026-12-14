@@ -214,7 +214,12 @@ public sealed class MainForm : Form
         _list.DragLeave += (_, _) => ResetDropHighlight();
         _list.DragDrop += OnDragDrop;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
-        _list.DoubleClick += (_, _) => PrintSelectedOnly();
+        _list.MouseDoubleClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            var hit = _list.HitTest(e.Location);
+            if (hit.Item?.Tag is string path) OpenFile(path);
+        };
 
         _lblEmpty = new Label
         {
@@ -461,6 +466,7 @@ public sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("打印选中(&P)", null, (_, _) => PrintSelectedOnly());
         menu.Items.Add("移除选中(&R)", null, (_, _) => RemoveSelected());
+        menu.Items.Add("打开文档(&D)", null, (_, _) => OpenSelectedFile());
         menu.Items.Add("打开所在文件夹(&O)", null, (_, _) => OpenContainingFolder());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
@@ -963,6 +969,27 @@ public sealed class MainForm : Form
         if (removed == 0 && error is null) Log($"「{printer.Name}」队列本来就是空的。");
     }
 
+    private void OpenSelectedFile()
+    {
+        if (_list.SelectedItems.Count == 0) return;
+        if (_list.SelectedItems[0].Tag is string path) OpenFile(path);
+    }
+
+    /// <summary>用系统默认程序打开文档（通常是 WPS），不打印。</summary>
+    private void OpenFile(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            Log($"打开文档：{Path.GetFileName(path)}");
+        }
+        catch (Exception ex)
+        {
+            Log($"[错误] 打开文档失败：{ex.Message}");
+            MessageBox.Show("无法打开该文档：\r\n" + ex.Message, "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
     private void OpenContainingFolder()
     {
         if (_list.SelectedItems.Count == 0) return;
@@ -1296,6 +1323,7 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
 
 
 
