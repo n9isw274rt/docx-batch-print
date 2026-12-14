@@ -8,6 +8,9 @@ public sealed class AppSettings
     public int Copies { get; set; } = 1;
     public int TimeoutSec { get; set; } = 180;
 
+    /// <summary>单份多久没进展就认为 WPS 卡死（秒）。看门狗会重启 WPS 并重试这一份。</summary>
+    public int HangSeconds { get; set; } = 120;
+
     public int Width { get; set; } = 1000;
     public int Height { get; set; } = 700;
     public int X { get; set; } = int.MinValue;
@@ -50,3 +53,4 @@ public sealed class AppSettings
         catch { }
     }
 }
+

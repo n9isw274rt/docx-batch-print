@@ -92,7 +92,7 @@ internal static class Program
         Console.WriteLine($"文件数 : {files.Count}  份数: {copies}  页码: {(pages.Length == 0 ? "全部" : pages)}");
         Console.WriteLine();
 
-        var opt = new PrintOptions(entry?.Name ?? printer, entry?.Port ?? string.Empty, copies, pages, 180);
+        var opt = new PrintOptions(entry?.Name ?? printer, entry?.Port ?? string.Empty, copies, pages, 180, 120);
         var progress = new Progress<JobUpdate>(u =>
             Console.WriteLine($"  [{u.Index + 1}] {u.State,-8} 页数={u.PageCount} 用时={u.Elapsed.TotalSeconds:F1}s {u.Message}"));
 
@@ -112,3 +112,4 @@ internal static class Program
         }
     }
 }
+

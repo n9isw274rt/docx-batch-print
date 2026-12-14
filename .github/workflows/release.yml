@@ -17,30 +17,46 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Publish
+      - name: Publish (框架依赖，体积小)
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          $version = $tag.TrimStart('v')
-          dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false -p:Version=$version -o out
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false -p:Version=$version -o out/fd
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish (自包含，零安装)
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained true -p:Version=$version -o out/sc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
-          Copy-Item "docs/使用说明.txt" -Destination "out/使用说明.txt"
-          $zip = "DocxPrint-$tag-win-x64.zip"
-          Compress-Archive -Path "out/*" -DestinationPath $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-          "$hash  $zip" | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
+          foreach ($kind in @('fd', 'sc')) {
+            Copy-Item "docs/使用说明.txt" -Destination "out/$kind/使用说明.txt"
+          }
+          $fd = "DocxPrint-$tag-win-x64.zip"
+          $sc = "DocxPrint-$tag-win-x64-selfcontained.zip"
+          Compress-Archive -Path "out/fd/*" -DestinationPath $fd
+          Compress-Archive -Path "out/sc/*" -DestinationPath $sc
+
+          $lines = @()
+          foreach ($zip in @($fd, $sc)) {
+            $lines += ((Get-FileHash $zip -Algorithm SHA256).Hash + "  " + $zip)
+          }
+          $lines | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt
+          Get-ChildItem *.zip | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             DocxPrint-${{ github.ref_name }}-win-x64.zip
+            DocxPrint-${{ github.ref_name }}-win-x64-selfcontained.zip
             SHA256SUMS.txt
           generate_release_notes: true
           draft: false

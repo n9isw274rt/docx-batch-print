@@ -45,6 +45,7 @@ public sealed class MainForm : Form
 
         Shown += (_, _) => BeginInvoke(new Action(() =>
         {
+            CleanupOldLogs();
             Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
@@ -790,7 +791,7 @@ public sealed class MainForm : Form
         }
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!)).ToList();
-        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, string.Empty, _cfg.TimeoutSec);
+        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, string.Empty, _cfg.TimeoutSec, _cfg.HangSeconds);
 
         _counted.Clear();
         _runTotal = tasks.Count;
@@ -993,6 +994,23 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ 日志
 
+    /// <summary>日志按天一个文件，只保留最近 30 天。</summary>
+    private static void CleanupOldLogs()
+    {
+        try
+        {
+            var dir = Path.Combine(AppSettings.DataDir, "logs");
+            if (!Directory.Exists(dir)) return;
+
+            var cutoff = DateTime.Now.AddDays(-30);
+            foreach (var file in Directory.EnumerateFiles(dir, "*.log"))
+            {
+                try { if (File.GetLastWriteTime(file) < cutoff) File.Delete(file); } catch { }
+            }
+        }
+        catch { }
+    }
+
     private void Log(string message)
     {
         var line = $"{DateTime.Now:HH:mm:ss}  {message}";
@@ -1011,6 +1029,7 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
 
 
 

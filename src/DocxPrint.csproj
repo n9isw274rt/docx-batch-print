@@ -12,9 +12,9 @@
     <AssemblyName>DocxPrint</AssemblyName>
     <RootNamespace>DocxPrint</RootNamespace>
 
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.0.1</Version>
+    <AssemblyVersion>1.0.1.0</AssemblyVersion>
+    <FileVersion>1.0.1.0</FileVersion>
     <Product>docx 批量打印</Product>
     <Description>Windows 下按队列批量打印 docx 的小工具</Description>
     <Company>DocxPrint</Company>
@@ -28,4 +28,5 @@
   </PropertyGroup>
 
 </Project>
+
 
