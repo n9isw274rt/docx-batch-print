@@ -46,7 +46,7 @@ src/                  全部代码（无第三方依赖）
   SettingsForm.cs / UpdateForm.cs / AboutForm.cs
   AppInfo.cs          名称、版本、仓库地址（改名只改这里）
   AppSettings.cs      配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
-docs/                 DEVELOPMENT（开发）、release-notes/（每版说明）、screenshot.png
+docs/                 DEVELOPMENT（开发）、design/（功能设计草案）、release-notes/（每版说明）、screenshot.png
 .github/              issue 模板、PR 模板、workflows
 tools/make-icon.ps1   生成 src/app.ico
 ```
