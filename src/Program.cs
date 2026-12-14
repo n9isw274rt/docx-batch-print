@@ -9,7 +9,6 @@ internal static class Program
     private static void Main(string[] args)
     {
         StartupClock.Restart();
-        UpdateInstaller.CleanupOldTempDirs();
         // 自检模式：DocxPrint.exe --selftest <文件夹> <打印机> [份数] [页码范围]
         if (args.Length > 0 && args[0].Equals("--selftest", StringComparison.OrdinalIgnoreCase))
         {
@@ -45,6 +44,16 @@ internal static class Program
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
+
+        // 后台清理旧的更新临时目录（旧版遗留的整目录副本立即清掉，新版的保留一天）。
+        // 延迟执行，避免和刚刚完成替换、尚未退出的更新器抢文件；失败时下次启动再试。
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            UpdateInstaller.CleanupOldTempDirs();
+            await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+            UpdateInstaller.CleanupOldTempDirs();
+        });
 
         // 支持 DocxPrint.exe "D:\某文件夹"，也支持直接把文件夹拖到 exe 图标上
         var startupPaths = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).ToArray();

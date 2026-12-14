@@ -1036,7 +1036,7 @@ public sealed class MainForm : Form
         {
             PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}…", SystemColors.GrayText));
 
-            tempRoot = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
+            tempRoot = UpdateInstaller.CreateTempRoot();
             Directory.CreateDirectory(tempRoot);
             var file = Path.Combine(tempRoot, "update.bin");
 
@@ -1163,23 +1163,27 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>就地更新：整理更新文件 → 从临时副本启动更新器 → 本进程退出，由更新器覆盖并重启。</summary>
+    /// <summary>就地更新：取出新 exe → 从临时副本启动更新器 → 本进程退出，由更新器只替换主程序并重启。</summary>
     private void ApplyDownloadedUpdate(UpdateInfo info, string downloadedPath)
     {
         var tempRoot = Path.GetDirectoryName(downloadedPath)!;
-        var extracted = UpdateInstaller.Prepare(downloadedPath, tempRoot);
-        if (extracted is null)
+        var newExe = UpdateInstaller.Prepare(downloadedPath, info.AssetName, tempRoot);
+        if (newExe is null)
         {
             ClearPendingUpdate();
-            SetUpdateStatus("更新包不可用，请到 Release 页面下载", Color.Firebrick, clickable: true);
+            TryDeleteDir(tempRoot);
             _lblUpdateStatus.Tag = info;
+            SetUpdateStatus("更新包不可用，点此重试", Color.Firebrick, clickable: true);
             Log("[错误] 更新包无效（缺少主程序或无法解压）。");
             return;
         }
 
-        if (!UpdateInstaller.TryLaunchUpdater(extracted, tempRoot, out var error))
+        if (!UpdateInstaller.TryLaunchUpdater(newExe, tempRoot, out var error))
         {
-            SetUpdateStatus("更新启动失败", Color.Firebrick);
+            ClearPendingUpdate();
+            TryDeleteDir(tempRoot);
+            _lblUpdateStatus.Tag = info;
+            SetUpdateStatus("更新启动失败，点此重试", Color.Firebrick, clickable: true);
             Log("[错误] 无法启动更新程序：" + error);
             return;
         }

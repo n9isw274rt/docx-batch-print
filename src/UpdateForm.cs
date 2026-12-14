@@ -124,7 +124,7 @@ public sealed class UpdateForm : Form
         _status.ForeColor = SystemColors.ControlText;
         _status.Text = "正在下载…";
 
-        var tempRoot = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
+        var tempRoot = UpdateInstaller.CreateTempRoot();
         var zip = Path.Combine(tempRoot, "update.bin");
 
         try
@@ -143,6 +143,7 @@ public sealed class UpdateForm : Form
 
             if (!ok)
             {
+                Cleanup(tempRoot);
                 Fail("下载失败，请到 Release 页面手动下载。");
                 return;
             }
@@ -152,19 +153,26 @@ public sealed class UpdateForm : Form
             if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
             if (verified == false)
             {
+                Cleanup(tempRoot);
                 Fail("校验失败：下载的文件与发布方提供的 SHA256 不一致。");
                 return;
             }
 
             _status.Text = "正在准备…";
-            var extracted = UpdateInstaller.Prepare(zip, tempRoot);
-            if (extracted is null) { Fail("更新包无法解压或缺少主程序。"); return; }
+            var newExe = UpdateInstaller.Prepare(zip, _info.AssetName, tempRoot);
+            if (newExe is null)
+            {
+                Cleanup(tempRoot);
+                Fail("更新包无法解压或缺少可执行主程序。");
+                return;
+            }
 
             if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
 
             _status.Text = "准备重启…";
-            if (!UpdateInstaller.TryLaunchUpdater(extracted, tempRoot, out var error))
+            if (!UpdateInstaller.TryLaunchUpdater(newExe, tempRoot, out var error))
             {
+                Cleanup(tempRoot);
                 Fail("无法启动更新程序：" + error);
                 return;
             }
@@ -179,6 +187,7 @@ public sealed class UpdateForm : Form
         }
         catch (Exception ex)
         {
+            Cleanup(tempRoot);
             Fail("更新失败：" + ex.Message);
         }
     }
