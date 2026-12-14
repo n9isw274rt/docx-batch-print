@@ -54,6 +54,19 @@ internal static class Spooler
     [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool OpenPrinter(string printerName, out IntPtr hPrinter, IntPtr defaults);
 
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode, EntryPoint = "OpenPrinterW")]
+    private static extern bool OpenPrinterWithAccess(string printerName, out IntPtr hPrinter, ref PRINTER_DEFAULTS defaults);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PRINTER_DEFAULTS
+    {
+        public IntPtr pDatatype;
+        public IntPtr pDevMode;
+        public uint DesiredAccess;
+    }
+
+    private const uint PRINTER_ALL_ACCESS = 0x000F000C;
+
     [DllImport("winspool.drv", SetLastError = true)]
     private static extern bool ClosePrinter(IntPtr hPrinter);
 
@@ -71,7 +84,7 @@ internal static class Spooler
     private static extern bool SetJob(IntPtr hPrinter, uint jobId, uint level, IntPtr pJob, uint command);
 
     private const uint PRINTER_CONTROL_PURGE = 3;
-    private const uint JOB_CONTROL_CANCEL = 2;
+    private const uint JOB_CONTROL_DELETE = 5;
 
     [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool GetDefaultPrinter(System.Text.StringBuilder buffer, ref uint size);
@@ -195,10 +208,10 @@ internal static class Spooler
     }
 
     /// <summary>当前打印机队列里的作业。</summary>
-    public static List<QueuedJob> GetJobs(string printerName)
+    public static List<QueuedJob>? GetJobs(string printerName)
     {
         var list = new List<QueuedJob>();
-        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return list;
+        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return null;
         try
         {
             EnumJobs(h, 0, 255, 1, IntPtr.Zero, 0, out var needed, out _);
@@ -207,7 +220,7 @@ internal static class Spooler
             var buf = Marshal.AllocHGlobal((int)needed);
             try
             {
-                if (!EnumJobs(h, 0, 255, 1, buf, needed, out _, out var count)) return list;
+                if (!EnumJobs(h, 0, 255, 1, buf, needed, out _, out var count)) return null;
                 var size = Marshal.SizeOf<JOB_INFO_1>();
                 for (var i = 0u; i < count; i++)
                 {
@@ -223,7 +236,7 @@ internal static class Spooler
         return list;
     }
 
-    public static int QueueLength(string printerName) => GetJobs(printerName).Count;
+    public static int QueueLength(string printerName) => GetJobs(printerName)?.Count ?? 0;
 
     /// <summary>
     /// 清空整台打印机的队列。
@@ -234,7 +247,23 @@ internal static class Spooler
     {
         error = null;
         var jobs = GetJobs(printerName);
+        if (jobs is null)
+        {
+            error = "读取打印队列失败。";
+            return 0;
+        }
         if (jobs.Count == 0) return 0;          // 空队列不算错误，别弹红字
+
+        // 打印机级 PURGE 需要 PRINTER_ALL_ACCESS；普通句柄只有 USE 权限，必然失败
+        var defaults = new PRINTER_DEFAULTS { DesiredAccess = PRINTER_ALL_ACCESS };
+        if (OpenPrinterWithAccess(printerName, out var adminHandle, ref defaults))
+        {
+            try
+            {
+                if (SetPrinter(adminHandle, 0, IntPtr.Zero, PRINTER_CONTROL_PURGE)) return jobs.Count;
+            }
+            finally { ClosePrinter(adminHandle); }
+        }
 
         if (!OpenPrinter(printerName, out var h, IntPtr.Zero))
         {
@@ -244,13 +273,11 @@ internal static class Spooler
 
         try
         {
-            if (SetPrinter(h, 0, IntPtr.Zero, PRINTER_CONTROL_PURGE)) return jobs.Count;
-
             var cancelled = 0;
             var denied = 0;
             foreach (var job in jobs)
             {
-                if (SetJob(h, job.Id, 0, IntPtr.Zero, JOB_CONTROL_CANCEL)) cancelled++;
+                if (SetJob(h, job.Id, 0, IntPtr.Zero, JOB_CONTROL_DELETE)) cancelled++;
                 else if (Marshal.GetLastWin32Error() == 5) denied++;
             }
 
@@ -266,3 +293,5 @@ internal static class Spooler
         finally { ClosePrinter(h); }
     }
 }
+
+

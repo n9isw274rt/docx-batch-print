@@ -25,6 +25,7 @@ public sealed class MainForm : Form
     private Button _btnLogDir = null!;
     private Label _lblUpdateStatus = null!;
     private Button _btnPurge = null!;
+    private Button _btnRefresh = null!;
     private RichTextBox _log = null!;
 
     private List<PrinterEntry> _printers = new();
@@ -34,6 +35,7 @@ public sealed class MainForm : Form
     private CancellationTokenSource? _cts;
     private Task<PrintSummary>? _engineTask;
     private bool _running;
+    private bool _updateCheckFailed;
     private bool _allowClose;
     private int _runTotal;
     private int _runDone;
@@ -116,14 +118,14 @@ public sealed class MainForm : Form
         };
         _cboPrinter.SelectedIndexChanged += (_, _) => ShowPrinterHint();
 
-        var btnRefresh = new Button
+        _btnRefresh = new Button
         {
             Text = "刷新",
             AutoSize = true,
             Padding = new Padding(10, 2, 10, 2),
             Margin = new Padding(0, 0, 14, 0),
         };
-        btnRefresh.Click += (_, _) => LoadPrinters();
+        _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
 
         var lblCopies = NewLabel("份数", top: 3);
         lblCopies.Anchor = AnchorStyles.Left;
@@ -142,7 +144,7 @@ public sealed class MainForm : Form
 
         leftGrid.Controls.Add(lblPrinter, 0, 0);
         leftGrid.Controls.Add(_cboPrinter, 1, 0);
-        leftGrid.Controls.Add(btnRefresh, 2, 0);
+        leftGrid.Controls.Add(_btnRefresh, 2, 0);
         leftGrid.Controls.Add(lblCopies, 3, 0);
         leftGrid.Controls.Add(_numCopies, 4, 0);
 
@@ -334,12 +336,14 @@ public sealed class MainForm : Form
         var skipMenu = new ContextMenuStrip();
         skipMenu.Items.Add("跳过此版本", null, (_, _) =>
         {
-            if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
+            if (_lblUpdateStatus.Tag is not UpdateInfo info || _lblUpdateStatus.Tag is null) return;
             _cfg.SkippedVersion = info.Version.ToString();
             _cfg.Save();
-            SetUpdateStatus($"已跳过 {info.Tag}", Color.Gray);
+            ClearPendingUpdate();
+            SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
             Log($"已跳过版本 {info.Tag}。");
         });
+        skipMenu.Opening += (_, e) => e.Cancel = _lblUpdateStatus.Tag is not UpdateInfo;
         _lblUpdateStatus.ContextMenuStrip = skipMenu;
 
         _btnSettings = NewButton("设置");
@@ -368,6 +372,7 @@ public sealed class MainForm : Form
 
         BuildContextMenu();
 
+        UpdateCounters();
         FormClosing += OnFormClosing;
         KeyDown += OnShortcut;
 
@@ -460,7 +465,17 @@ public sealed class MainForm : Form
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
-        menu.Opening += (_, e) => e.Cancel = _running || _list.SelectedItems.Count == 0;
+        menu.Opening += (_, _) =>
+        {
+            var hasSelection = _list.SelectedItems.Count > 0;
+            foreach (ToolStripItem item in menu.Items)
+            {
+                if (item is ToolStripSeparator) continue;
+                var text = item.Text ?? string.Empty;
+                if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !_running;
+                else item.Enabled = !_running && hasSelection;
+            }
+        };
         _list.ContextMenuStrip = menu;
     }
 
@@ -468,7 +483,7 @@ public sealed class MainForm : Form
     {
         if (e.Control && e.KeyCode == Keys.O) { AddFilesDialog(); e.Handled = true; }
         else if (e.Control && e.KeyCode == Keys.Enter) { _btnStart.PerformClick(); e.Handled = true; }
-        else if (e.KeyCode == Keys.F5) { LoadPrinters(); e.Handled = true; }
+        else if (e.KeyCode == Keys.F5) { if (!_running) LoadPrinters(); e.Handled = true; }
     }
 
     // ------------------------------------------------------------------ 打印机
@@ -590,11 +605,12 @@ public sealed class MainForm : Form
         {
             foreach (var p in paths)
             {
-                IEnumerable<string> files;
+                List<string> files;
                 try
                 {
-                    if (Directory.Exists(p)) files = Directory.EnumerateFiles(p, "*.*", SearchOption.TopDirectoryOnly);
-                    else if (File.Exists(p)) files = new[] { p };
+                    if (Directory.Exists(p))
+                        files = Directory.EnumerateFiles(p, "*.*", SearchOption.TopDirectoryOnly).ToList();
+                    else if (File.Exists(p)) files = new List<string> { p };
                     else { skipped++; continue; }
                 }
                 catch (Exception ex)
@@ -606,21 +622,29 @@ public sealed class MainForm : Form
 
                 foreach (var f in files)
                 {
-                    if (Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal)) continue;   // 临时文件
-                    var ext = Path.GetExtension(f);
-                    if (!ext.Equals(".docx", StringComparison.OrdinalIgnoreCase) &&
-                        !ext.Equals(".doc", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+                    try
+                    {
+                        if (Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal)) continue;   // 临时文件
+                        var ext = Path.GetExtension(f);
+                        if (!ext.Equals(".docx", StringComparison.OrdinalIgnoreCase) &&
+                            !ext.Equals(".doc", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
 
-                    var full = Path.GetFullPath(f);
-                    if (_map.ContainsKey(full)) continue;
+                        var full = Path.GetFullPath(f);
+                        if (_map.ContainsKey(full)) continue;
 
-                    var item = new ListViewItem(Path.GetFileName(full)) { Tag = full, ToolTipText = full };
-                    item.SubItems.Add("—");
-                    item.SubItems.Add("待打印");
-                    item.SubItems.Add("—");
-                    _list.Items.Add(item);
-                    _map[full] = item;
-                    added++;
+                        var item = new ListViewItem(Path.GetFileName(full)) { Tag = full, ToolTipText = full };
+                        item.SubItems.Add("—");
+                        item.SubItems.Add("待打印");
+                        item.SubItems.Add("—");
+                        _list.Items.Add(item);
+                        _map[full] = item;
+                        added++;
+                    }
+                    catch (Exception ex)
+                    {
+                        Log($"[跳过] {f}：{ex.Message}");
+                        skipped++;
+                    }
                 }
             }
         }
@@ -680,30 +704,45 @@ public sealed class MainForm : Form
     /// 更新检查：24 小时最多一次，失败静默，绝不阻塞启动。
     /// 只提示、不下载——自更新要替换运行中的 exe，权限/杀软/占用都是坑。
     /// </summary>
-    private async Task CheckForUpdatesAsync()
+    private async Task CheckForUpdatesAsync(bool force = false)
     {
         try
         {
-            if (!_cfg.AutoCheckUpdate) return;
+            if (!force && !_cfg.AutoCheckUpdate) return;
 
             if (IsRunningFromTemp())
             {
                 SetUpdateStatus("临时目录运行，更新已禁用", SystemColors.GrayText);
-                Log("检测到程序运行在临时目录（多是从压缩包里直接双击），已禁用自动更新。解压到固定目录后再运行即可。");
+                PostToUi(() => Log("检测到程序运行在临时目录（多是从压缩包里直接双击），已禁用自动更新。解压到固定目录后再运行即可。"));
                 return;
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
-
             var last = _cfg.LastUpdateCheckUtc;
-            if (last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24) return;
+            if (!force && last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24) return;
 
+            await Task.Delay(force ? TimeSpan.Zero : TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+
+            _updateCheckFailed = false;
+            PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
+
+            var result = await UpdateService.CheckAsync(_cfg.SkippedVersion, CancellationToken.None).ConfigureAwait(false);
+
+            if (!result.Ok)
+            {
+                PostToUi(() =>
+                {
+                    _updateCheckFailed = true;
+                    _lblUpdateStatus.Tag = null;
+                    SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
+                });
+                return;
+            }
+
+            // 只有成功拿到结果才记时间，失败不该把下一次检查挡 24 小时
             _cfg.LastUpdateCheckUtc = DateTime.UtcNow;
             _cfg.Save();
 
-            PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
-
-            var info = await UpdateService.CheckAsync(_cfg.SkippedVersion, CancellationToken.None).ConfigureAwait(false);
+            var info = result.Info;
             if (info is null)
             {
                 PostToUi(() => SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText));
@@ -711,39 +750,48 @@ public sealed class MainForm : Form
             }
 
             _pendingUpdate = info;
-            Log($"发现新版本 {info.Tag}：{info.PageUrl}");
+            PostToUi(() =>
+            {
+                _lblUpdateStatus.Tag = info;
+                Log($"发现新版本 {info.Tag}：{info.PageUrl}");
+            });
 
             if (!_cfg.AutoInstallUpdate || info.AssetUrl is null)
             {
-                PostToUi(() =>
-                {
-                    _lblUpdateStatus.Tag = info;
-                    SetUpdateStatus($"发现新版本 {info.Tag}", UpdateAccent, clickable: true);
-                });
+                PostToUi(() => SetUpdateStatus($"发现新版本 {info.Tag}", UpdateAccent, clickable: true));
                 return;
             }
 
             await DownloadUpdateAsync(info).ConfigureAwait(false);
         }
-        catch { /* 更新检查永不影响主流程 */ }
+        catch
+        {
+            PostToUi(() =>
+            {
+                _updateCheckFailed = true;
+                _lblUpdateStatus.Tag = null;
+                SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
+            });
+        }
     }
 
-    /// <summary>下载更新包；下完只提示"已就绪"，由用户决定何时重启。</summary>
+    /// <summary>下载并校验更新包；下完只提示"已就绪"，由用户决定何时重启。</summary>
     private async Task DownloadUpdateAsync(UpdateInfo info)
     {
-        PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}…", SystemColors.GrayText));
-
+        string? tempRoot = null;
         try
         {
-            var root = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
-            Directory.CreateDirectory(root);
-            var zip = Path.Combine(root, "update.zip");
+            PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}…", SystemColors.GrayText));
 
-            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, zip, null, CancellationToken.None)
-                .ConfigureAwait(false);
+            tempRoot = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
+            Directory.CreateDirectory(tempRoot);
+            var file = Path.Combine(tempRoot, "update.bin");
 
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, file, null, cts.Token).ConfigureAwait(false);
             if (!ok)
             {
+                TryDeleteDir(tempRoot);
                 PostToUi(() =>
                 {
                     _lblUpdateStatus.Tag = info;
@@ -752,22 +800,52 @@ public sealed class MainForm : Form
                 return;
             }
 
-            _pendingZip = zip;
+            var verified = await UpdateService.VerifyAsync(file, info.AssetName, info.SumsUrl, cts.Token)
+                .ConfigureAwait(false);
+            if (verified == false)
+            {
+                TryDeleteDir(tempRoot);
+                PostToUi(() =>
+                {
+                    _lblUpdateStatus.Tag = info;
+                    SetUpdateStatus($"{info.Tag} 校验失败，点此查看", Color.Firebrick, clickable: true);
+                });
+                return;
+            }
+
+            _pendingZip = file;
+            PostToUi(() => SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此更新", UpdateAccent, clickable: true));
+        }
+        catch
+        {
+            if (tempRoot is not null) TryDeleteDir(tempRoot);
             PostToUi(() =>
             {
                 _lblUpdateStatus.Tag = info;
-                SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此更新", UpdateAccent, clickable: true);
+                SetUpdateStatus($"{info.Tag} 下载失败，点此查看", SystemColors.GrayText, clickable: true);
             });
         }
-        catch { }
+    }
+
+    private static void TryDeleteDir(string dir)
+    {
+        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
     }
 
     /// <summary>从压缩包直接运行时（%TEMP%\Rar$...），目录每次都变，绝不能在这里做自更新。</summary>
     private static bool IsRunningFromTemp()
     {
-        var dir = AppContext.BaseDirectory;
-        var temp = Path.GetTempPath();
-        return dir.StartsWith(temp, StringComparison.OrdinalIgnoreCase);
+        try
+        {
+            var baseDir = Path.GetFullPath(AppContext.BaseDirectory).TrimEnd('\\');
+            var temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\');
+            return baseDir.Equals(temp, StringComparison.OrdinalIgnoreCase)
+                   || baseDir.StartsWith(temp + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void SetUpdateStatus(string text, Color color, bool clickable = false)
@@ -778,14 +856,37 @@ public sealed class MainForm : Form
         _lblUpdateStatus.Visible = true;
     }
 
+    private void ClearPendingUpdate()
+    {
+        _pendingUpdate = null;
+        _pendingZip = null;
+        _updateCheckFailed = false;
+        _lblUpdateStatus.Tag = null;
+        _lblUpdateStatus.Cursor = Cursors.Default;
+    }
+
     private void OpenUpdateDialog()
     {
         if (_running) { Log("正在打印，等这批打完再更新。"); return; }
 
+        // 上次检查失败：点一下重试
+        if (_updateCheckFailed && _lblUpdateStatus.Tag is null)
+        {
+            _ = CheckForUpdatesAsync(force: true);
+            return;
+        }
+
         // 已经自动下载好：直接就地更新，不再弹框
         if (_pendingZip is not null && _pendingUpdate is not null)
         {
-            ApplyDownloadedUpdate(_pendingUpdate, _pendingZip);
+            var pending = _pendingUpdate;
+            if (_cfg.SkippedVersion == pending.Version.ToString())
+            {
+                ClearPendingUpdate();
+                SetUpdateStatus($"已跳过 {pending.Tag}", SystemColors.GrayText);
+                return;
+            }
+            ApplyDownloadedUpdate(pending, _pendingZip);
             return;
         }
 
@@ -798,20 +899,23 @@ public sealed class MainForm : Form
         {
             _cfg.SkippedVersion = info.Version.ToString();
             _cfg.Save();
+            ClearPendingUpdate();
             SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
             Log($"已跳过版本 {info.Tag}。");
         }
     }
 
-    /// <summary>就地更新：解压 → 从临时副本启动更新器 → 本进程退出，由更新器覆盖并重启。</summary>
-    private void ApplyDownloadedUpdate(UpdateInfo info, string zipPath)
+    /// <summary>就地更新：整理更新文件 → 从临时副本启动更新器 → 本进程退出，由更新器覆盖并重启。</summary>
+    private void ApplyDownloadedUpdate(UpdateInfo info, string downloadedPath)
     {
-        var tempRoot = Path.GetDirectoryName(zipPath)!;
-        var extracted = UpdateInstaller.Extract(zipPath, tempRoot);
+        var tempRoot = Path.GetDirectoryName(downloadedPath)!;
+        var extracted = UpdateInstaller.Prepare(downloadedPath, tempRoot);
         if (extracted is null)
         {
-            SetUpdateStatus("更新包解压失败", Color.Firebrick);
-            Log("[错误] 更新包解压失败。");
+            ClearPendingUpdate();
+            SetUpdateStatus("更新包不可用，请到 Release 页面下载", Color.Firebrick, clickable: true);
+            _lblUpdateStatus.Tag = info;
+            Log("[错误] 更新包无效（缺少主程序或无法解压）。");
             return;
         }
 
@@ -825,7 +929,6 @@ public sealed class MainForm : Form
         Log($"正在更新到 {info.Tag}，程序会重启。");
         Application.Exit();
     }
-
     private void OpenSettings()
     {
         using var dlg = new SettingsForm(_cfg);
@@ -900,6 +1003,8 @@ public sealed class MainForm : Form
         _btnRemove.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
+        _btnRefresh.Enabled = !running;
+        _btnPurge.Enabled = !running;
     }
 
     // ------------------------------------------------------------------ 打印
@@ -932,6 +1037,7 @@ public sealed class MainForm : Form
             item.SubItems[1].Text = "—";
             item.SubItems[2].Text = "待打印";
             item.SubItems[3].Text = "—";
+            item.ToolTipText = (string)item.Tag!;
             item.ForeColor = SystemColors.ControlText;
         }
 
@@ -1020,6 +1126,8 @@ public sealed class MainForm : Form
             case JobState.Failed:
                 item.SubItems[2].Text = "失败";
                 item.ForeColor = Color.Firebrick;
+                if (!string.IsNullOrEmpty(u.Message))
+                    item.ToolTipText = (string)item.Tag! + "\r\n✗ " + u.Message;
                 break;
 
             case JobState.Skipped:
@@ -1098,7 +1206,18 @@ public sealed class MainForm : Form
             Log("正在收尾…");
 
             var engine = _engineTask;
-            try { if (engine is not null) await engine; } catch { }
+            try
+            {
+                if (engine is not null)
+                {
+                    var completed = await Task.WhenAny(engine, Task.Delay(10_000));
+                    if (completed != engine)
+                    {
+                        Log("[提示] 打印线程 10 秒内没有结束，直接退出（WPS 可能仍有弹窗未处理）。");
+                    }
+                }
+            }
+            catch { }
             _allowClose = true;
             Close();
             return;
@@ -1111,7 +1230,8 @@ public sealed class MainForm : Form
     {
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
         _cfg.Copies = (int)_numCopies.Value;
-        _cfg.Maximized = WindowState == FormWindowState.Maximized;
+        if (WindowState != FormWindowState.Minimized)
+            _cfg.Maximized = WindowState == FormWindowState.Maximized;
 
         if (WindowState == FormWindowState.Normal)
         {
@@ -1176,6 +1296,10 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
+
+
+
 
 
 

@@ -9,6 +9,7 @@ internal static class Program
     private static void Main(string[] args)
     {
         StartupClock.Restart();
+        UpdateInstaller.CleanupOldTempDirs();
         // 自检模式：DocxPrint.exe --selftest <文件夹> <打印机> [份数] [页码范围]
         if (args.Length > 0 && args[0].Equals("--selftest", StringComparison.OrdinalIgnoreCase))
         {
@@ -119,5 +120,6 @@ internal static class Program
         }
     }
 }
+
 
 

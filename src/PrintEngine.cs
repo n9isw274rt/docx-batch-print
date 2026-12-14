@@ -50,23 +50,29 @@ public static class PrintEngine
             throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
 
         dynamic? app = null;
-        var createdAt = DateTime.MinValue;
+        var preExistingDocs = 1;
         var ownsInstance = false;
-        var preExistingDocs = 0;
 
-        // 卡死看门狗：WPS 弹模态框时 COM 调用会一直不返回，只能把 WPS 杀掉让调用抛异常
+        // 卡死看门狗：WPS 弹模态框时 COM 调用会一直不返回，只能杀掉我们自己的 WPS 让调用抛异常
         using var watchdog = new HangWatchdog(opt.HangSeconds);
+        watchdog.Arm(new HashSet<int>(), canKill: false);
 
         try
         {
-            app = CreateApp(out createdAt);
-            try { preExistingDocs = (int)app.Documents.Count; } catch { preExistingDocs = 0; }
-            ownsInstance = preExistingDocs == 0;
+            var before = SnapshotWpsPids();
+            app = CreateApp(out var createdAt);
+            var ownedPids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
 
-            if (!TrySetPrinter(app!, opt))
+            // 读不到文档数时按“用户正在使用”处理，宁可少杀也不误杀
+            try { preExistingDocs = (int)app.Documents.Count; }
+            catch { preExistingDocs = 1; }
+
+            ownsInstance = preExistingDocs == 0 && ownedPids.Count > 0;
+
+            if (!TrySetPrinter(app, opt))
                 throw new InvalidOperationException($"无法把 WPS 的打印机切换为「{opt.PrinterName}」。");
 
-            watchdog.Arm(createdAt, ownsInstance);
+            watchdog.Arm(ownedPids, ownsInstance);
 
             foreach (var task in tasks)
             {
@@ -106,10 +112,12 @@ public static class PrintEngine
                         doc.PrintOut(false, false, 0, "", "", "", 0, opt.Copies, opt.Pages);
                         watchdog.Beat();
 
-                        doc.Close(0);
-                        Marshal.FinalReleaseComObject((object)doc);
-                        doc = null;
+                        // 作业已交给后台：之后即使关闭文档失败也不能重打，否则会出两份
                         printed = true;
+
+                        try { doc.Close(0); } catch { }
+                        try { Marshal.FinalReleaseComObject((object)doc); } catch { }
+                        doc = null;
                     }
                     catch (Exception ex)
                     {
@@ -125,16 +133,16 @@ public static class PrintEngine
                         {
                             progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
                                 $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
+
                             var restarted = RestartApp(app);
                             if (restarted.App is null)
-                            {
-                                error = restarted.Error ?? ex.Message;
-                                break;
-                            }
+                                throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
+
                             app = restarted.App;
-                            createdAt = restarted.CreatedAt;
-                            watchdog.Arm(createdAt, ownsInstance: true);
-                            if (!TrySetPrinter(app, opt)) { error = "重启后无法设置打印机"; break; }
+                            preExistingDocs = 0;          // 重启后的实例是我们自己的
+                            watchdog.Arm(restarted.Pids, canKill: restarted.Pids.Count > 0);
+                            if (!TrySetPrinter(app, opt))
+                                throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
                         }
                     }
                 }
@@ -143,7 +151,7 @@ public static class PrintEngine
                 {
                     ok++;
                     consecutiveFailures = 0;
-                    var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct);
+                    var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
                     progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed,
                         drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）"));
                 }
@@ -173,6 +181,21 @@ public static class PrintEngine
         return new PrintSummary(ok, failed, skipped, total.Elapsed);
     }
 
+    private static HashSet<int> SnapshotWpsPids()
+    {
+        var set = new HashSet<int>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("wps"))
+            {
+                try { set.Add(p.Id); } catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return set;
+    }
+
     private static dynamic CreateApp(out DateTime createdAt)
     {
         createdAt = DateTime.Now;
@@ -180,25 +203,35 @@ public static class PrintEngine
                      ?? throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
 
         dynamic app = Activator.CreateInstance(progId)!;
-        app.Visible = false;
-        try { app.DisplayAlerts = 0; } catch { }
-        return app;
+        try
+        {
+            app.Visible = false;
+            try { app.DisplayAlerts = 0; } catch { }
+            return app;
+        }
+        catch
+        {
+            try { Marshal.FinalReleaseComObject((object)app); } catch { }
+            throw;
+        }
     }
 
-    private sealed record RestartResult(object? App, DateTime CreatedAt, string? Error);
+    private sealed record RestartResult(object? App, HashSet<int> Pids, string? Error);
 
-    /// <summary>WPS 被强杀后重建实例；失败返回 App=null，由调用方标记该份失败。</summary>
+    /// <summary>WPS 被强杀后重建实例；失败返回 App=null，由调用方中止整批。</summary>
     private static RestartResult RestartApp(object? oldApp)
     {
+        var before = SnapshotWpsPids();
         try { if (oldApp is not null) Marshal.FinalReleaseComObject(oldApp); } catch { }
         try
         {
-            var app = CreateApp(out var createdAt);
-            return new RestartResult(app, createdAt, null);
+            var app = CreateApp(out _);
+            var pids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
+            return new RestartResult(app, pids, null);
         }
         catch (Exception ex)
         {
-            return new RestartResult(null, DateTime.MinValue, "WPS 重启失败：" + ex.Message);
+            return new RestartResult(null, new HashSet<int>(), "WPS 重启失败：" + ex.Message);
         }
     }
 
@@ -223,24 +256,27 @@ public static class PrintEngine
     /// <summary>
     /// 等队列排空。PrintOut 返回只代表"交给打印后台了"。刚送出时队列可能还没反映，
     /// 所以给 2.5s 宽限；取消时立即返回，避免卡在离线打印机上退不出去。
+    /// 等待期间持续给看门狗心跳——等队列不是 COM 卡死，不能被误杀。
     /// </summary>
-    private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct)
+    private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog)
     {
         var sw = Stopwatch.StartNew();
         var sawJob = false;
 
         while (sw.Elapsed.TotalSeconds < timeoutSec)
         {
+            watchdog.Beat();
             if (ct.IsCancellationRequested) return true;
 
-            if (!Spooler.GetJobs(printer).Any())
+            var jobs = Spooler.GetJobs(printer);
+            if (jobs is not null && jobs.Count == 0)
             {
                 if (sawJob || sw.Elapsed.TotalSeconds >= 2.5) return true;
                 Thread.Sleep(150);
                 continue;
             }
 
-            sawJob = true;
+            if (jobs is { Count: > 0 }) sawJob = true;
             Thread.Sleep(250);
         }
         return false;
@@ -248,8 +284,8 @@ public static class PrintEngine
 
     /// <summary>
     /// 卡死看门狗。WPS 弹出模态对话框（密码、损坏文件、宏警告）时 COM 调用会永久阻塞，
-    /// 没有任何"安全中断"的办法——唯一能让调用返回的手段是杀掉服务进程。
-    /// 只在实例是我们自己创建时才杀，避免弄掉用户正在编辑的文档。
+    /// 没有任何"安全中断"的办法——唯一能让调用返回的手段是杀掉我们自己的 WPS 进程。
+    /// 只杀本轮新建的 PID，绝不碰用户原有的 WPS。
     /// </summary>
     private sealed class HangWatchdog : IDisposable
     {
@@ -257,20 +293,21 @@ public static class PrintEngine
         private readonly ManualResetEventSlim _done = new(false);
         private Thread? _thread;
         private long _lastBeat = Environment.TickCount64;
-        private DateTime _createdAt = DateTime.MinValue;
+        private HashSet<int> _ownedPids = new();
         private volatile bool _armed;
         private volatile bool _canKill;
         private volatile bool _disposed;
+        private volatile bool _fired;
 
-        public bool Fired { get; private set; }
+        public bool Fired => _fired;
 
         public HangWatchdog(int timeoutSec) => _timeoutSec = Math.Max(10, timeoutSec);
 
-        public void Arm(DateTime createdAt, bool ownsInstance)
+        public void Arm(HashSet<int> ownedPids, bool canKill)
         {
-            _createdAt = createdAt;
-            _canKill = ownsInstance;
-            Fired = false;
+            _ownedPids = ownedPids;
+            _canKill = canKill;
+            _fired = false;
             Beat();
             _armed = true;
 
@@ -286,36 +323,36 @@ public static class PrintEngine
         public void Disarm()
         {
             _armed = false;
-            Fired = false;
+            _fired = false;
         }
 
         private void Loop()
         {
-            while (!_done.Wait(2000))
+            while (true)
             {
+                try { if (_done.Wait(2000)) return; }
+                catch (ObjectDisposedException) { return; }
+
                 if (_disposed || !_armed) continue;
 
                 var idle = (Environment.TickCount64 - Interlocked.Read(ref _lastBeat)) / 1000.0;
                 if (idle < _timeoutSec) continue;
 
-                Fired = true;
+                _fired = true;
                 _armed = false;
 
-                if (!_canKill) return;   // 连的是用户自己的 WPS，不能杀，只能等
+                if (!_canKill) continue;   // 连的是用户自己的 WPS：不能杀，只标记
 
-                try
+                foreach (var pid in _ownedPids)
                 {
-                    var since = _createdAt.AddSeconds(-3);
-                    foreach (var p in Process.GetProcessesByName("wps"))
+                    try
                     {
-                        try
-                        {
-                            if (p.StartTime >= since) p.Kill();
-                        }
-                        catch { }
+                        using var p = Process.GetProcessById(pid);
+                        p.Kill();
+                        p.WaitForExit(3000);
                     }
+                    catch { }
                 }
-                catch { }
             }
         }
 
@@ -323,10 +360,8 @@ public static class PrintEngine
         {
             _disposed = true;
             try { _done.Set(); } catch { }
-            _done.Dispose();
+            try { _thread?.Join(2000); } catch { }
+            try { _done.Dispose(); } catch { }
         }
     }
 }
-
-
-

@@ -3,11 +3,15 @@ namespace DocxPrint;
 public sealed class UpdateForm : Form
 {
     private readonly UpdateInfo _info;
+    private readonly Panel _barHost;
     private readonly ProgressBar _bar;
     private readonly Label _status;
     private readonly Button _btnInstall;
     private readonly Button _btnLater;
     private readonly Button _btnSkip;
+    private readonly CancellationTokenSource _cts = new();
+
+    private bool _installing;
 
     public bool Skipped { get; private set; }
     public bool Applied { get; private set; }
@@ -48,10 +52,9 @@ public sealed class UpdateForm : Form
         var notesHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 0, 14, 8) };
         notesHost.Controls.Add(notes);
 
-        _bar = new ProgressBar { Dock = DockStyle.Top, Height = 14, Visible = false, Margin = new Padding(14, 0, 14, 4) };
-        var barHost = new Panel { Dock = DockStyle.Top, Height = 24, Padding = new Padding(14, 0, 14, 4), Visible = false };
-        barHost.Controls.Add(_bar);
-        _barHost = barHost;
+        _bar = new ProgressBar { Dock = DockStyle.Fill, Height = 14, Visible = false, Margin = new Padding(0) };
+        _barHost = new Panel { Dock = DockStyle.Top, Height = 24, Padding = new Padding(14, 2, 14, 4), Visible = false };
+        _barHost.Controls.Add(_bar);
 
         _status = new Label
         {
@@ -90,70 +93,117 @@ public sealed class UpdateForm : Form
         buttons.Controls.Add(_btnSkip);
 
         Controls.Add(notesHost);
-        Controls.Add(barHost);
+        Controls.Add(_barHost);
         Controls.Add(_status);
         Controls.Add(header);
         Controls.Add(buttons);
 
         AcceptButton = _btnInstall;
         CancelButton = _btnLater;
-    }
 
-    private readonly Panel _barHost;
+        FormClosing += (_, _) =>
+        {
+            // 下载中关闭窗口 → 取消下载，绝不能"窗口没了还把程序退掉去更新"
+            if (_installing && !Applied)
+            {
+                try { _cts.Cancel(); } catch { }
+            }
+        };
+    }
 
     private async Task InstallAsync()
     {
-        if (_info.AssetUrl is null) return;
+        if (_installing || _info.AssetUrl is null) return;
+        _installing = true;
 
         _btnInstall.Enabled = false;
         _btnSkip.Enabled = false;
+        _btnLater.Enabled = false;
         _barHost.Visible = true;
         _bar.Visible = true;
         _status.ForeColor = SystemColors.ControlText;
         _status.Text = "正在下载…";
 
         var tempRoot = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
-        Directory.CreateDirectory(tempRoot);
-        var zip = Path.Combine(tempRoot, "update.zip");
+        var zip = Path.Combine(tempRoot, "update.bin");
 
-        var progress = new Progress<long>(percent => _bar.Value = (int)Math.Clamp(percent, 0, 100));
-        var ok = await UpdateService.DownloadAsync(_info.AssetUrl, zip, progress, CancellationToken.None);
-        if (!ok)
+        try
         {
-            _barHost.Visible = false;
-            _btnInstall.Enabled = true;
-            _btnSkip.Enabled = true;
-            _status.ForeColor = Color.Firebrick;
-            _status.Text = "下载失败，请到 Release 页面手动下载。";
-            return;
-        }
+            Directory.CreateDirectory(tempRoot);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+            timeout.CancelAfter(TimeSpan.FromMinutes(3));
 
-        _status.Text = "正在解压…";
-        var extracted = UpdateInstaller.Extract(zip, tempRoot);
-        if (extracted is null)
+            var progress = new Progress<long>(percent =>
+            {
+                if (!IsDisposed) _bar.Value = (int)Math.Clamp(percent, 0, 100);
+            });
+
+            var ok = await UpdateService.DownloadAsync(_info.AssetUrl, zip, progress, timeout.Token);
+            if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+
+            if (!ok)
+            {
+                Fail("下载失败，请到 Release 页面手动下载。");
+                return;
+            }
+
+            _status.Text = "正在校验…";
+            var verified = await UpdateService.VerifyAsync(zip, _info.AssetName, _info.SumsUrl, timeout.Token);
+            if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+            if (verified == false)
+            {
+                Fail("校验失败：下载的文件与发布方提供的 SHA256 不一致。");
+                return;
+            }
+
+            _status.Text = "正在准备…";
+            var extracted = UpdateInstaller.Prepare(zip, tempRoot);
+            if (extracted is null) { Fail("更新包无法解压或缺少主程序。"); return; }
+
+            if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+
+            _status.Text = "准备重启…";
+            if (!UpdateInstaller.TryLaunchUpdater(extracted, tempRoot, out var error))
+            {
+                Fail("无法启动更新程序：" + error);
+                return;
+            }
+
+            Applied = true;
+            DialogResult = DialogResult.OK;
+            Application.Exit();
+        }
+        catch (OperationCanceledException)
         {
-            _barHost.Visible = false;
-            _btnInstall.Enabled = true;
-            _btnSkip.Enabled = true;
-            _status.ForeColor = Color.Firebrick;
-            _status.Text = "更新包解压失败。";
-            return;
+            Cleanup(tempRoot);
         }
-
-        _status.Text = "准备重启…";
-        if (!UpdateInstaller.TryLaunchUpdater(extracted, tempRoot, out var error))
+        catch (Exception ex)
         {
-            _barHost.Visible = false;
-            _btnInstall.Enabled = true;
-            _btnSkip.Enabled = true;
-            _status.ForeColor = Color.Firebrick;
-            _status.Text = "无法启动更新程序：" + error;
-            return;
+            Fail("更新失败：" + ex.Message);
         }
+    }
 
-        Applied = true;
-        DialogResult = DialogResult.OK;
-        Application.Exit();
+    private void Fail(string message)
+    {
+        _installing = false;
+        if (IsDisposed) return;
+
+        _barHost.Visible = false;
+        _btnInstall.Enabled = true;
+        _btnSkip.Enabled = true;
+        _btnLater.Enabled = true;
+        _status.ForeColor = Color.Firebrick;
+        _status.Text = message;
+    }
+
+    private static void Cleanup(string dir)
+    {
+        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _cts.Dispose();
+        base.Dispose(disposing);
     }
 }
-

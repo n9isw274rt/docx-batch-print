@@ -113,17 +113,28 @@ public sealed class SettingsForm : Form
         CancelButton = cancel;
     }
 
-    private static NumericUpDown Number(int value, int min, int max, int step) => new()
+    private static NumericUpDown Number(int value, int min, int max, int step)
     {
-        Minimum = min,
-        Maximum = max,
-        Increment = step,
-        Value = Math.Clamp(value, min, max),
-        Width = 96,
-        TextAlign = HorizontalAlignment.Right,
-        Anchor = AnchorStyles.Left,
-        Margin = new Padding(0, 0, 0, 2),
-    };
+        var n = new NumericUpDown
+        {
+            Minimum = min,
+            Maximum = max,
+            Increment = step,
+            Value = Math.Clamp(value, min, max),
+            Width = 96,
+            TextAlign = HorizontalAlignment.Right,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 0, 0, 2),
+        };
+        // 设置项也按一格一步，避免滚动页面时误改
+        n.MouseWheel += (_, e) =>
+        {
+            if (e is HandledMouseEventArgs handled) handled.Handled = true;
+            var delta = e.Delta > 0 ? n.Increment : -n.Increment;
+            n.Value = Math.Clamp(n.Value + delta, n.Minimum, n.Maximum);
+        };
+        return n;
+    }
 
     private static GroupBox Group(string title, (string Label, Control Control, string Hint)[] rows)
     {
@@ -221,3 +232,4 @@ public sealed class SettingsForm : Form
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;
 }
+
