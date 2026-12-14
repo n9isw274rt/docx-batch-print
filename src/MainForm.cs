@@ -17,7 +17,6 @@ public sealed class MainForm : Form
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnClear = null!;
-    private Button _btnRemove = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
@@ -171,14 +170,10 @@ public sealed class MainForm : Form
         _btnClear = NewButton("清空列表");
         _btnClear.Click += (_, _) => ClearList();
 
-        _btnRemove = NewButton("移除选中");
-        _btnRemove.Click += (_, _) => RemoveSelected();
-        _btnRemove.Margin = new Padding(0);
 
         rightFlow.Controls.Add(_btnStart);
         rightFlow.Controls.Add(_btnStop);
         rightFlow.Controls.Add(_btnClear);
-        rightFlow.Controls.Add(_btnRemove);
 
         top.Controls.Add(leftGrid, 0, 0);
         top.Controls.Add(rightFlow, 1, 0);
@@ -1017,7 +1012,6 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
-            _btnRemove.Enabled = hasItems;
         }
     }
 
@@ -1027,7 +1021,6 @@ public sealed class MainForm : Form
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
         _btnClear.Enabled = !running;
-        _btnRemove.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
         _btnRefresh.Enabled = !running;
@@ -1110,7 +1103,6 @@ public sealed class MainForm : Form
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
-            _btnRemove.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -1323,6 +1315,7 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
 
 
 
