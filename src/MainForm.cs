@@ -18,7 +18,6 @@ public sealed class MainForm : Form
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnClear = null!;
-    private Button _btnSort = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
@@ -169,16 +168,12 @@ public sealed class MainForm : Form
             Log("已请求停止：当前这份送完后不再送新的。");
         };
 
-        _btnSort = NewButton("按名称排序");
-        _btnSort.Click += (_, _) => SortByFileName();
-
         _btnClear = NewButton("清空列表");
         _btnClear.Click += (_, _) => ClearList();
 
 
         rightFlow.Controls.Add(_btnStart);
         rightFlow.Controls.Add(_btnStop);
-        rightFlow.Controls.Add(_btnSort);
         rightFlow.Controls.Add(_btnClear);
 
         top.Controls.Add(leftGrid, 0, 0);
@@ -194,7 +189,7 @@ public sealed class MainForm : Form
             HideSelection = false,
             AllowDrop = true,
             BorderStyle = BorderStyle.FixedSingle,
-            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            HeaderStyle = ColumnHeaderStyle.Clickable,
             ShowItemToolTips = true,
             BackColor = Color.White,
         };
@@ -215,12 +210,12 @@ public sealed class MainForm : Form
         _list.DragLeave += (_, _) => ResetDropHighlight();
         _list.DragDrop += OnDragDrop;
         _list.ItemDrag += OnItemDrag;
+        _list.ColumnClick += OnColumnClick;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
         _list.MouseDoubleClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            var point = _list.PointToClient(new Point(e.X, e.Y));
-        var hit = _list.HitTest(point);
+            var hit = _list.HitTest(e.Location);
             if (hit.Item?.Tag is string path) OpenFile(path);
         };
 
@@ -473,7 +468,6 @@ public sealed class MainForm : Form
         menu.Items.Add("打开所在文件夹(&O)", null, (_, _) => OpenContainingFolder());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
-        menu.Items.Add("按文件名排序(&S)", null, (_, _) => SortByFileName());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
         menu.Opening += (_, _) =>
         {
@@ -482,7 +476,7 @@ public sealed class MainForm : Form
             {
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
-                if (text.StartsWith("添加") || text.StartsWith("清空") || text.StartsWith("按文件名")) item.Enabled = !_running;
+                if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !_running;
                 else item.Enabled = !_running && hasSelection;
             }
         };
@@ -658,17 +652,34 @@ public sealed class MainForm : Form
         }
 
         _list.Focus();
+        _sortColumn = -1;
+        _list.Columns[0].Text = "文件名";
         Log("已调整顺序。");
     }
 
-    /// <summary>按文件名自然排序（与资源管理器一致的 2 在 10 前、中文按本地规则）。</summary>
-    private void SortByFileName()
+    private int _sortColumn = -1;
+    private bool _sortAscending = true;
+
+    /// <summary>点击列标题排序：再点一次切换升序/降序（目前只对「文件名」列生效）。</summary>
+    private void OnColumnClick(object? sender, ColumnClickEventArgs e)
     {
-        if (_running) { Log("打印中，不能调整顺序。"); return; }
+        if (_running) { Log("打印中，不能排序。"); return; }
+        if (e.Column != 0) return;
+
+        if (_sortColumn == 0) _sortAscending = !_sortAscending;
+        else { _sortColumn = 0; _sortAscending = true; }
+
+        SortByFileName(_sortAscending);
+    }
+
+    /// <summary>按文件名自然排序（与资源管理器一致的 2 在 10 前、中文按本地规则）。</summary>
+    private void SortByFileName(bool ascending)
+    {
         if (_list.Items.Count < 2) return;
 
         var items = _list.Items.Cast<ListViewItem>().ToList();
         items.Sort((a, b) => StrCmpLogicalW(Path.GetFileName((string)a.Tag!), Path.GetFileName((string)b.Tag!)));
+        if (!ascending) items.Reverse();
 
         _list.BeginUpdate();
         try
@@ -682,9 +693,8 @@ public sealed class MainForm : Form
         }
 
         _list.SelectedItems.Clear();
-        Log("已按文件名排序。");
+        _list.Columns[0].Text = ascending ? "文件名 ▲" : "文件名 ▼";
     }
-
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     private static extern int StrCmpLogicalW(string x, string y);
 
@@ -759,6 +769,7 @@ public sealed class MainForm : Form
         }
 
         UpdateCounters();
+        if (_sortColumn == 0) SortByFileName(_sortAscending);
         if (added > 0) Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非 docx）" : string.Empty));
         else if (skipped > 0) Log("[提示] 没找到 docx/doc 文件。");
     }
@@ -1116,7 +1127,6 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
-            _btnSort.Enabled = hasItems;
         }
     }
 
@@ -1126,7 +1136,6 @@ public sealed class MainForm : Form
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
         _btnClear.Enabled = !running;
-        _btnSort.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
         _btnRefresh.Enabled = !running;
@@ -1209,7 +1218,6 @@ public sealed class MainForm : Form
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
-            _btnSort.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -1422,6 +1430,8 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
+
 
 
 
