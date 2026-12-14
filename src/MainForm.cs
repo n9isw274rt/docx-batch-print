@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace DocxPrint;
 
@@ -17,6 +18,7 @@ public sealed class MainForm : Form
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnClear = null!;
+    private Button _btnSort = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
@@ -167,12 +169,16 @@ public sealed class MainForm : Form
             Log("已请求停止：当前这份送完后不再送新的。");
         };
 
+        _btnSort = NewButton("按名称排序");
+        _btnSort.Click += (_, _) => SortByFileName();
+
         _btnClear = NewButton("清空列表");
         _btnClear.Click += (_, _) => ClearList();
 
 
         rightFlow.Controls.Add(_btnStart);
         rightFlow.Controls.Add(_btnStop);
+        rightFlow.Controls.Add(_btnSort);
         rightFlow.Controls.Add(_btnClear);
 
         top.Controls.Add(leftGrid, 0, 0);
@@ -208,11 +214,13 @@ public sealed class MainForm : Form
         _list.DragEnter += OnDragEnter;
         _list.DragLeave += (_, _) => ResetDropHighlight();
         _list.DragDrop += OnDragDrop;
+        _list.ItemDrag += OnItemDrag;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
         _list.MouseDoubleClick += (_, e) =>
         {
             if (e.Button != MouseButtons.Left) return;
-            var hit = _list.HitTest(e.Location);
+            var point = _list.PointToClient(new Point(e.X, e.Y));
+        var hit = _list.HitTest(point);
             if (hit.Item?.Tag is string path) OpenFile(path);
         };
 
@@ -465,6 +473,7 @@ public sealed class MainForm : Form
         menu.Items.Add("打开所在文件夹(&O)", null, (_, _) => OpenContainingFolder());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
+        menu.Items.Add("按文件名排序(&S)", null, (_, _) => SortByFileName());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
         menu.Opening += (_, _) =>
         {
@@ -473,7 +482,7 @@ public sealed class MainForm : Form
             {
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
-                if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !_running;
+                if (text.StartsWith("添加") || text.StartsWith("清空") || text.StartsWith("按文件名")) item.Enabled = !_running;
                 else item.Enabled = !_running && hasSelection;
             }
         };
@@ -559,8 +568,17 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ 文件列表
 
+    private const string RowDragFormat = "DocxPrint.RowIndex";
+
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
+        // 列表内部拖动行：只接受移动
+        if (e.Data?.GetDataPresent(RowDragFormat) == true)
+        {
+            e.Effect = _running ? DragDropEffects.None : DragDropEffects.Move;
+            return;
+        }
+
         var ok = e.Data?.GetDataPresent(DataFormats.FileDrop) == true && !_running;
         e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
         if (!ok) return;
@@ -579,10 +597,96 @@ public sealed class MainForm : Form
     private void OnDragDrop(object? sender, DragEventArgs e)
     {
         ResetDropHighlight();
+
+        if (e.Data?.GetDataPresent(RowDragFormat) == true)
+        {
+            if (!_running) ReorderFromDrop(e);
+            return;
+        }
+
         if (_running) { Log("打印中，先停止再添加文件。"); return; }
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths) return;
         AddPaths(paths);
     }
+
+    private void OnItemDrag(object? sender, ItemDragEventArgs e)
+    {
+        if (_running) return;
+        if (e.Item is not ListViewItem item) return;
+        _list.DoDragDrop(new DataObject(RowDragFormat, item.Index), DragDropEffects.Move);
+    }
+
+    /// <summary>把选中的行移动到鼠标落点处（落点所在行的上半 → 插在它前面，下半 → 插在它后面）。</summary>
+    private void ReorderFromDrop(DragEventArgs e)
+    {
+        var point = _list.PointToClient(new Point(e.X, e.Y));
+        var hit = _list.HitTest(point);
+        var anchor = hit.Item;
+        var after = false;
+        if (anchor is not null)
+        {
+            var bounds = anchor.Bounds;
+            after = point.Y > bounds.Top + bounds.Height / 2;
+        }
+
+        var selected = _list.SelectedItems.Cast<ListViewItem>().ToList();
+        if (selected.Count == 0) return;
+        if (anchor is not null && selected.Contains(anchor)) return;   // 拖到自己身上，不处理
+
+        _list.BeginUpdate();
+        try
+        {
+            foreach (var item in selected) _list.Items.Remove(item);
+
+            int position;
+            if (anchor is not null && anchor.ListView == _list)
+                position = anchor.Index + (after ? 1 : 0);
+            else
+                position = _list.Items.Count;
+
+            position = Math.Clamp(position, 0, _list.Items.Count);
+            _list.SelectedItems.Clear();
+            foreach (var item in selected)
+            {
+                _list.Items.Insert(position++, item);
+                item.Selected = true;
+            }
+        }
+        finally
+        {
+            _list.EndUpdate();
+        }
+
+        _list.Focus();
+        Log("已调整顺序。");
+    }
+
+    /// <summary>按文件名自然排序（与资源管理器一致的 2 在 10 前、中文按本地规则）。</summary>
+    private void SortByFileName()
+    {
+        if (_running) { Log("打印中，不能调整顺序。"); return; }
+        if (_list.Items.Count < 2) return;
+
+        var items = _list.Items.Cast<ListViewItem>().ToList();
+        items.Sort((a, b) => StrCmpLogicalW(Path.GetFileName((string)a.Tag!), Path.GetFileName((string)b.Tag!)));
+
+        _list.BeginUpdate();
+        try
+        {
+            _list.Items.Clear();
+            foreach (var item in items) _list.Items.Add(item);
+        }
+        finally
+        {
+            _list.EndUpdate();
+        }
+
+        _list.SelectedItems.Clear();
+        Log("已按文件名排序。");
+    }
+
+    [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
+    private static extern int StrCmpLogicalW(string x, string y);
 
     private void AddFilesDialog()
     {
@@ -1012,6 +1116,7 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
+            _btnSort.Enabled = hasItems;
         }
     }
 
@@ -1021,6 +1126,7 @@ public sealed class MainForm : Form
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
         _btnClear.Enabled = !running;
+        _btnSort.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
         _btnRefresh.Enabled = !running;
@@ -1103,6 +1209,7 @@ public sealed class MainForm : Form
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
+            _btnSort.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -1315,6 +1422,9 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
+
+
 
 
 
