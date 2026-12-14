@@ -17,19 +17,7 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(468, 420);
-
-        var root = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            ColumnCount = 1,
-            RowCount = 4,
-            Padding = new Padding(12, 10, 12, 6),
-        };
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        ClientSize = new Size(500, 432);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _hang = Number(cfg.HangSeconds, 10, 3600, 10);
@@ -40,15 +28,28 @@ public sealed class SettingsForm : Form
             Text = "启动后检查更新（24 小时最多一次）",
             AutoSize = true,
             Checked = cfg.AutoCheckUpdate,
-            Margin = new Padding(0, 2, 0, 2),
+            Margin = new Padding(0, 3, 0, 3),
         };
         _autoInstall = new CheckBox
         {
             Text = "发现新版本后自动下载，准备好再提示更新",
             AutoSize = true,
             Checked = cfg.AutoInstallUpdate,
-            Margin = new Padding(0, 2, 0, 2),
+            Margin = new Padding(0, 3, 0, 3),
         };
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            Padding = new Padding(12, 10, 12, 10),
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         root.Controls.Add(Group("打印", new (string, Control, string)[]
         {
@@ -58,21 +59,23 @@ public sealed class SettingsForm : Form
 
         root.Controls.Add(Group("日志", new (string, Control, string)[]
         {
-            ("保留天数", _logDays, "0 表示永不清理。日志位于「日志目录」按钮所指向的位置。"),
+            ("保留天数", _logDays, "0 表示永不清理。日志位于「日志目录」按钮所指的位置。"),
         }), 0, 1);
 
         root.Controls.Add(Group("更新", new (string, Control, string)[]
         {
-            ("", _autoCheck, string.Empty),
-            ("", _autoInstall, string.Empty),
+            ("", _autoCheck, ""),
+            ("", _autoInstall, ""),
         }), 0, 2);
 
+        // 底部：左边链接、右边按钮，两栏各自贴边，不再挤出窗口
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0, 6, 0, 0),
+            Margin = new Padding(0, 8, 0, 0),
+            AutoSize = true,
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -82,7 +85,7 @@ public sealed class SettingsForm : Form
             Text = "打开配置与日志目录",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(2, 10, 0, 0),
+            Margin = new Padding(2, 9, 0, 0),
         };
         dataLink.LinkClicked += (_, _) => OpenDataDir();
 
@@ -124,7 +127,7 @@ public sealed class SettingsForm : Form
             Width = 96,
             TextAlign = HorizontalAlignment.Right,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 0, 2),
+            Margin = new Padding(0, 2, 0, 2),
         };
         // 设置项也按一格一步，避免滚动页面时误改
         n.MouseWheel += (_, e) =>
@@ -144,10 +147,11 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Dock = DockStyle.Top,
-            Padding = new Padding(10, 6, 10, 8),
+            Padding = new Padding(10, 8, 10, 10),
             Margin = new Padding(0, 0, 0, 8),
         };
 
+        // 两列：标签 / 控件。提示文字单独占满下一行，不参与列宽计算，避免把窗口撑宽
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -169,35 +173,37 @@ public sealed class SettingsForm : Form
                     Text = label,
                     AutoSize = true,
                     Anchor = AnchorStyles.Left,
-                    Margin = new Padding(0, 6, 12, 4),
+                    Margin = new Padding(0, 7, 12, 3),
                 }, 0, row);
+                grid.Controls.Add(control, 1, row);
+                row++;
             }
-
-            var stack = new FlowLayoutPanel
+            else
             {
-                AutoSize = true,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                Margin = new Padding(0, 4, 0, 4),
-            };
-            stack.Controls.Add(control);
+                grid.Controls.Add(control, 0, row);
+                grid.SetColumnSpan(control, 2);
+                row++;
+            }
 
             if (!string.IsNullOrEmpty(hint))
             {
-                stack.Controls.Add(new Label
+                var hintLabel = new Label
                 {
                     Text = hint,
                     AutoSize = true,
                     ForeColor = SystemColors.GrayText,
-                    Margin = new Padding(0, 2, 0, 0),
-                    MaximumSize = new Size(320, 0),
-                });
+                    Anchor = AnchorStyles.Left,
+                    Margin = new Padding(0, 0, 0, 8),
+                    MaximumSize = new Size(440, 0),
+                };
+                grid.Controls.Add(hintLabel, 0, row);
+                grid.SetColumnSpan(hintLabel, 2);
+                row++;
             }
-
-            grid.Controls.Add(stack, 1, row);
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            row++;
         }
+
+        grid.RowCount = row;
+        for (var i = 0; i < row; i++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         box.Controls.Add(grid);
         return box;
