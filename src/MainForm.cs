@@ -27,6 +27,7 @@ public sealed class MainForm : Form
     private Button _btnPurge = null!;
     private Button _btnRefresh = null!;
     private RichTextBox _log = null!;
+    private Label _logHeader = null!;
 
     private List<PrinterEntry> _printers = new();
     private UpdateInfo? _pendingUpdate;
@@ -111,40 +112,39 @@ public sealed class MainForm : Form
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 数字
         leftGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var lblPrinter = NewLabel("打印机", top: 3);
+        // 第一排所有控件都以行高中线为基准垂直居中：标签/下拉/数字框/按钮不靠上下 Margin 硬凑，
+        // 而是交给 TableLayoutPanel 按 Anchor（只锚左右、不锚上下）自动居中，换字体或缩放后也在同一条中线上。
+        var lblPrinter = NewLabel("打印机");
         lblPrinter.Anchor = AnchorStyles.Left;
         lblPrinter.Margin = new Padding(0, 0, 6, 0);
 
         _cboPrinter = new ComboBox
         {
-            Dock = DockStyle.Fill,
+            Anchor = AnchorStyles.Left | AnchorStyles.Right,
             DropDownStyle = ComboBoxStyle.DropDownList,
             MinimumSize = new Size(Sc(150), 0),
-            Margin = new Padding(0, 1, 10, 1),
+            Margin = new Padding(0, 0, 10, 0),
         };
         _cboPrinter.SelectedIndexChanged += (_, _) => ShowPrinterHint();
 
-        _btnRefresh = new Button
-        {
-            Text = "刷新",
-            AutoSize = true,
-            Padding = new Padding(10, 2, 10, 2),
-            Margin = new Padding(0, 0, 14, 0),
-        };
+        _btnRefresh = NewButton("刷新");
+        _btnRefresh.Anchor = AnchorStyles.Left;
+        _btnRefresh.Margin = new Padding(0, 0, 14, 0);
         _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
 
-        var lblCopies = NewLabel("份数", top: 3);
+        var lblCopies = NewLabel("份数");
         lblCopies.Anchor = AnchorStyles.Left;
         lblCopies.Margin = new Padding(0, 0, 6, 0);
 
         _numCopies = new NumericUpDown
         {
+            Anchor = AnchorStyles.Left,
             Width = Sc(64),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.Copies, 1, 999),
-            Margin = new Padding(0, 1, 0, 1),
+            Margin = new Padding(0),
         };
         _numCopies.MouseWheel += OnCopiesWheel;
 
@@ -225,9 +225,10 @@ public sealed class MainForm : Form
             if (hit.Item?.Tag is string path) OpenFile(path);
         };
 
+        // 空列表提示只盖住表头下方的内容区，表头（文件名/页数/状态/耗时）常驻；
+        // 位置由 PositionEmptyHint() 按表头实际高度算，见 LayoutColumns()。
         _lblEmpty = new Label
         {
-            Dock = DockStyle.Fill,
             Text = "把 docx 文件 / 文件夹拖到这里\r\n\r\n（也可以双击这里选择文件）",
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.Gray,
@@ -244,29 +245,47 @@ public sealed class MainForm : Form
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
 
-        // ---------- 日志：GroupBox 包一层，就是经典 Win32 的样子 ----------
+        // ---------- 日志：和文件列表同一套观感 ----------
+        // 外层 1px 单线边框 + 白底，顶部一行与列表表头等高的标题行（“运行日志”），
+        // 不再用 GroupBox 的刻线标题；左右/底部留白与列表一致。
         _log = new RichTextBox
         {
             Dock = DockStyle.Fill,
             ReadOnly = true,
-            BorderStyle = BorderStyle.FixedSingle,
+            BorderStyle = BorderStyle.None,
             Font = new Font("Consolas", 9F),
             BackColor = Color.White,
             DetectUrls = false,
             WordWrap = false,
             HideSelection = false,
-        };
-        var logGroup = new GroupBox
-        {
-            Dock = DockStyle.Fill,
-            Text = "运行日志",
-            Padding = new Padding(6, 4, 6, 6),
             Margin = new Padding(0),
         };
-        logGroup.Controls.Add(_log);
+        _log.HandleCreated += (_, _) => ApplyLogMargins();
+
+        // 高度/文字位置与列表原生表头对齐（96 DPI 下实测表头 24px、文字距顶约 5px、距左约 5px）；
+        // 真实高度在 Load 时按原生表头再同步一次，换主题/DPI 也不会差一两个像素。
+        _logHeader = new Label
+        {
+            Dock = DockStyle.Top,
+            Height = Sc(DefaultListHeaderHeight),
+            Text = "运行日志",
+            BackColor = Color.White,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(Sc(4), 0, 0, Sc(6)),
+            Margin = new Padding(0),
+        };
+
+        var logPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+        };
+        logPanel.Controls.Add(_log);
+        logPanel.Controls.Add(_logHeader);
 
         var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 6), BackColor = SystemColors.Control };
-        logHost.Controls.Add(logGroup);
+        logHost.Controls.Add(logPanel);
 
         _split = new SplitContainer
         {
@@ -296,39 +315,50 @@ public sealed class MainForm : Form
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var bottomLeft = new FlowLayoutPanel
+        // 进度条/文件数也用两列表格：和按钮行共用同一条垂直中线
+        var bottomLeft = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
+            Anchor = AnchorStyles.Left,
+            ColumnCount = 2,
+            RowCount = 1,
             Margin = new Padding(0),
         };
+        bottomLeft.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottomLeft.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottomLeft.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         _bar = new ProgressBar
         {
+            Anchor = AnchorStyles.Left,
             Width = Sc(200),
             Height = Sc(14),
-            Margin = new Padding(0, 4, 8, 0),
+            Margin = new Padding(0, 0, 8, 0),
         };
         _lblProgress = new Label
         {
+            Anchor = AnchorStyles.Left,
             AutoSize = true,
             Text = "0 个文件",
-            Margin = new Padding(0, 4, 0, 0),
+            Margin = new Padding(0),
         };
 
-        bottomLeft.Controls.Add(_bar);
-        bottomLeft.Controls.Add(_lblProgress);
+        bottomLeft.Controls.Add(_bar, 0, 0);
+        bottomLeft.Controls.Add(_lblProgress, 1, 0);
 
-        var bottomRight = new FlowLayoutPanel
+        // 关于 / 更新状态 / 设置 / 日志目录 / 清空打印队列：同一条垂直中线
+        var bottomRight = new TableLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
             Anchor = AnchorStyles.Right,
+            ColumnCount = 5,
+            RowCount = 1,
             Margin = new Padding(8, 0, 0, 0),
         };
+        for (var i = 0; i < 5; i++) bottomRight.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottomRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         _btnAbout = NewButton("关于");
         _btnAbout.Click += (_, _) => { using var dlg = new AboutForm(); dlg.ShowDialog(this); };
@@ -336,11 +366,12 @@ public sealed class MainForm : Form
         // 始终可见，兼作手动“检查更新”的入口
         _lblUpdateStatus = new Label
         {
+            Anchor = AnchorStyles.Left,
             AutoSize = true,
             Text = "检查更新",
             ForeColor = UpdateAccent,
             Cursor = Cursors.Hand,
-            Margin = new Padding(2, 6, 8, 0),
+            Margin = new Padding(2, 0, 8, 0),
         };
         _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
 
@@ -373,11 +404,11 @@ public sealed class MainForm : Form
         _btnPurge.Click += (_, _) => PurgeQueue();
         _btnPurge.Margin = new Padding(0);
 
-        bottomRight.Controls.Add(_btnAbout);
-        bottomRight.Controls.Add(_lblUpdateStatus);
-        bottomRight.Controls.Add(_btnSettings);
-        bottomRight.Controls.Add(_btnLogDir);
-        bottomRight.Controls.Add(_btnPurge);
+        bottomRight.Controls.Add(_btnAbout, 0, 0);
+        bottomRight.Controls.Add(_lblUpdateStatus, 1, 0);
+        bottomRight.Controls.Add(_btnSettings, 2, 0);
+        bottomRight.Controls.Add(_btnLogDir, 3, 0);
+        bottomRight.Controls.Add(_btnPurge, 4, 0);
 
         bottom.Controls.Add(bottomLeft, 0, 0);
         bottom.Controls.Add(bottomRight, 1, 0);
@@ -400,16 +431,17 @@ public sealed class MainForm : Form
     {
         Text = text,
         AutoSize = true,
+        Anchor = AnchorStyles.Left,
         Enabled = enabled,
         Padding = new Padding(8, 1, 8, 1),
         Margin = new Padding(0, 0, 4, 0),
     };
 
-    private static Label NewLabel(string text, int top = 0) => new()
+    private static Label NewLabel(string text) => new()
     {
         Text = text,
         AutoSize = true,
-        Margin = new Padding(0, top, 0, 0),
+        Margin = new Padding(0),
     };
 
     /// <summary>份数：滚轮每格只走 1（不吃系统加速），上下箭头同样 1。</summary>
@@ -450,6 +482,54 @@ public sealed class MainForm : Form
             name = Math.Max(Sc(120), name - SystemInformation.VerticalScrollBarWidth - Sc(4));
             ApplyColumnWidths(name, pages, status, elapsed);
         }
+
+        PositionEmptyHint();
+    }
+
+    /// <summary>表头拿不到时（句柄还没建好）的兜底高度：96 DPI 实测 24px。</summary>
+    private const int DefaultListHeaderHeight = 24;
+
+    private const int LVM_GETHEADER = 0x101F;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out Rect lpRect);
+
+    /// <summary>取列表原生表头的真实高度（随主题和 DPI 变化），不再写死 24。</summary>
+    private int GetListHeaderHeight()
+    {
+        if (_list.IsHandleCreated)
+        {
+            try
+            {
+                var header = SendMessage(_list.Handle, LVM_GETHEADER, IntPtr.Zero, IntPtr.Zero);
+                if (header != IntPtr.Zero && GetWindowRect(header, out var rc))
+                {
+                    var h = rc.Bottom - rc.Top;
+                    if (h > 0) return h;
+                }
+            }
+            catch { }
+        }
+        return Sc(DefaultListHeaderHeight);
+    }
+
+    /// <summary>列表为空时，提示文字只铺在表头下面，表头始终可见。</summary>
+    private void PositionEmptyHint()
+    {
+        if (_lblEmpty is null || _lblEmpty.Parent is null || !_list.IsHandleCreated) return;
+
+        // 提示层放在 ListView 客户区（不含 1px 边框）内，避免盖住边框和表头。
+        var header = GetListHeaderHeight();
+        var origin = _lblEmpty.Parent.PointToClient(_list.PointToScreen(Point.Empty));
+        var bodyHeight = Math.Max(0, _list.ClientSize.Height - header);
+        var bounds = new Rectangle(origin.X, origin.Y + header, _list.ClientSize.Width, bodyHeight);
+        if (_lblEmpty.Bounds != bounds) _lblEmpty.Bounds = bounds;
     }
 
     private void ApplyColumnWidths(int name, int pages, int status, int elapsed)
@@ -471,6 +551,27 @@ public sealed class MainForm : Form
         if (!_list.IsHandleCreated) return false;
         try { return (GetWindowLong(_list.Handle, GWL_STYLE) & WS_HSCROLL) != 0; }
         catch { return false; }
+    }
+
+    private const int EM_SETMARGINS = 0x00D3;
+    private const int EC_LEFTMARGIN = 0x0001;
+    private const int EC_RIGHTMARGIN = 0x0002;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>日志文字左侧留白，和列表文字（距边框约 8px）对齐，不贴着边框写。</summary>
+    private void ApplyLogMargins()
+    {
+        if (!_log.IsHandleCreated) return;
+        try
+        {
+            var left = Sc(6);
+            var right = Sc(8);
+            var margins = (IntPtr)((left & 0xFFFF) | ((right & 0xFFFF) << 16));
+            SendMessage(_log.Handle, EM_SETMARGINS, (IntPtr)(EC_LEFTMARGIN | EC_RIGHTMARGIN), margins);
+        }
+        catch { }
     }
 
     private void BuildContextMenu()
@@ -553,12 +654,22 @@ public sealed class MainForm : Form
         ShowPrinterHint();
     }
 
+    private string? _lastPrinterHint;
+
     private void ShowPrinterHint()
     {
         var p = Selected;
         if (p is null) return;
-        if (p.IsOffline) Log($"[提示] 「{p.Name}」当前离线，作业会堆在队列里。");
-        else if (p.NeedsInteraction) Log($"[提示] 「{p.Name}」需要另存为对话框，不适合批量打印。");
+
+        // 选择变化和后台刷新完成都会走到这里；同一条提示只记一次，避免日志里出现两条一模一样的离线提示。
+        var hint = p.IsOffline
+            ? $"[提示] 「{p.Name}」当前离线，作业会堆在队列里。"
+            : p.NeedsInteraction
+                ? $"[提示] 「{p.Name}」需要另存为对话框，不适合批量打印。"
+                : null;
+        if (hint == _lastPrinterHint) return;
+        _lastPrinterHint = hint;
+        if (hint is not null) Log(hint);
     }
 
     private PrinterEntry? Selected => _cboPrinter.SelectedItem as PrinterEntry;
@@ -1343,6 +1454,9 @@ public sealed class MainForm : Form
         // SplitterDistance 必须等尺寸确定后再设，否则会抛异常
         Load += (_, _) =>
         {
+            // 日志标题行与列表原生表头等高（主题/DPI 不同时以实际表头为准）
+            var headerHeight = GetListHeaderHeight();
+            if (_logHeader.Height != headerHeight) _logHeader.Height = headerHeight;
             LayoutColumns();
             var max = _split.Height - _split.Panel2MinSize - _split.SplitterWidth;
             if (max > _split.Panel1MinSize)
