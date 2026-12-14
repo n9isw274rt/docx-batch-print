@@ -1,0 +1,1022 @@
+using System.Diagnostics;
+
+namespace DocxPrint;
+
+public sealed class MainForm : Form
+{
+    private readonly AppSettings _cfg;
+    private readonly string[] _startupPaths;
+    private readonly Dictionary<string, ListViewItem> _map = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<int> _counted = new();
+
+    private ComboBox _cboPrinter = null!;
+    private NumericUpDown _numCopies = null!;
+    private ListView _list = null!;
+    private Label _lblEmpty = null!;
+    private SplitContainer _split = null!;
+    private Button _btnStart = null!;
+    private Button _btnStop = null!;
+    private Button _btnClear = null!;
+    private Button _btnRemove = null!;
+    private ProgressBar _bar = null!;
+    private Label _lblProgress = null!;
+    private Button _btnAbout = null!;
+    private Button _btnLogDir = null!;
+    private Label _lblUpdate = null!;
+    private Button _btnPurge = null!;
+    private RichTextBox _log = null!;
+
+    private List<PrinterEntry> _printers = new();
+    private CancellationTokenSource? _cts;
+    private Task<PrintSummary>? _engineTask;
+    private bool _running;
+    private bool _allowClose;
+    private int _runTotal;
+    private int _runDone;
+
+    public MainForm(string[] startupPaths)
+    {
+        _startupPaths = startupPaths;
+        _cfg = AppSettings.Load();
+
+        BuildUi();
+        RestoreWindow();
+        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)!; } catch { }
+
+        Shown += (_, _) => BeginInvoke(new Action(() =>
+        {
+            Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
+            LoadPrinters();
+            if (_startupPaths.Length > 0) AddPaths(_startupPaths);
+            _ = CheckForUpdatesAsync();
+        }));
+    }
+
+    // ------------------------------------------------------------------ 界面
+
+    private void BuildUi()
+    {
+        SuspendLayout();
+
+        Text = $"docx 批量打印 {AppInfo.VersionText}";
+        StartPosition = FormStartPosition.Manual;
+        MinimumSize = new Size(Sc(880), Sc(300));
+        Size = new Size(_cfg.Width, _cfg.Height);
+        KeyPreview = true;
+        AllowDrop = true;
+        BackColor = SystemColors.Control;
+
+        // ---------- 顶部：左列（打印机 + 份数，可伸缩），右列（四个操作按钮） ----------
+        var top = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(6, 6, 6, 4),
+            Margin = new Padding(0),
+        };
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        // 左列内部再用一个表格：只有打印机下拉是"百分比"，窗口变窄时它先收缩，其余控件不换行
+        var leftGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 5,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 打印机
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f)); // 下拉（吃掉剩余）
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 刷新
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 份数
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 数字
+        leftGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblPrinter = NewLabel("打印机", top: 3);
+        lblPrinter.Anchor = AnchorStyles.Left;
+        lblPrinter.Margin = new Padding(0, 0, 6, 0);
+
+        _cboPrinter = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            MinimumSize = new Size(Sc(150), 0),
+            Margin = new Padding(0, 1, 10, 1),
+        };
+        _cboPrinter.SelectedIndexChanged += (_, _) => ShowPrinterHint();
+
+        var btnRefresh = new Button
+        {
+            Text = "刷新",
+            AutoSize = true,
+            Padding = new Padding(10, 2, 10, 2),
+            Margin = new Padding(0, 0, 14, 0),
+        };
+        btnRefresh.Click += (_, _) => LoadPrinters();
+
+        var lblCopies = NewLabel("份数", top: 3);
+        lblCopies.Anchor = AnchorStyles.Left;
+        lblCopies.Margin = new Padding(0, 0, 6, 0);
+
+        _numCopies = new NumericUpDown
+        {
+            Width = Sc(64),
+            Minimum = 1,
+            Maximum = 999,
+            Increment = 1,
+            Value = Math.Clamp(_cfg.Copies, 1, 999),
+            Margin = new Padding(0, 1, 0, 1),
+        };
+        _numCopies.MouseWheel += OnCopiesWheel;
+
+        leftGrid.Controls.Add(lblPrinter, 0, 0);
+        leftGrid.Controls.Add(_cboPrinter, 1, 0);
+        leftGrid.Controls.Add(btnRefresh, 2, 0);
+        leftGrid.Controls.Add(lblCopies, 3, 0);
+        leftGrid.Controls.Add(_numCopies, 4, 0);
+
+        var rightFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Margin = new Padding(10, 0, 0, 0),
+            Anchor = AnchorStyles.Right,
+        };
+
+        _btnStart = NewButton("开始打印");
+        _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
+
+        _btnStop = NewButton("停止", enabled: false);
+        _btnStop.Click += (_, _) =>
+        {
+            _cts?.Cancel();
+            _btnStop.Enabled = false;
+            Log("已请求停止：当前这份送完后不再送新的。");
+        };
+
+        _btnClear = NewButton("清空列表");
+        _btnClear.Click += (_, _) => ClearList();
+
+        _btnRemove = NewButton("移除选中");
+        _btnRemove.Click += (_, _) => RemoveSelected();
+        _btnRemove.Margin = new Padding(0);
+
+        rightFlow.Controls.Add(_btnStart);
+        rightFlow.Controls.Add(_btnStop);
+        rightFlow.Controls.Add(_btnClear);
+        rightFlow.Controls.Add(_btnRemove);
+
+        top.Controls.Add(leftGrid, 0, 0);
+        top.Controls.Add(rightFlow, 1, 0);
+
+        // ---------- 文件列表 ----------
+        _list = new ListView
+        {
+            Dock = DockStyle.Fill,
+            View = View.Details,
+            FullRowSelect = true,
+            MultiSelect = true,
+            HideSelection = false,
+            AllowDrop = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            ShowItemToolTips = true,
+            BackColor = Color.White,
+        };
+        _list.Columns.Add("文件名", 480);
+        _list.Columns.Add("页数", 64, HorizontalAlignment.Right);
+        _list.Columns.Add("状态", 200);
+        _list.Columns.Add("耗时", 78, HorizontalAlignment.Right);
+        _list.Resize += (_, _) =>
+        {
+            LayoutColumns();
+            // 拖动窗口时 Resize 可能早于布局完成，下一帧再算一次，避免残留横向滚动条。
+            // 注意：构造期间句柄还没建好，这时候 BeginInvoke 会抛异常。
+            if (!IsHandleCreated || IsDisposed) return;
+            try { BeginInvoke(new Action(() => { if (!IsDisposed && IsHandleCreated) LayoutColumns(); })); }
+            catch (InvalidOperationException) { }
+        };
+        _list.DragEnter += OnDragEnter;
+        _list.DragLeave += (_, _) => ResetDropHighlight();
+        _list.DragDrop += OnDragDrop;
+        _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
+        _list.DoubleClick += (_, _) => PrintSelectedOnly();
+
+        _lblEmpty = new Label
+        {
+            Dock = DockStyle.Fill,
+            Text = "把 docx 文件 / 文件夹拖到这里\r\n\r\n（也可以双击这里选择文件）",
+            TextAlign = ContentAlignment.MiddleCenter,
+            ForeColor = Color.Gray,
+            BackColor = Color.White,
+            AllowDrop = true,
+        };
+        _lblEmpty.DoubleClick += (_, _) => AddFilesDialog();
+        _lblEmpty.DragEnter += OnDragEnter;
+        _lblEmpty.DragLeave += (_, _) => ResetDropHighlight();
+        _lblEmpty.DragDrop += OnDragDrop;
+
+        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 6, 6, 0), BackColor = SystemColors.Control };
+        listHost.Controls.Add(_list);
+        listHost.Controls.Add(_lblEmpty);
+        _lblEmpty.BringToFront();
+
+        // ---------- 日志：GroupBox 包一层，就是经典 Win32 的样子 ----------
+        _log = new RichTextBox
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Consolas", 9F),
+            BackColor = Color.White,
+            DetectUrls = false,
+            WordWrap = false,
+            HideSelection = false,
+        };
+        var logGroup = new GroupBox
+        {
+            Dock = DockStyle.Fill,
+            Text = "运行日志",
+            Padding = new Padding(6, 4, 6, 6),
+            Margin = new Padding(0),
+        };
+        logGroup.Controls.Add(_log);
+
+        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 6), BackColor = SystemColors.Control };
+        logHost.Controls.Add(logGroup);
+
+        _split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Horizontal,
+            SplitterWidth = Sc(6),
+            Panel1MinSize = Sc(60),
+            Panel2MinSize = Sc(86),
+            BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),   // 分隔条看得见，才知道能拖
+        };
+        _split.Panel1.Controls.Add(listHost);
+        _split.Panel1.BackColor = SystemColors.Control;
+        _split.Panel2.Controls.Add(logHost);
+        _split.Panel2.BackColor = SystemColors.Control;
+
+        // ---------- 底部：左边进度，右下角两个操作按钮（经典对话框习惯） ----------
+        var bottom = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(6, 4, 6, 6),
+        };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var bottomLeft = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Margin = new Padding(0),
+        };
+
+        _bar = new ProgressBar
+        {
+            Width = Sc(200),
+            Height = Sc(14),
+            Margin = new Padding(0, 4, 8, 0),
+        };
+        _lblProgress = new Label
+        {
+            AutoSize = true,
+            Text = "0 个文件",
+            Margin = new Padding(0, 4, 0, 0),
+        };
+
+        _lblUpdate = new Label
+        {
+            AutoSize = true,
+            Visible = false,
+            ForeColor = Color.FromArgb(0, 0, 192),
+            Cursor = Cursors.Hand,
+            Margin = new Padding(12, 4, 0, 0),
+        };
+        _lblUpdate.Click += (_, _) => { if (_lblUpdate.Tag is UpdateInfo info) OpenUrl(info.Url); };
+        var skipMenu = new ContextMenuStrip();
+        skipMenu.Items.Add("跳过此版本", null, (_, _) =>
+        {
+            if (_lblUpdate.Tag is not UpdateInfo info) return;
+            _cfg.SkippedVersion = info.Version.ToString();
+            _cfg.Save();
+            _lblUpdate.Visible = false;
+            Log($"已跳过版本 {info.Tag}。");
+        });
+        _lblUpdate.ContextMenuStrip = skipMenu;
+
+        bottomLeft.Controls.Add(_bar);
+        bottomLeft.Controls.Add(_lblProgress);
+        bottomLeft.Controls.Add(_lblUpdate);
+
+        var bottomRight = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 0, 0, 0),
+        };
+
+        _btnAbout = NewButton("关于");
+        _btnAbout.Click += (_, _) => { using var dlg = new AboutForm(); dlg.ShowDialog(this); };
+
+        _btnLogDir = NewButton("日志目录");
+        _btnLogDir.Click += (_, _) => OpenLogDirectory();
+
+        _btnPurge = NewButton("清空打印队列");
+        _btnPurge.Click += (_, _) => PurgeQueue();
+        _btnPurge.Margin = new Padding(0);
+
+        bottomRight.Controls.Add(_btnAbout);
+        bottomRight.Controls.Add(_btnLogDir);
+        bottomRight.Controls.Add(_btnPurge);
+
+        bottom.Controls.Add(bottomLeft, 0, 0);
+        bottom.Controls.Add(bottomRight, 1, 0);
+
+        // 先加 Fill，再加 Top/Bottom：WinForms 按反向 z-order 停靠，Fill 最后取剩余空间
+        Controls.Add(_split);
+        Controls.Add(bottom);
+        Controls.Add(top);
+
+        BuildContextMenu();
+
+        FormClosing += OnFormClosing;
+        KeyDown += OnShortcut;
+
+        ResumeLayout(true);
+    }
+
+    private Button NewButton(string text, bool enabled = true) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Enabled = enabled,
+        Padding = new Padding(8, 1, 8, 1),
+        Margin = new Padding(0, 0, 4, 0),
+    };
+
+    private static Label NewLabel(string text, int top = 0) => new()
+    {
+        Text = text,
+        AutoSize = true,
+        Margin = new Padding(0, top, 0, 0),
+    };
+
+    /// <summary>份数：滚轮每格只走 1（不吃系统加速），上下箭头同样 1。</summary>
+    private void OnCopiesWheel(object? sender, MouseEventArgs e)
+    {
+        if (e is HandledMouseEventArgs handled) handled.Handled = true;
+        var step = e.Delta > 0 ? 1 : -1;
+        _numCopies.Value = Math.Clamp(_numCopies.Value + step, _numCopies.Minimum, _numCopies.Maximum);
+    }
+
+    /// <summary>按当前 DPI 缩放像素值（列宽、固定尺寸用）。</summary>
+    private int Sc(int value) => (int)Math.Round(value * DeviceDpi / 96.0);
+
+    /// <summary>
+    /// 列宽：页数/状态/耗时按"实际会出现的文字"现场量出来，文件名吃掉剩余宽度。
+    /// 量的是这一列可能出现的最宽文本（含表头），所以打印过程中文字变化也不会让列宽跳动。
+    /// </summary>
+    private void LayoutColumns()
+    {
+        if (_list.Columns.Count < 4) return;
+        var total = _list.ClientSize.Width;
+        if (total <= 0) return;
+
+        var padding = Sc(20);
+        int Measure(string text) =>
+            TextRenderer.MeasureText(text, _list.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + padding;
+
+        var pages = Math.Max(Sc(38), new[] { "页数", "9999" }.Max(Measure));
+        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "完成", "失败", "已取消" }.Max(Measure));
+        var elapsed = Math.Max(Sc(48), new[] { "耗时", "999.9s" }.Max(Measure));
+
+        var name = Math.Max(Sc(120), total - pages - status - elapsed - Sc(6));
+        ApplyColumnWidths(name, pages, status, elapsed);
+
+        // 缩放窗口时 ListView 偶尔会残留横向滚动条（列宽明明没超），按实际样式位自纠一次
+        if (ListHasHorizontalScroll() && name > Sc(120))
+        {
+            name = Math.Max(Sc(120), name - SystemInformation.VerticalScrollBarWidth - Sc(4));
+            ApplyColumnWidths(name, pages, status, elapsed);
+        }
+    }
+
+    private void ApplyColumnWidths(int name, int pages, int status, int elapsed)
+    {
+        _list.Columns[0].Width = name;
+        _list.Columns[1].Width = pages;
+        _list.Columns[2].Width = status;
+        _list.Columns[3].Width = elapsed;
+    }
+
+    private const int GWL_STYLE = -16;
+    private const int WS_HSCROLL = 0x00100000;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = false)]
+    private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+    private bool ListHasHorizontalScroll()
+    {
+        if (!_list.IsHandleCreated) return false;
+        try { return (GetWindowLong(_list.Handle, GWL_STYLE) & WS_HSCROLL) != 0; }
+        catch { return false; }
+    }
+
+    private void BuildContextMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("打印选中(&P)", null, (_, _) => PrintSelectedOnly());
+        menu.Items.Add("移除选中(&R)", null, (_, _) => RemoveSelected());
+        menu.Items.Add("打开所在文件夹(&O)", null, (_, _) => OpenContainingFolder());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
+        menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
+        menu.Opening += (_, e) => e.Cancel = _running || _list.SelectedItems.Count == 0;
+        _list.ContextMenuStrip = menu;
+    }
+
+    private void OnShortcut(object? sender, KeyEventArgs e)
+    {
+        if (e.Control && e.KeyCode == Keys.O) { AddFilesDialog(); e.Handled = true; }
+        else if (e.Control && e.KeyCode == Keys.Enter) { _btnStart.PerformClick(); e.Handled = true; }
+        else if (e.KeyCode == Keys.F5) { LoadPrinters(); e.Handled = true; }
+    }
+
+    // ------------------------------------------------------------------ 打印机
+
+    private void LoadPrinters()
+    {
+        var printers = Spooler.ListPrinters();
+        _printers = printers;
+
+        var keep = (_cboPrinter.SelectedItem as PrinterEntry)?.Name ?? _cfg.Printer;
+
+        _cboPrinter.BeginUpdate();
+        _cboPrinter.Items.Clear();
+        foreach (var p in printers) _cboPrinter.Items.Add(p);
+        _cboPrinter.EndUpdate();
+
+        var pick = printers.FirstOrDefault(p => p.Name == keep)
+                   ?? printers.FirstOrDefault(p => p.IsDefault)
+                   ?? printers.FirstOrDefault();
+        if (pick is not null) _cboPrinter.SelectedItem = pick;
+
+        if (printers.Count == 0) Log("[警告] 没有找到任何打印机。");
+        else Log($"打印机列表：{printers.Count} 台。");
+
+        // 端口/在线状态要问驱动，网络打印机会慢几百毫秒 —— 放后台，绝不阻塞 UI
+        Task.Run(() =>
+        {
+            foreach (var p in printers)
+            {
+                try { p.RefreshDetails(); } catch { }
+            }
+            PostToUi(RefreshPrinterLabels);
+        });
+    }
+
+    private void RefreshPrinterLabels()
+    {
+        if (IsDisposed || _printers.Count == 0) return;
+
+        var keep = (_cboPrinter.SelectedItem as PrinterEntry)?.Name;
+        _cboPrinter.BeginUpdate();
+        _cboPrinter.Items.Clear();
+        foreach (var p in _printers) _cboPrinter.Items.Add(p);
+        _cboPrinter.EndUpdate();
+
+        var pick = _printers.FirstOrDefault(p => p.Name == keep) ?? _printers.FirstOrDefault();
+        if (pick is not null) _cboPrinter.SelectedItem = pick;
+
+        ShowPrinterHint();
+    }
+
+    private void ShowPrinterHint()
+    {
+        var p = Selected;
+        if (p is null) return;
+        if (p.IsOffline) Log($"[提示] 「{p.Name}」当前离线，作业会堆在队列里。");
+        else if (p.NeedsInteraction) Log($"[提示] 「{p.Name}」需要另存为对话框，不适合批量打印。");
+    }
+
+    private PrinterEntry? Selected => _cboPrinter.SelectedItem as PrinterEntry;
+
+    /// <summary>后台线程安全地回到 UI 线程。</summary>
+    private void PostToUi(Action action)
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(action);
+        }
+        catch (InvalidOperationException) { /* 窗口已关闭 */ }
+    }
+
+    // ------------------------------------------------------------------ 文件列表
+
+    private void OnDragEnter(object? sender, DragEventArgs e)
+    {
+        var ok = e.Data?.GetDataPresent(DataFormats.FileDrop) == true && !_running;
+        e.Effect = ok ? DragDropEffects.Copy : DragDropEffects.None;
+        if (!ok) return;
+
+        var highlight = Color.FromArgb(226, 240, 255);
+        _list.BackColor = highlight;
+        if (_lblEmpty.Visible) _lblEmpty.BackColor = highlight;
+    }
+
+    private void ResetDropHighlight()
+    {
+        _list.BackColor = Color.White;
+        _lblEmpty.BackColor = Color.White;
+    }
+
+    private void OnDragDrop(object? sender, DragEventArgs e)
+    {
+        ResetDropHighlight();
+        if (_running) { Log("打印中，先停止再添加文件。"); return; }
+        if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths) return;
+        AddPaths(paths);
+    }
+
+    private void AddFilesDialog()
+    {
+        if (_running) { Log("打印中，先停止再添加文件。"); return; }
+        using var dlg = new OpenFileDialog
+        {
+            Multiselect = true,
+            Filter = "Word 文档 (*.docx;*.doc)|*.docx;*.doc|所有文件 (*.*)|*.*",
+            Title = "选择要打印的文档",
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK) AddPaths(dlg.FileNames);
+    }
+
+    private void AddPaths(IEnumerable<string> paths)
+    {
+        var added = 0;
+        var skipped = 0;
+
+        _list.BeginUpdate();
+        try
+        {
+            foreach (var p in paths)
+            {
+                IEnumerable<string> files;
+                try
+                {
+                    if (Directory.Exists(p)) files = Directory.EnumerateFiles(p, "*.*", SearchOption.TopDirectoryOnly);
+                    else if (File.Exists(p)) files = new[] { p };
+                    else { skipped++; continue; }
+                }
+                catch (Exception ex)
+                {
+                    Log($"[跳过] {p}：{ex.Message}");
+                    skipped++;
+                    continue;
+                }
+
+                foreach (var f in files)
+                {
+                    if (Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal)) continue;   // 临时文件
+                    var ext = Path.GetExtension(f);
+                    if (!ext.Equals(".docx", StringComparison.OrdinalIgnoreCase) &&
+                        !ext.Equals(".doc", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+
+                    var full = Path.GetFullPath(f);
+                    if (_map.ContainsKey(full)) continue;
+
+                    var item = new ListViewItem(Path.GetFileName(full)) { Tag = full, ToolTipText = full };
+                    item.SubItems.Add("—");
+                    item.SubItems.Add("待打印");
+                    item.SubItems.Add("—");
+                    _list.Items.Add(item);
+                    _map[full] = item;
+                    added++;
+                }
+            }
+        }
+        finally
+        {
+            _list.EndUpdate();
+        }
+
+        UpdateCounters();
+        if (added > 0) Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非 docx）" : string.Empty));
+        else if (skipped > 0) Log("[提示] 没找到 docx/doc 文件。");
+    }
+
+    private void RemoveSelected()
+    {
+        if (_running) { Log("打印中，先停止再改列表。"); return; }
+        if (_list.SelectedItems.Count == 0) return;
+
+        foreach (ListViewItem item in _list.SelectedItems.Cast<ListViewItem>().ToList())
+        {
+            _map.Remove((string)item.Tag!);
+            _list.Items.Remove(item);
+        }
+        UpdateCounters();
+    }
+
+    private void ClearList()
+    {
+        if (_running) { Log("打印中，先停止再清空列表。"); return; }
+        if (_list.Items.Count == 0) return;
+
+        var count = _list.Items.Count;
+        _list.Items.Clear();
+        _map.Clear();
+        UpdateCounters();
+        Log($"已清空列表（{count} 个文件）。");
+    }
+
+    private void OpenLogDirectory()
+    {
+        try
+        {
+            var dir = Path.Combine(AppSettings.DataDir, "logs");
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo("explorer.exe", dir) { UseShellExecute = true });
+        }
+        catch (Exception ex) { Log("[错误] 打开日志目录失败：" + ex.Message); }
+    }
+
+    private void OpenUrl(string url)
+    {
+        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
+        catch (Exception ex) { Log("[错误] 打开链接失败：" + ex.Message); }
+    }
+
+    /// <summary>
+    /// 更新检查：24 小时最多一次，失败静默，绝不阻塞启动。
+    /// 只提示、不下载——自更新要替换运行中的 exe，权限/杀软/占用都是坑。
+    /// </summary>
+    private async Task CheckForUpdatesAsync()
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+
+            var last = _cfg.LastUpdateCheckUtc;
+            if (last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24) return;
+
+            _cfg.LastUpdateCheckUtc = DateTime.UtcNow;
+            _cfg.Save();
+
+            var info = await UpdateService.CheckAsync(CancellationToken.None).ConfigureAwait(false);
+            if (info is null) return;
+            if (info.Version.ToString() == _cfg.SkippedVersion) return;
+
+            PostToUi(() =>
+            {
+                _lblUpdate.Tag = info;
+                _lblUpdate.Text = $"发现新版本 {info.Tag}，点此下载";
+                _lblUpdate.Visible = true;
+                Log($"发现新版本 {info.Tag}：{info.Url}");
+            });
+        }
+        catch { /* 更新检查永不影响主流程 */ }
+    }
+
+    /// <summary>
+    /// 清空当前打印机的整个队列（含别人提交的作业），不做二次确认。
+    /// 用 PRINTER_CONTROL_PURGE 一次清掉，比逐条 SetJob 干净。
+    /// </summary>
+    private void PurgeQueue()
+    {
+        var printer = Selected;
+        if (printer is null) { Log("没有选中打印机。"); return; }
+
+        var removed = Spooler.PurgeJobs(printer.Name, out var error);
+
+        if (removed > 0) Log($"已清空「{printer.Name}」队列，取消 {removed} 个作业。");
+        if (error is not null) Log($"[错误] 清空「{printer.Name}」队列：{error}");
+        if (removed == 0 && error is null) Log($"「{printer.Name}」队列本来就是空的。");
+    }
+
+    private void OpenContainingFolder()
+    {
+        if (_list.SelectedItems.Count == 0) return;
+        var path = (string)_list.SelectedItems[0].Tag!;
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { Log("[错误] 打开文件夹失败：" + ex.Message); }
+    }
+
+    // ------------------------------------------------------------------ 状态
+
+    private void UpdateCounters()
+    {
+        if (!_running)
+        {
+            _bar.Value = 0;
+            _bar.Maximum = Math.Max(1, _list.Items.Count);
+        }
+
+        var hasItems = _list.Items.Count > 0;
+        _lblProgress.Text = $"{_list.Items.Count} 个文件";
+        _lblEmpty.Visible = !hasItems;
+
+        // 空列表时这几个按钮点不动才对
+        if (!_running)
+        {
+            _btnStart.Enabled = hasItems;
+            _btnClear.Enabled = hasItems;
+            _btnRemove.Enabled = hasItems;
+        }
+    }
+
+    private void SetRunningUi(bool running)
+    {
+        _running = running;
+        _btnStart.Enabled = !running;
+        _btnStop.Enabled = running;
+        _btnClear.Enabled = !running;
+        _btnRemove.Enabled = !running;
+        _cboPrinter.Enabled = !running;
+        _numCopies.Enabled = !running;
+    }
+
+    // ------------------------------------------------------------------ 打印
+
+    private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset)
+    {
+        if (_running) return;
+
+        var items = subset is { Count: > 0 }
+            ? subset.ToList()
+            : _list.Items.Cast<ListViewItem>().ToList();
+        if (items.Count == 0) { MessageBox.Show("列表是空的，先把 docx 拖进来。", "提示"); return; }
+
+        var printer = Selected;
+        if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+
+        if (printer.IsOffline &&
+            MessageBox.Show($"打印机「{printer.Name}」当前显示为离线，作业会堆在队列里。\r\n仍然继续？",
+                "打印机离线", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        if (printer.NeedsInteraction &&
+            MessageBox.Show($"「{printer.Name}」会弹另存为对话框，批量打印会一直等（每份最多 {_cfg.TimeoutSec}s）。\r\n" +
+                            "建议改用真实打印机或 priPrinter 这类虚拟打印机。\r\n仍然继续？",
+                "需要交互的打印机", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+
+        foreach (var item in items)
+        {
+            item.SubItems[1].Text = "—";
+            item.SubItems[2].Text = "待打印";
+            item.SubItems[3].Text = "—";
+            item.ForeColor = SystemColors.ControlText;
+        }
+
+        var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!)).ToList();
+        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, string.Empty, _cfg.TimeoutSec);
+
+        _counted.Clear();
+        _runTotal = tasks.Count;
+        _runDone = 0;
+        _bar.Maximum = Math.Max(1, _runTotal);
+        _bar.Value = 0;
+        _lblProgress.Text = $"0 / {_runTotal}";
+
+        _cts = new CancellationTokenSource();
+        SetRunningUi(true);
+        // 去掉列表的选中态和虚线焦点框，并让焦点落到"停止"上，打印时界面更干净
+        _list.SelectedItems.Clear();
+        _btnStop.Focus();
+        Log($"开始打印 {tasks.Count} 份 → {printer.Name}（份数 {(int)_numCopies.Value}）");
+
+        var progress = new Progress<JobUpdate>(OnJobUpdate);
+        try
+        {
+            _engineTask = PrintEngine.RunAsync(tasks, opt, progress, _cts.Token);
+            var summary = await _engineTask;
+
+            Log($"[完成] 成功 {summary.Ok}，失败 {summary.Failed}，跳过 {summary.Skipped}，用时 {summary.Elapsed.TotalSeconds:F1}s");
+            if (summary.Failed > 0)
+                MessageBox.Show($"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            Log("[错误] " + ex.Message);
+            MessageBox.Show(ex.Message, "打印失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        finally
+        {
+            _engineTask = null;
+            _cts?.Dispose();
+            _cts = null;
+            SetRunningUi(false);
+            // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
+            var hasItems = _list.Items.Count > 0;
+            _btnStart.Enabled = hasItems;
+            _btnClear.Enabled = hasItems;
+            _btnRemove.Enabled = hasItems;
+            if (_runTotal > 0)
+            {
+                _bar.Maximum = Math.Max(1, _runTotal);
+                _bar.Value = Math.Min(_runTotal, _runDone);
+                _lblProgress.Text = $"{_runDone} / {_runTotal}";
+            }
+        }
+    }
+
+    private void PrintSelectedOnly()
+    {
+        if (_running) return;
+        if (_list.SelectedItems.Count == 0) { Log("先选中要打印的行（Ctrl/Shift 可多选）。"); return; }
+        _ = StartPrintingAsync(_list.SelectedItems.Cast<ListViewItem>().ToList());
+    }
+
+    private void OnJobUpdate(JobUpdate u)
+    {
+        if (u.Index < 0 || u.Index >= _list.Items.Count) return;
+        var item = _list.Items[u.Index];
+
+        if (u.PageCount > 0) item.SubItems[1].Text = u.PageCount.ToString();
+        if (u.Elapsed > TimeSpan.Zero) item.SubItems[3].Text = $"{u.Elapsed.TotalSeconds:F1}s";
+
+        switch (u.State)
+        {
+            case JobState.Printing:
+                item.SubItems[2].Text = string.IsNullOrEmpty(u.Message) ? "打印中…" : u.Message;
+                item.ForeColor = SystemColors.ControlText;
+                break;
+
+            case JobState.Done:
+                // 状态列只放短词，异常提示挪到 tooltip + 日志，列宽才压得窄
+                item.SubItems[2].Text = "完成";
+                item.ForeColor = string.IsNullOrEmpty(u.Message) ? SystemColors.ControlText : Color.FromArgb(180, 95, 0);
+                if (!string.IsNullOrEmpty(u.Message))
+                    item.ToolTipText = (string)item.Tag! + "\r\n⚠ " + u.Message;
+                break;
+
+            case JobState.Failed:
+                item.SubItems[2].Text = "失败";
+                item.ForeColor = Color.Firebrick;
+                break;
+
+            case JobState.Skipped:
+                item.SubItems[2].Text = "已取消";
+                item.ForeColor = SystemColors.GrayText;
+                break;
+        }
+
+        if (!string.IsNullOrEmpty(u.Message) && u.State != JobState.Printing)
+            Log($"[{u.Index + 1}] {Path.GetFileName((string)item.Tag!)}：{u.Message}");
+
+        if ((u.State is JobState.Done or JobState.Failed or JobState.Skipped) && _counted.Add(u.Index))
+        {
+            _runDone++;
+            _bar.Value = Math.Min(_bar.Maximum, _runDone);
+            _lblProgress.Text = $"{_runDone} / {_runTotal}";
+        }
+
+        if (u.State != JobState.Pending) _list.EnsureVisible(u.Index);
+    }
+
+    // ------------------------------------------------------------------ 窗口
+
+    private void RestoreWindow()
+    {
+        if (_cfg.X != int.MinValue && _cfg.Y != int.MinValue)
+        {
+            var bounds = new Rectangle(_cfg.X, _cfg.Y, _cfg.Width, _cfg.Height);
+            if (Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(bounds)))
+            {
+                Location = new Point(_cfg.X, _cfg.Y);
+                Size = new Size(Math.Max(MinimumSize.Width, _cfg.Width), Math.Max(MinimumSize.Height, _cfg.Height));
+            }
+            else
+            {
+                StartPosition = FormStartPosition.CenterScreen;
+            }
+        }
+        else
+        {
+            StartPosition = FormStartPosition.CenterScreen;
+        }
+
+        if (_cfg.Maximized) WindowState = FormWindowState.Maximized;
+
+        // SplitterDistance 必须等尺寸确定后再设，否则会抛异常
+        Load += (_, _) =>
+        {
+            LayoutColumns();
+            var max = _split.Height - _split.Panel2MinSize - _split.SplitterWidth;
+            if (max > _split.Panel1MinSize)
+            {
+                var wanted = _cfg.LogHeight > 0
+                    ? _split.Height - _cfg.LogHeight - _split.SplitterWidth
+                    : _split.Height / 2;
+                _split.SplitterDistance = Math.Clamp(wanted, _split.Panel1MinSize, max);
+            }
+        };
+    }
+
+    private async void OnFormClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (_allowClose) { SaveSettings(); return; }
+
+        if (_running)
+        {
+            if (MessageBox.Show($"正在打印（{_runDone}/{_runTotal}）。退出会中断后面的文件，当前这份仍会送出。\r\n确定退出？",
+                    "还在打印", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            e.Cancel = true;
+            _cts?.Cancel();
+            Log("正在收尾…");
+
+            var engine = _engineTask;
+            try { if (engine is not null) await engine; } catch { }
+            _allowClose = true;
+            Close();
+            return;
+        }
+
+        SaveSettings();
+    }
+
+    private void SaveSettings()
+    {
+        _cfg.Printer = Selected?.Name ?? _cfg.Printer;
+        _cfg.Copies = (int)_numCopies.Value;
+        _cfg.Maximized = WindowState == FormWindowState.Maximized;
+
+        if (WindowState == FormWindowState.Normal)
+        {
+            _cfg.Width = Width;
+            _cfg.Height = Height;
+            _cfg.X = Location.X;
+            _cfg.Y = Location.Y;
+        }
+
+        if (!_split.Panel2Collapsed && _split.Height > 0)
+            _cfg.LogHeight = _split.Height - _split.SplitterDistance - _split.SplitterWidth;
+
+        _cfg.Save();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _cts?.Dispose();
+            _cts = null;
+        }
+        base.Dispose(disposing);
+    }
+
+    // ------------------------------------------------------------------ 日志
+
+    private void Log(string message)
+    {
+        var line = $"{DateTime.Now:HH:mm:ss}  {message}";
+
+        if (_log.TextLength > 400_000) _log.Clear();      // 防长时间运行后界面变卡
+        _log.AppendText(line + Environment.NewLine);
+        _log.SelectionStart = _log.TextLength;
+        _log.ScrollToCaret();
+
+        try
+        {
+            var dir = Path.Combine(AppSettings.DataDir, "logs");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, $"{DateTime.Now:yyyyMMdd}.log"), line + Environment.NewLine);
+        }
+        catch { /* 日志写不进去不影响打印 */ }
+    }
+}
+
+
+
+
+
+
+
+
+

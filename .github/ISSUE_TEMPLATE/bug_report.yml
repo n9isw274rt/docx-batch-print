@@ -1,0 +1,60 @@
+name: Bug 报告
+description: 打印没反应、报错、卡住等等
+labels: [ bug ]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        打印类问题基本都和「WPS 版本 / 打印机驱动 / 权限」有关，麻烦把下面填全，省一轮来回。
+
+  - type: input
+    id: version
+    attributes:
+      label: 程序版本
+      description: 窗口标题里那个版本号，或"关于"对话框里的
+      placeholder: 1.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows 版本
+      placeholder: Windows 11 23H2 / Windows 10 22H2
+    validations:
+      required: true
+
+  - type: input
+    id: wps
+    attributes:
+      label: WPS 版本
+      description: WPS 里「菜单 → 关于」可以看到
+    validations:
+      required: true
+
+  - type: input
+    id: printer
+    attributes:
+      label: 打印机型号与连接方式
+      description: 例如 "HP M227，网络 192.168.2.19"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 具体做了什么、期望什么、实际什么
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志
+      description: |
+        把 `%LOCALAPPDATA%\DocxPrint\logs\` 下当天日志的最后几十行贴进来。
+        这个文件通常已经足够定位问题。
+      render: text
+    validations:
+      required: false

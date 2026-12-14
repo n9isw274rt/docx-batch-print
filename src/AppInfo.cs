@@ -1,0 +1,17 @@
+namespace DocxPrint;
+
+/// <summary>程序身份信息：仓库地址集中在这里，改名只需改这一处。</summary>
+public static class AppInfo
+{
+    public const string RepoOwner = "n9isw274rt";
+    public const string RepoName = "docx-batch-print";
+
+    public static string RepoUrl => $"https://github.com/{RepoOwner}/{RepoName}";
+    public static string ReleasesUrl => RepoUrl + "/releases";
+    public static string IssuesUrl => RepoUrl + "/issues";
+
+    public static Version Version =>
+        typeof(AppInfo).Assembly.GetName().Version ?? new Version(1, 0, 0, 0);
+
+    public static string VersionText => Version.ToString(3);
+}

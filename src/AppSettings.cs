@@ -1,0 +1,52 @@
+using System.Text.Json;
+
+namespace DocxPrint;
+
+public sealed class AppSettings
+{
+    public string Printer { get; set; } = string.Empty;
+    public int Copies { get; set; } = 1;
+    public int TimeoutSec { get; set; } = 180;
+
+    public int Width { get; set; } = 1000;
+    public int Height { get; set; } = 700;
+    public int X { get; set; } = int.MinValue;
+    public int Y { get; set; } = int.MinValue;
+    public bool Maximized { get; set; }
+    public int LogHeight { get; set; } = 150;
+
+    /// <summary>上次检查更新的时间（UTC），24 小时内不重复查，避免被 GitHub 限流。</summary>
+    public DateTime? LastUpdateCheckUtc { get; set; }
+
+    /// <summary>用户点了"跳过此版本"。</summary>
+    public string SkippedVersion { get; set; } = string.Empty;
+
+    public static string DataDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DocxPrint");
+
+    public static string FilePath => Path.Combine(DataDir, "settings.json");
+
+    public static AppSettings Load()
+    {
+        try
+        {
+            if (File.Exists(FilePath))
+            {
+                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
+                if (s is not null) return s;
+            }
+        }
+        catch { /* 配置坏了就用默认值，别让程序起不来 */ }
+        return new AppSettings();
+    }
+
+    public void Save()
+    {
+        try
+        {
+            Directory.CreateDirectory(DataDir);
+            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch { }
+    }
+}

@@ -1,0 +1,268 @@
+using System.Runtime.InteropServices;
+
+namespace DocxPrint;
+
+public sealed class PrinterEntry
+{
+    public PrinterEntry(string name, bool isDefault)
+    {
+        Name = name;
+        IsDefault = isDefault;
+    }
+
+    public string Name { get; }
+    public string Port { get; set; } = string.Empty;
+    public uint Status { get; set; }
+    public bool IsDefault { get; }
+
+    public bool IsOffline => (Status & 0x80) != 0 || (Status & 0x1000) != 0;   // OFFLINE / NOT_AVAILABLE
+    public bool HasError => (Status & 0x2) != 0;                              // ERROR
+    public bool PaperProblem => (Status & 0x40) != 0;                          // PAPER_PROBLEM
+    public bool NeedsInteraction => Port.StartsWith("PORTPROMPT", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>查端口和状态。网络打印机要几百毫秒，所以只在后台线程调。</summary>
+    public void RefreshDetails()
+    {
+        var (status, port) = Spooler.GetInfo(Name);
+        Status = status;
+        Port = port;
+    }
+
+    public override string ToString()
+    {
+        var tail = IsOffline ? "  （离线）" : IsDefault ? "  （默认）" : string.Empty;
+        return Name + tail;
+    }
+}
+
+public sealed record QueuedJob(uint Id, string Document, uint Status, int TotalPages, int PagesPrinted);
+
+/// <summary>
+/// 打印后台（spooler）直连。.NET 5+ 已移除 System.Printing，这里直接 P/Invoke winspool,
+/// 读队列只要几百微秒，且不依赖 WMI。
+/// </summary>
+internal static class Spooler
+{
+    private const uint PRINTER_ENUM_LOCAL = 0x2;
+    private const uint PRINTER_ENUM_CONNECTIONS = 0x4;
+    private const uint PRINTER_ATTRIBUTE_DEFAULT = 0x4;
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool EnumPrinters(uint flags, string? name, uint level,
+        IntPtr buffer, uint cbBuf, out uint pcbNeeded, out uint pcReturned);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool OpenPrinter(string printerName, out IntPtr hPrinter, IntPtr defaults);
+
+    [DllImport("winspool.drv", SetLastError = true)]
+    private static extern bool ClosePrinter(IntPtr hPrinter);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetPrinter(IntPtr hPrinter, uint level, IntPtr buffer, uint cbBuf, out uint pcbNeeded);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool EnumJobs(IntPtr hPrinter, uint firstJob, uint numJobs, uint level,
+        IntPtr buffer, uint cbBuf, out uint pcbNeeded, out uint pcReturned);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool SetPrinter(IntPtr hPrinter, uint level, IntPtr pPrinter, uint command);
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool SetJob(IntPtr hPrinter, uint jobId, uint level, IntPtr pJob, uint command);
+
+    private const uint PRINTER_CONTROL_PURGE = 3;
+    private const uint JOB_CONTROL_CANCEL = 2;
+
+    [DllImport("winspool.drv", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool GetDefaultPrinter(System.Text.StringBuilder buffer, ref uint size);
+
+    /// <summary>
+    /// 默认打印机只能通过 GetDefaultPrinter 拿：实测 Win10 上 EnumPrinters 返回的
+    /// PRINTER_ATTRIBUTE_DEFAULT 位并不置位，靠 Attributes 判断会选错。
+    /// </summary>
+    public static string GetDefaultPrinterName()
+    {
+        var buf = new System.Text.StringBuilder(512);
+        var size = (uint)buf.Capacity;
+        return GetDefaultPrinter(buf, ref size) ? buf.ToString() : string.Empty;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PRINTER_INFO_4
+    {
+        public IntPtr pPrinterName;
+        public IntPtr pServerName;
+        public uint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PRINTER_INFO_2
+    {
+        public IntPtr pServerName;
+        public IntPtr pPrinterName;
+        public IntPtr pShareName;
+        public IntPtr pPortName;
+        public IntPtr pDriverName;
+        public IntPtr pComment;
+        public IntPtr pLocation;
+        public IntPtr pDevMode;
+        public IntPtr pSepFile;
+        public IntPtr pPrintProcessor;
+        public IntPtr pDatatype;
+        public IntPtr pParameters;
+        public IntPtr pSecurityDescriptor;
+        public uint Attributes;
+        public uint Priority;
+        public uint DefaultPriority;
+        public uint StartTime;
+        public uint UntilTime;
+        public uint Status;
+        public uint cJobs;
+        public uint AveragePPM;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOB_INFO_1
+    {
+        public int JobId;
+        public IntPtr pPrinterName;
+        public IntPtr pMachineName;
+        public IntPtr pUserName;
+        public IntPtr pDocument;
+        public IntPtr pDatatype;
+        public IntPtr pStatus;
+        public uint Status;
+        public uint Priority;
+        public uint Position;
+        public uint TotalPages;
+        public uint PagesPrinted;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 8)]
+        public ushort[] Submitted;
+    }
+
+    /// <summary>只枚举名字（快），端口和状态由 PrinterEntry.RefreshDetails 后台补。</summary>
+    public static List<PrinterEntry> ListPrinters()
+    {
+        var result = new List<PrinterEntry>();
+        try
+        {
+            var defaultName = GetDefaultPrinterName();
+            const uint flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+            EnumPrinters(flags, null, 4, IntPtr.Zero, 0, out var needed, out _);
+            if (needed == 0) return result;
+
+            var buf = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                if (!EnumPrinters(flags, null, 4, buf, needed, out _, out var count)) return result;
+                var size = Marshal.SizeOf<PRINTER_INFO_4>();
+                for (var i = 0u; i < count; i++)
+                {
+                    var info = Marshal.PtrToStructure<PRINTER_INFO_4>(IntPtr.Add(buf, (int)(i * size)));
+                    var name = Marshal.PtrToStringUni(info.pPrinterName) ?? string.Empty;
+                    if (name.Length == 0) continue;
+
+                    var isDefault = name.Equals(defaultName, StringComparison.OrdinalIgnoreCase)
+                                    || (info.Attributes & PRINTER_ATTRIBUTE_DEFAULT) != 0;
+                    result.Add(new PrinterEntry(name, isDefault));
+                }
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        catch { /* 列不出打印机不是致命错误，UI 会提示 */ }
+        return result.OrderBy(p => p.Name, StringComparer.CurrentCulture).ToList();
+    }
+
+    /// <summary>拿打印机状态和端口号（端口用于 "打印机名 on Ne00:" 这种老式 ActivePrinter 写法）。</summary>
+    public static (uint Status, string Port) GetInfo(string printerName)
+    {
+        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return (0, string.Empty);
+        try
+        {
+            GetPrinter(h, 2, IntPtr.Zero, 0, out var needed);
+            if (needed == 0) return (0, string.Empty);
+
+            var buf = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                if (!GetPrinter(h, 2, buf, needed, out _)) return (0, string.Empty);
+                var info = Marshal.PtrToStructure<PRINTER_INFO_2>(buf);
+                return (info.Status, Marshal.PtrToStringUni(info.pPortName) ?? string.Empty);
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        finally { ClosePrinter(h); }
+    }
+
+    /// <summary>当前打印机队列里的作业。</summary>
+    public static List<QueuedJob> GetJobs(string printerName)
+    {
+        var list = new List<QueuedJob>();
+        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return list;
+        try
+        {
+            EnumJobs(h, 0, 255, 1, IntPtr.Zero, 0, out var needed, out _);
+            if (needed == 0) return list;
+
+            var buf = Marshal.AllocHGlobal((int)needed);
+            try
+            {
+                if (!EnumJobs(h, 0, 255, 1, buf, needed, out _, out var count)) return list;
+                var size = Marshal.SizeOf<JOB_INFO_1>();
+                for (var i = 0u; i < count; i++)
+                {
+                    var j = Marshal.PtrToStructure<JOB_INFO_1>(IntPtr.Add(buf, (int)(i * size)));
+                    list.Add(new QueuedJob((uint)j.JobId,
+                        Marshal.PtrToStringUni(j.pDocument) ?? string.Empty,
+                        j.Status, (int)j.TotalPages, (int)j.PagesPrinted));
+                }
+            }
+            finally { Marshal.FreeHGlobal(buf); }
+        }
+        finally { ClosePrinter(h); }
+        return list;
+    }
+
+    public static int QueueLength(string printerName) => GetJobs(printerName).Count;
+
+    /// <summary>
+    /// 清空整台打印机的队列。
+    /// PURGE 是打印机级操作，需要管理员权限；普通权限下退化为逐个 SetJob(CANCEL)，
+    /// 这样自己的作业能清掉，别人的会被拒绝并如实报出来。
+    /// </summary>
+    public static int PurgeJobs(string printerName, out string? error)
+    {
+        error = null;
+        var jobs = GetJobs(printerName);
+        if (jobs.Count == 0) return 0;          // 空队列不算错误，别弹红字
+
+        if (!OpenPrinter(printerName, out var h, IntPtr.Zero))
+        {
+            error = "打不开打印机（可能已离线）。";
+            return 0;
+        }
+
+        try
+        {
+            if (SetPrinter(h, 0, IntPtr.Zero, PRINTER_CONTROL_PURGE)) return jobs.Count;
+
+            var cancelled = 0;
+            var denied = 0;
+            foreach (var job in jobs)
+            {
+                if (SetJob(h, job.Id, 0, IntPtr.Zero, JOB_CONTROL_CANCEL)) cancelled++;
+                else if (Marshal.GetLastWin32Error() == 5) denied++;
+            }
+
+            if (cancelled == 0)
+                error = denied > 0
+                    ? "拒绝访问：队列里有别的用户的作业，需要以管理员身份运行才能清空。"
+                    : "取消作业失败（打印机可能已离线）。";
+            else if (cancelled < jobs.Count)
+                error = $"只取消了 {cancelled}/{jobs.Count} 个作业，其余需要管理员权限。";
+
+            return cancelled;
+        }
+        finally { ClosePrinter(h); }
+    }
+}
