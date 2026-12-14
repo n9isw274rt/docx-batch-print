@@ -1,34 +1,37 @@
-# 贡献指南
+# 贡献 / 开发约定
 
-本项目只解决一个问题：把 docx 批量、有序、可控地送进打印机。
-提交功能前请先阅读 `docs/DEVELOPMENT.md` 中的设计取舍，部分需求是有意排除的。
+本项目由少量维护者直接向 `main` 提交，不开 PR 流程；下面这些约定由 CI 和评审人检查。
 
-## 提交 Issue
+## 提交
 
-- **Bug**：使用 Bug 模板，写明程序版本、Windows 版本、WPS 版本、打印机型号，并附日志最后数十行。
-  打印问题多数与 WPS 版本、驱动或权限相关，缺少信息难以定位。
-- **功能建议**：先描述使用场景与当前的不便之处，再给出方案。
+- 直接提交到 `main`，提交后立即推送
+- 提交信息格式：
 
-## 提交 PR
+  ```
+  type: 中文摘要
+  ```
 
-1. 从 `main` 切出分支，命名为 `feat/xxx` 或 `fix/xxx`
-2. 确保 `dotnet build src/DocxPrint.csproj -c Release` 无警告（CI 使用 `-warnaserror`）
-3. 代码风格遵循 `.editorconfig`，可运行 `dotnet format src/DocxPrint.csproj`
-4. 涉及打印流程的改动，请附一份 `--selftest` 运行结果
-5. 提交信息格式为 `type: 说明`，type 取值 `feat` / `fix` / `docs` / `chore` / `refactor`
+  `type` 取 `feat` / `fix` / `docs` / `chore` / `refactor` / `test` / `release`；可加 scope，如 `fix(update): 修复更新器参数转义`
+- 一条 commit 只做一件事
+- 破坏性改动在 type 后加 `!`，并在正文写 `BREAKING CHANGE:`
+- 改完先构建，确保 `dotnet build src/DocxPrint.csproj -c Release` 零警告（CI 用 `-warnaserror`）
+
+## 版本与发布
+
+- SemVer：`vX.Y.Z`，tag 只从 `main` 打
+- 发布前必须同步：`<Version>`（csproj）、`CHANGELOG.md`、`docs/release-notes/vX.Y.Z.md`
+- tag 触发 `.github/workflows/release.yml`，产出单文件 exe 和 `SHA256SUMS.txt`
+- 自包含包仅在主版本号变化（`x.0.0`）时附带
+- 发布后用 `gh release edit` 写入正式说明，不要依赖自动生成的 Full Changelog
 
 ## 代码约定
 
-- 不引入第三方 NuGet 包。当前依赖为空是刻意保持的，便于构建与审计
-- WPS 的 COM 调用统一在 `PrintEngine` 的 STA 线程内完成
-- UI 线程不执行阻塞操作（COM 调用、网络请求、大文件读写）
+- 代码风格遵循 `.editorconfig`；可运行 `dotnet format src/DocxPrint.csproj`
+- 不引入第三方 NuGet 包（测试项目除外）
+- WPS 的 COM 调用统一在 `PrintEngine` 的 STA 线程内完成；UI 线程不碰 COM、不做阻塞操作
+- 打印相关改动附上 `--selftest` 运行结果
+- 用户可见的行为变化要同步 CHANGELOG；使用方式变化要同步 README
 
-## 本地构建
+## 目录约定
 
-```powershell
-dotnet build   src/DocxPrint.csproj -c Release
-dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false `
-  -p:PublishSingleFile=true -o publish
-```
-
-需要 .NET 8 SDK，本机安装 WPS 后才能验证完整打印链路。
+- `src/` 代码；`docs/` 文档（开发说明、每版 release notes、截图）；`.github/` 工作流与模板；`tools/` 仅放项目自身需要的脚本（当前只有 `make-icon.ps1`）

@@ -96,7 +96,7 @@
 
 - 问题与建议请提交至 [Issues](https://github.com/n9isw274rt/docx-batch-print/issues)，
   Bug 模板要求附上日志，便于定位 WPS 版本、驱动与权限相关问题
-- 参与开发请参阅 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)
+- 参与开发请参阅 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)
 
 ## 已知限制
 
@@ -108,3 +108,4 @@
 ## 许可证
 
 [MIT](LICENSE)
+

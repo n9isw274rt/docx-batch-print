@@ -1,7 +1,12 @@
 bin/
 obj/
-publish/
 out/
-*.user
+publish/
+predbg/
+TestResults/
 .vs/
+*.user
 *.suo
+*.tmp
+upd-*.png
+*.log

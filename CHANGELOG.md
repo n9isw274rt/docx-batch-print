@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [未发布]
+
+### 变更
+
+- 新增单元测试项目 `tests/DocxPrint.Tests`（xunit），CI 执行测试
+- 新增 `AGENTS.md` 开发交接说明、`SECURITY.md`、PR 模板
+- 清理仓库中与项目无关的临时脚本与构建产物
+- `.github/workflows/build.yml` 增加测试步骤
 ## [1.1.1] - 2026-12-14
 
 修复 1.1.0 评审发现的问题，其中更新链路在 1.1.0 上实际不可用。
@@ -95,6 +103,7 @@
 - 依赖 WPS Office 的 COM 接口，未安装 WPS 时无法工作
 - 清空他人的打印作业需要管理员权限
 - WPS 弹出模态对话框时（密码保护、损坏文件）会阻塞当前一份，暂无看门狗
+
 
 
 

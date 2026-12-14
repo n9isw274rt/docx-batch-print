@@ -82,6 +82,25 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 构建单文件版本、生成 `SHA256SUMS.txt` 并创建 Release；
 主版本号变更（`x.0.0`）时额外附带自包含压缩包。
 
+## 测试
+
+```powershell
+dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
+```
+
+目前覆盖 `UpdateService.ParseVersion` 的版本解析。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+
+## 发布流程
+
+1. 改 `src/DocxPrint.csproj` 的 `<Version>`
+2. 在 `CHANGELOG.md` 顶部「未发布」下写条目
+3. 新建 `docs/release-notes/vX.Y.Z.md`
+4. 提交（`release: 文印助手 X.Y.Z`）→ `git tag vX.Y.Z` → `git push origin main --tags`
+5. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
+6. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
+
+自包含包只在 `x.0.0` 由 workflow 自动附带。接手说明见根目录 `AGENTS.md`。
+
 ## 自检模式
 
 ```powershell
@@ -97,3 +116,4 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 - 不做自更新下载器式的后台替换：仅在用户点击后执行，且先下载到临时目录、由独立进程完成覆盖
 - 不实现打印预览：WPS 自带预览，工具无需重复实现
 - 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题
+
