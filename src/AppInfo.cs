@@ -1,8 +1,11 @@
 namespace DocxPrint;
 
-/// <summary>程序身份信息：仓库地址集中在这里，改名只需改这一处。</summary>
+/// <summary>程序身份信息：名称、版本、仓库地址集中在这里。</summary>
 public static class AppInfo
 {
+    /// <summary>对外展示的中文名。</summary>
+    public const string DisplayName = "文印助手";
+
     public const string RepoOwner = "n9isw274rt";
     public const string RepoName = "docx-batch-print";
 

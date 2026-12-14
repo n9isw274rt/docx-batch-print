@@ -12,12 +12,10 @@
     <AssemblyName>DocxPrint</AssemblyName>
     <RootNamespace>DocxPrint</RootNamespace>
 
-    <Version>1.0.1</Version>
-    <AssemblyVersion>1.0.1.0</AssemblyVersion>
-    <FileVersion>1.0.1.0</FileVersion>
-    <Product>docx 批量打印</Product>
+    <Version>1.1.0</Version>
+    <Product>文印助手</Product>
     <Description>Windows 下按队列批量打印 docx 的小工具</Description>
-    <Company>DocxPrint</Company>
+    <Company>文印助手</Company>
 
     <!-- 允许在更高的主版本运行时上跑（缺 8.x 时装了 9.x/10.x 也能启动） -->
     <RollForward>LatestMajor</RollForward>
@@ -25,8 +23,8 @@
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <DebugType>none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
+  </PropertyGroup></Project>
 
-</Project>
+
 
 

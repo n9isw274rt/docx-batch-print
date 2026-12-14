@@ -21,12 +21,16 @@ public sealed class MainForm : Form
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
+    private Button _btnSettings = null!;
     private Button _btnLogDir = null!;
-    private Label _lblUpdate = null!;
+    private Label _lblUpdateStatus = null!;
     private Button _btnPurge = null!;
     private RichTextBox _log = null!;
 
     private List<PrinterEntry> _printers = new();
+    private UpdateInfo? _pendingUpdate;
+    private string? _pendingZip;
+    private static readonly Color UpdateAccent = Color.FromArgb(0, 0, 192);
     private CancellationTokenSource? _cts;
     private Task<PrintSummary>? _engineTask;
     private bool _running;
@@ -59,7 +63,7 @@ public sealed class MainForm : Form
     {
         SuspendLayout();
 
-        Text = $"docx 批量打印 {AppInfo.VersionText}";
+        Text = $"{AppInfo.DisplayName} {AppInfo.VersionText}";
         StartPosition = FormStartPosition.Manual;
         MinimumSize = new Size(Sc(880), Sc(300));
         Size = new Size(_cfg.Width, _cfg.Height);
@@ -303,29 +307,8 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 4, 0, 0),
         };
 
-        _lblUpdate = new Label
-        {
-            AutoSize = true,
-            Visible = false,
-            ForeColor = Color.FromArgb(0, 0, 192),
-            Cursor = Cursors.Hand,
-            Margin = new Padding(12, 4, 0, 0),
-        };
-        _lblUpdate.Click += (_, _) => { if (_lblUpdate.Tag is UpdateInfo info) OpenUrl(info.Url); };
-        var skipMenu = new ContextMenuStrip();
-        skipMenu.Items.Add("跳过此版本", null, (_, _) =>
-        {
-            if (_lblUpdate.Tag is not UpdateInfo info) return;
-            _cfg.SkippedVersion = info.Version.ToString();
-            _cfg.Save();
-            _lblUpdate.Visible = false;
-            Log($"已跳过版本 {info.Tag}。");
-        });
-        _lblUpdate.ContextMenuStrip = skipMenu;
-
         bottomLeft.Controls.Add(_bar);
         bottomLeft.Controls.Add(_lblProgress);
-        bottomLeft.Controls.Add(_lblUpdate);
 
         var bottomRight = new FlowLayoutPanel
         {
@@ -339,6 +322,29 @@ public sealed class MainForm : Form
         _btnAbout = NewButton("关于");
         _btnAbout.Click += (_, _) => { using var dlg = new AboutForm(); dlg.ShowDialog(this); };
 
+        _lblUpdateStatus = new Label
+        {
+            AutoSize = true,
+            Visible = false,
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(2, 6, 8, 0),
+        };
+        _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
+
+        var skipMenu = new ContextMenuStrip();
+        skipMenu.Items.Add("跳过此版本", null, (_, _) =>
+        {
+            if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
+            _cfg.SkippedVersion = info.Version.ToString();
+            _cfg.Save();
+            SetUpdateStatus($"已跳过 {info.Tag}", Color.Gray);
+            Log($"已跳过版本 {info.Tag}。");
+        });
+        _lblUpdateStatus.ContextMenuStrip = skipMenu;
+
+        _btnSettings = NewButton("设置");
+        _btnSettings.Click += (_, _) => OpenSettings();
+
         _btnLogDir = NewButton("日志目录");
         _btnLogDir.Click += (_, _) => OpenLogDirectory();
 
@@ -347,6 +353,8 @@ public sealed class MainForm : Form
         _btnPurge.Margin = new Padding(0);
 
         bottomRight.Controls.Add(_btnAbout);
+        bottomRight.Controls.Add(_lblUpdateStatus);
+        bottomRight.Controls.Add(_btnSettings);
         bottomRight.Controls.Add(_btnLogDir);
         bottomRight.Controls.Add(_btnPurge);
 
@@ -676,6 +684,15 @@ public sealed class MainForm : Form
     {
         try
         {
+            if (!_cfg.AutoCheckUpdate) return;
+
+            if (IsRunningFromTemp())
+            {
+                SetUpdateStatus("临时目录运行，更新已禁用", SystemColors.GrayText);
+                Log("检测到程序运行在临时目录（多是从压缩包里直接双击），已禁用自动更新。解压到固定目录后再运行即可。");
+                return;
+            }
+
             await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
 
             var last = _cfg.LastUpdateCheckUtc;
@@ -684,19 +701,147 @@ public sealed class MainForm : Form
             _cfg.LastUpdateCheckUtc = DateTime.UtcNow;
             _cfg.Save();
 
-            var info = await UpdateService.CheckAsync(CancellationToken.None).ConfigureAwait(false);
-            if (info is null) return;
-            if (info.Version.ToString() == _cfg.SkippedVersion) return;
+            PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
 
-            PostToUi(() =>
+            var info = await UpdateService.CheckAsync(_cfg.SkippedVersion, CancellationToken.None).ConfigureAwait(false);
+            if (info is null)
             {
-                _lblUpdate.Tag = info;
-                _lblUpdate.Text = $"发现新版本 {info.Tag}，点此下载";
-                _lblUpdate.Visible = true;
-                Log($"发现新版本 {info.Tag}：{info.Url}");
-            });
+                PostToUi(() => SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText));
+                return;
+            }
+
+            _pendingUpdate = info;
+            Log($"发现新版本 {info.Tag}：{info.PageUrl}");
+
+            if (!_cfg.AutoInstallUpdate || info.AssetUrl is null)
+            {
+                PostToUi(() =>
+                {
+                    _lblUpdateStatus.Tag = info;
+                    SetUpdateStatus($"发现新版本 {info.Tag}", UpdateAccent, clickable: true);
+                });
+                return;
+            }
+
+            await DownloadUpdateAsync(info).ConfigureAwait(false);
         }
         catch { /* 更新检查永不影响主流程 */ }
+    }
+
+    /// <summary>下载更新包；下完只提示"已就绪"，由用户决定何时重启。</summary>
+    private async Task DownloadUpdateAsync(UpdateInfo info)
+    {
+        PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}…", SystemColors.GrayText));
+
+        try
+        {
+            var root = Path.Combine(Path.GetTempPath(), "DocxPrint-update-" + DateTime.Now.ToString("yyyyMMddHHmmss"));
+            Directory.CreateDirectory(root);
+            var zip = Path.Combine(root, "update.zip");
+
+            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, zip, null, CancellationToken.None)
+                .ConfigureAwait(false);
+
+            if (!ok)
+            {
+                PostToUi(() =>
+                {
+                    _lblUpdateStatus.Tag = info;
+                    SetUpdateStatus($"{info.Tag} 下载失败，点此查看", SystemColors.GrayText, clickable: true);
+                });
+                return;
+            }
+
+            _pendingZip = zip;
+            PostToUi(() =>
+            {
+                _lblUpdateStatus.Tag = info;
+                SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此更新", UpdateAccent, clickable: true);
+            });
+        }
+        catch { }
+    }
+
+    /// <summary>从压缩包直接运行时（%TEMP%\Rar$...），目录每次都变，绝不能在这里做自更新。</summary>
+    private static bool IsRunningFromTemp()
+    {
+        var dir = AppContext.BaseDirectory;
+        var temp = Path.GetTempPath();
+        return dir.StartsWith(temp, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void SetUpdateStatus(string text, Color color, bool clickable = false)
+    {
+        _lblUpdateStatus.Text = text;
+        _lblUpdateStatus.ForeColor = color;
+        _lblUpdateStatus.Cursor = clickable ? Cursors.Hand : Cursors.Default;
+        _lblUpdateStatus.Visible = true;
+    }
+
+    private void OpenUpdateDialog()
+    {
+        if (_running) { Log("正在打印，等这批打完再更新。"); return; }
+
+        // 已经自动下载好：直接就地更新，不再弹框
+        if (_pendingZip is not null && _pendingUpdate is not null)
+        {
+            ApplyDownloadedUpdate(_pendingUpdate, _pendingZip);
+            return;
+        }
+
+        if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
+
+        using var dlg = new UpdateForm(info);
+        dlg.ShowDialog(this);
+
+        if (dlg.Skipped)
+        {
+            _cfg.SkippedVersion = info.Version.ToString();
+            _cfg.Save();
+            SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
+            Log($"已跳过版本 {info.Tag}。");
+        }
+    }
+
+    /// <summary>就地更新：解压 → 从临时副本启动更新器 → 本进程退出，由更新器覆盖并重启。</summary>
+    private void ApplyDownloadedUpdate(UpdateInfo info, string zipPath)
+    {
+        var tempRoot = Path.GetDirectoryName(zipPath)!;
+        var extracted = UpdateInstaller.Extract(zipPath, tempRoot);
+        if (extracted is null)
+        {
+            SetUpdateStatus("更新包解压失败", Color.Firebrick);
+            Log("[错误] 更新包解压失败。");
+            return;
+        }
+
+        if (!UpdateInstaller.TryLaunchUpdater(extracted, tempRoot, out var error))
+        {
+            SetUpdateStatus("更新启动失败", Color.Firebrick);
+            Log("[错误] 无法启动更新程序：" + error);
+            return;
+        }
+
+        Log($"正在更新到 {info.Tag}，程序会重启。");
+        Application.Exit();
+    }
+
+    private void OpenSettings()
+    {
+        using var dlg = new SettingsForm(_cfg);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        _cfg.TimeoutSec = dlg.TimeoutSec;
+        _cfg.HangSeconds = dlg.HangSeconds;
+        _cfg.LogRetentionDays = dlg.LogRetentionDays;
+        _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
+        _cfg.AutoInstallUpdate = dlg.AutoInstallUpdate;
+        _cfg.Save();
+        CleanupOldLogs();
+
+        Log($"设置已保存：队列超时 {_cfg.TimeoutSec}s，卡死判定 {_cfg.HangSeconds}s，" +
+            $"日志保留 {(_cfg.LogRetentionDays == 0 ? "永久" : _cfg.LogRetentionDays + " 天")}，" +
+            $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(_cfg.AutoInstallUpdate ? "开" : "关")}。");
     }
 
     /// <summary>
@@ -995,14 +1140,16 @@ public sealed class MainForm : Form
     // ------------------------------------------------------------------ 日志
 
     /// <summary>日志按天一个文件，只保留最近 30 天。</summary>
-    private static void CleanupOldLogs()
+    private void CleanupOldLogs()
     {
         try
         {
+            if (_cfg.LogRetentionDays <= 0) return;
+
             var dir = Path.Combine(AppSettings.DataDir, "logs");
             if (!Directory.Exists(dir)) return;
 
-            var cutoff = DateTime.Now.AddDays(-30);
+            var cutoff = DateTime.Now.AddDays(-_cfg.LogRetentionDays);
             foreach (var file in Directory.EnumerateFiles(dir, "*.log"))
             {
                 try { if (File.GetLastWriteTime(file) < cutoff) File.Delete(file); } catch { }
@@ -1029,6 +1176,10 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
+
+
+
+
 
 
 

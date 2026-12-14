@@ -16,6 +16,13 @@ internal static class Program
             return;
         }
 
+        // 更新器模式：等旧进程退出后覆盖文件并重启（不建窗口，必须在单实例检查之前）
+        if (args.Length > 0 && args[0].Equals(UpdateInstaller.ApplyFlag, StringComparison.OrdinalIgnoreCase))
+        {
+            Environment.Exit(UpdateInstaller.Apply(args));
+            return;
+        }
+
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -112,4 +119,5 @@ internal static class Program
         }
     }
 }
+
 

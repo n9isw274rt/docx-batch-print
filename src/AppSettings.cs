@@ -11,6 +11,15 @@ public sealed class AppSettings
     /// <summary>单份多久没进展就认为 WPS 卡死（秒）。看门狗会重启 WPS 并重试这一份。</summary>
     public int HangSeconds { get; set; } = 120;
 
+    /// <summary>日志保留天数，0 表示不清理。</summary>
+    public int LogRetentionDays { get; set; } = 30;
+
+    /// <summary>启动后是否检查更新。</summary>
+    public bool AutoCheckUpdate { get; set; } = true;
+
+    /// <summary>发现新版本后是否自动下载（下载完再提示用户点一下安装）。</summary>
+    public bool AutoInstallUpdate { get; set; } = true;
+
     public int Width { get; set; } = 1000;
     public int Height { get; set; } = 700;
     public int X { get; set; } = int.MinValue;
@@ -53,4 +62,6 @@ public sealed class AppSettings
         catch { }
     }
 }
+
+
 

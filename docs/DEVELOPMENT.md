@@ -1,22 +1,25 @@
 # 开发说明
 
-面向要改代码的人。用户请回 [README](../README.md)。
+面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
-## 结构
+## 目录结构
 
 ```
 src/
-├─ Program.cs      入口：单实例互斥、DPI、全局异常兜底、--selftest 自检模式
-├─ MainForm.cs     全部 UI（纯代码构建，无 designer 文件）
-├─ PrintEngine.cs  打印引擎：STA 线程 + WPS COM + 卡死看门狗
-├─ Spooler.cs      winspool P/Invoke：枚举打印机、读队列、清空队列
-├─ UpdateService.cs GitHub Releases 版本检查
-├─ AppInfo.cs      版本号与仓库地址（改名只改这里）
-├─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
-└─ AboutForm.cs    关于对话框
+├─ Program.cs      入口：单实例互斥、DPI 设置、全局异常处理、--selftest 与更新器模式
+├─ MainForm.cs     界面（纯代码构建，无 designer 文件）
+├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、卡死看门狗
+├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列
+├─ UpdateService.cs  版本检查与更新包下载
+├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
+├─ SettingsForm.cs   设置对话框
+├─ UpdateForm.cs     更新提示对话框
+├─ AboutForm.cs      关于对话框
+├─ AppInfo.cs      名称、版本与仓库地址
+└─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
 ```
 
-## 线程模型（改代码前必须看懂）
+## 线程模型
 
 ```
 UI 线程 ──创建──▶ STA 线程（PrintEngine.RunCore）
@@ -26,54 +29,58 @@ UI 线程 ──创建──▶ STA 线程（PrintEngine.RunCore）
    └─ BeginInvoke ──▶ 后台探测打印机状态后的界面刷新
 ```
 
-三条铁律：
+三条约定，违反会直接导致故障：
 
-1. **WPS 的 COM 对象只能在 STA 线程上碰。** `Task.Run` 用的是 MTA 线程池，直接在里面
-   `Activator.CreateInstance` 会炸。引擎刻意用 `new Thread(...).SetApartmentState(STA)`。
-2. **UI 线程不做任何阻塞操作**：不碰 COM、不查打印机状态、不读大文件。打印机状态探测
-   放在 `Task.Run` 里，回来后 `PostToUi()` 切线程。
-3. **取消只表示"不再送新的"**：`CancellationToken` 在每份之间检查，当前这份仍会交给后台，
-   避免打印机里留下半份作业。
+1. WPS 的 COM 对象只能在 STA 线程上使用。`Task.Run` 使用 MTA 线程池，
+   在其中创建 COM 实例会抛出异常，因此引擎显式创建 STA 线程。
+2. UI 线程不执行阻塞操作：不调用 COM、不查询打印机状态、不读写大文件。
+   打印机状态探测放在 `Task.Run` 中，完成后经 `PostToUi()` 回到 UI 线程。
+3. 取消操作表示“不再提交新任务”，当前文档仍会送出，以免在打印机中留下半份作业。
 
 ## 完成判定
 
-`PrintOut` 只是把作业交给 spooler，**不代表打完**。实测 WPS 500ms 就返回，
-`BackgroundPrintingStatus` 立刻归 0。
+`PrintOut` 仅表示作业已交给打印后台，并不代表打印完成。
+实测 WPS 约 500 ms 即返回，`BackgroundPrintingStatus` 随即归零。
 
-真正的判定是轮询 `EnumJobs`：
+实际判定依赖轮询 `EnumJobs`：
 
 ```
-送出 → 队列里看到作业 → 队列排空 → 这份完成
+送出 → 队列中出现作业 → 队列排空 → 该份完成
 ```
 
-刚送出时队列可能还没反映，所以给了 2.5 秒宽限；`TimeoutSec`（默认 180s）兜底离线打印机。
+作业刚送出时队列可能尚未反映，因此设置 2.5 秒宽限期；
+`TimeoutSec`（默认 180 秒）用于应对离线打印机。
 
 ## 卡死看门狗
 
-WPS 遇到密码保护文档、损坏文件、字体缺失、宏警告时会弹**模态对话框**，
-此时 `Documents.Open` / `PrintOut` 永不返回，没有"安全中断"的办法。
+WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模态窗口，
+此时 `Documents.Open` / `PrintOut` 不会返回，也无法安全中断。
 
-`HangWatchdog` 的做法：超过 `HangSeconds`（默认 120s）没有心跳，就杀掉**我们自己启动的**
-`wps.exe` 进程——COM 调用会立刻抛异常，引擎随即重建实例并重试这一份。
+`HangWatchdog` 的处理方式：超过 `HangSeconds`（默认 120 秒）无心跳，即结束
+**本程序启动的** `wps.exe` 进程，使 COM 调用抛出异常，随后重建实例并重试该文档。
 
-只有实例是我们创建的时候才杀（启动时 `Documents.Count == 0` 判定）。
-如果连的是用户正在用的 WPS 实例，看门狗不会动手，只记录日志。
+仅在实例由本程序创建时执行（启动时依据 `Documents.Count == 0` 判断）。
+若连接的是用户正在使用的 WPS 实例，看门狗不会终止进程，只记录日志。
 
-## 清空队列的权限问题
+## 清空队列的权限
 
-`PRINTER_CONTROL_PURGE` 是打印机级操作，**必须管理员权限**（实测普通权限一律返回 5）。
-所以策略是：先试 PURGE，失败就逐条 `SetJob(JOB_CONTROL_CANCEL)`——自己的作业能清掉，
-别人的会失败并如实报出来。
+`PRINTER_CONTROL_PURGE` 属于打印机级操作，需要管理员权限（实测普通权限一律返回 5）。
+实现策略为：先尝试 PURGE，失败后逐条调用 `SetJob(JOB_CONTROL_CANCEL)`，
+可取消当前用户提交的作业，其余作业失败并如实报告。
 
-## 构建与发布
+## 构建
 
 ```powershell
 dotnet build   src/DocxPrint.csproj -c Release -warnaserror
-dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false -o publish
+dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false `
+  -p:PublishSingleFile=true -o publish
 ```
 
-推送 `v*` 标签会触发 `.github/workflows/release.yml`：产出框架依赖包 + 自包含包 +
-`SHA256SUMS.txt`，并创建 Release。
+产出一个约 250 KB 的单文件可执行程序，需目标机器安装 .NET 8 桌面运行时。
+
+推送 `v*` 标签会触发 `.github/workflows/release.yml`：
+构建单文件版本、生成 `SHA256SUMS.txt` 并创建 Release；
+主版本号变更（`x.0.0`）时额外附带自包含压缩包。
 
 ## 自检模式
 
@@ -81,17 +88,12 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 ```
 
-无界面跑完整个链路，退出码 0 表示全部成功。改完打印相关代码，**先跑这个**再开界面点。
+无界面执行完整链路，退出码 0 表示全部成功。修改打印相关代码后建议先运行自检。
 
 ## 设计取舍
 
-- **不用 System.Printing**：.NET 5+ 已移除，直接 P/Invoke winspool，也别引入 WMI
-- **不引入 NuGet 包**：零依赖是刻意的
-- **不做自更新**：替换运行中的 exe 要处理权限、杀软、文件占用，收益不抵成本，只提示下载
-- **不做打印预览**：WPS 自己能预览，工具不该重复实现
-- **串行是硬约束**：并发送印会让打印机的作业顺序错乱，这不是性能问题而是正确性问题
-
-## 已知坑
-
-- PowerShell 5.1 读无 BOM 的 UTF-8 脚本会按 GBK 解码，导致中文乱码；脚本要么带 BOM，要么用 `pwsh`
-- 本机若装了 GitHub 加速器（把 github.com 指到 127.0.0.1），`git push` 会失败，但 API 能用
+- 不使用 `System.Printing`：.NET 5+ 已移除该类库，改为直接调用 winspool，也不引入 WMI
+- 不引入第三方 NuGet 包：保持零依赖，构建快、供应链简单
+- 不做自更新下载器式的后台替换：仅在用户点击后执行，且先下载到临时目录、由独立进程完成覆盖
+- 不实现打印预览：WPS 自带预览，工具无需重复实现
+- 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题
