@@ -68,6 +68,37 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 实现策略为：先尝试 PURGE，失败后逐条调用 `SetJob(JOB_CONTROL_CANCEL)`，
 可取消当前用户提交的作业，其余作业失败并如实报告。
 
+## 自动更新
+
+更新包永远只有**一个主程序 exe**。更新过程不复制、不备份、不删除安装目录里的其他文件：
+
+```
+%TEMP%\DocxPrint-update-<时间>-<pid>-<随机>\     （只保留一天）
+├─ update.bin       下载的原始文件（可能随后被 Prepare 复制成 new\DocxPrint.exe）
+├─ new\DocxPrint.exe  校验后的新版主程序
+├─ updater\<当前 exe 文件名>   当前版本的最小副本，作为更新器进程
+└─ backup\<当前 exe 文件名>    旧版主程序（唯一的备份）
+```
+
+流程：
+
+1. 主程序下载并用 `SHA256SUMS.txt` 校验更新包，`Prepare` 只取出其中一个 exe（zip 也只提取 exe；拒绝非 PE 文件）。
+2. 把当前 exe 复制到 `updater\`（单文件发布只复制 exe；开发构建才附带 dll / deps / runtimeconfig），以 `--apply-update` 启动更新器，然后退出。
+3. 更新器等父进程退出（最多 30 秒）后，只替换安装目录里的**主程序 exe**：
+   新 exe 先复制到目标目录旁的 `.tmp` 并核对哈希 → 备份旧 exe 到 `backup\` → 同目录改名覆盖。
+   覆盖不了就重试；仍失败则旧 exe 原样保留。替换后启动新 exe 失败会用备份还原。
+4. 新程序启动后，后台清理 `%TEMP%\DocxPrint-update-*`：旧版（1.2.2 及更早）遗留的 `app/` 整目录副本立即删除；新版临时目录保留一天。
+
+设计约束：
+
+- **不要**整目录复制 `AppContext.BaseDirectory`，也不要整目录备份安装目录。安装目录可能是“下载”“桌面”甚至盘根，里面任何文件都不该进入临时目录或被动过。
+- 更新器必须是**当前版本**的副本：`--apply-update` 的参数格式由启动它的旧版本自己决定，新版本只作为被动安装的文件，不承担更新逻辑。
+- 临时文件必须与目标 exe 同目录（同卷）才能原子改名；`.tmp` 用当前 exe 名作前缀，启动时清理一天前的残留。
+- 更新只认当前 exe 的文件名（`Environment.ProcessPath`），安装后仍以同名重启；不要写死 `DocxPrint.exe`。
+- `--apply-update` 只接受临时目录内的新 exe、纯文件名，且目标 exe 必须存在；不要把参数校验去掉。
+
+2026-12 的 1.2.2 及更早版本仍会把整个安装目录复制到 `app/` 并整目录备份；从 1.2.3 起按上述设计执行。
+
 ## 构建
 
 ```powershell
@@ -88,7 +119,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService.ParseVersion` 的版本解析。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService.ParseVersion` 的版本解析，以及 `UpdateInstaller` 的更新包准备、更新器最小文件集、只替换主程序 exe / 备份还原和 `--apply-update` 参数校验。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 

@@ -59,11 +59,13 @@ tools/make-icon.ps1   生成 src/app.ico
 2. **完成判定**：`PrintOut` 返回 ≠ 打完。用 `EnumJobs` 轮询队列排空，超时 `TimeoutSec` 兜底。
 3. **串行**是正确性要求，不是性能问题：并发会让打印机作业顺序错乱。
 4. **看门狗**只杀本轮新建的 `wps.exe` PID；连的是用户已有实例时只标记不杀。`WaitDrain` 期间要 `Beat()`，否则会被误判卡死。
-5. **更新资产是单文件 `.exe`**，`UpdateService` 按评分选资产（exe 优先、跳过 selfcontained 和预发布 tag）；`UpdateInstaller.Prepare` 同时兼容 exe/zip。下载后必须过 `SHA256SUMS.txt` 校验。
-6. **更新器必须从临时副本启动**，用 `ProcessStartInfo.ArgumentList` 传参（手工拼引号会被目录末尾反斜杠转义）。
-7. **从临时目录运行（如压缩包里直接双击）时禁用自动更新**，`IsRunningFromTemp` 判定。
-8. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
-9. **不要假设 exe 文件名叫 `DocxPrint.exe`**。用户直接运行下载的 `DocxPrint-vX.Y.Z-win-x64.exe` 很常见，更新器必须用当前进程的实际文件名（`Environment.ProcessPath`），否则会报「临时副本创建失败」。
+5. **更新资产是单个可执行程序**。`UpdateService` 按评分选资产（exe 优先、跳过 selfcontained 和预发布 tag）；`UpdateInstaller.Prepare` 只接受单个 exe，zip 也只提取其中唯一的 exe，包内其他文件一律不铺进安装目录；下载后过 `SHA256SUMS.txt`（失败降级为 PE 头校验）。
+6. **更新只替换主程序 exe，绝不整目录复制/备份**。更新器是当前 exe 的最小临时副本（单文件发布只复制 exe；开发构建才带 `DocxPrint.dll` / deps / runtimeconfig）；临时目录只有 `updater`、`new`、`backup` 三样。备份只存旧 exe（`backup\<当前 exe 名>`）；新 exe 先复制到目标目录旁的 `.tmp` 并核对哈希，再同卷改名覆盖；启动失败用备份还原。**不要**把 `CopyDirectory(AppContext.BaseDirectory, …)` 或整目录备份加回来——1.2.2 及更早的自动更新会因此把所在目录的全部文件（下载、桌面、甚至盘根目录）复制进 `%TEMP%`。
+7. **更新器必须从临时副本启动**，用 `ProcessStartInfo.ArgumentList` 传参（手工拼引号会被目录末尾反斜杠转义）。`--apply-update` 参数为：`<newExe> <targetDir> <parentPid> <tempRoot> <exeName>`；`newExe` 必须在 `tempRoot` 内、`exeName` 必须是纯文件名。
+8. **从临时目录运行（如压缩包里直接双击）时禁用自动更新**，`IsRunningFromTemp` 判定。
+9. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
+10. **不要假设 exe 文件名叫 `DocxPrint.exe`**。用户直接运行下载的 `DocxPrint-vX.Y.Z-win-x64.exe` 很常见，更新器必须用当前进程的实际文件名（`Environment.ProcessPath`），安装后仍以同名文件重启。
+11. 启动时在后台清理 `%TEMP%\DocxPrint-update-*`：带 `app/` 的旧版整目录副本立即清掉；新版临时目录保留一天。清理必须跳过当前程序所在目录，且不能在 `--apply-update` 模式里执行（会删掉更新器自己）。
 
 ## 仓库约定
 
@@ -83,8 +85,8 @@ tools/make-icon.ps1   生成 src/app.ico
 主界面的几条约定（改之前先看，别改回去）：
 
 - 第一排（打印机/刷新/份数/操作按钮）和底排控件都放在 `TableLayoutPanel` 里，靠 `Anchor`（只锚左右、不锚上下）由布局自动垂直居中；不要用 `Margin.Top` 硬凑，换字体/DPI 后中线会歪。
-- 列表表头常驻：空列表提示 `_lblEmpty` 只铺在表头下方，位置由 `PositionEmptyHint()` 按 `ListHeaderHeight` 计算；不要改回 `Dock = Fill`，否则表头会被盖住。
-- 运行日志区与文件列表同一套观感：1px 单线边框 + 白底 + 同高标题行（`ListHeaderHeight`），左留白与列表文字对齐；不要改回 `GroupBox`。
+- 列表表头常驻：空列表提示 `_lblEmpty` 只铺在表头下方，位置由 `PositionEmptyHint()` 按 `GetListHeaderHeight()` 实测高度计算；不要改回 `Dock = Fill`，否则表头会被盖住。
+- 运行日志区与文件列表同一套观感：1px 单线边框 + 白底 + 同高标题行（高度在 `Load` 时同步原生表头），左留白与列表文字对齐；不要改回 `GroupBox`。
 
 
 ## 已知未做的事（接手可从这里挑）
@@ -92,9 +94,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - 只重打失败项 / 单行重打
 - 按修改时间等其他列排序（目前只支持点「文件名」列排序）
 - 页数预统计、总行独立份数
-- 自动更新下载+校验的完整链路在真实网络下未验证（这台机器访问 `release-assets.githubusercontent.com` 超时）
 - 代码签名（当前未签名，SmartScreen 会拦）
-- 单元测试（尚未建立测试项目）
 - 少数低优先级问题：`Visible=false` 可能隐藏用户自己的 WPS 窗口；未处理异常弹框后继续运行；多屏恢复未 clamp 到工作区
 
 
