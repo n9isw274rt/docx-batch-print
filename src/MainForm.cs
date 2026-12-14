@@ -13,6 +13,7 @@ public sealed class MainForm : Form
     private ComboBox _cboPrinter = null!;
     private NumericUpDown _numCopies = null!;
     private Label _lblCopies = null!;
+    private Panel _copiesSpacer = null!;
     private CheckBox _chkCoverMode = null!;
     private TableLayoutPanel _coverRow = null!;
     private NumericUpDown _numCoverCopies = null!;
@@ -108,7 +109,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 6,
+            ColumnCount = 7,
             RowCount = 1,
             Margin = new Padding(0),
         };
@@ -118,6 +119,7 @@ public sealed class MainForm : Form
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 封面/内容分打
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 份数
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 数字
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 日常份数占位（封面模式撑住宽度）
         leftGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // 第一排所有控件都以行高中线为基准垂直居中：标签/下拉/数字框/按钮不靠上下 Margin 硬凑，
@@ -164,12 +166,25 @@ public sealed class MainForm : Form
         };
         _numCopies.MouseWheel += OnCopiesWheel;
 
+        // 封面模式会隐藏「份数」；用一个等宽占位撑住这一格，打印机下拉才不会变宽，
+        // 复选框/刷新按钮的位置也就不会在切换模式时跳动。
+        var copiesWidth = _lblCopies.PreferredSize.Width + _lblCopies.Margin.Horizontal
+                          + _numCopies.Width + _numCopies.Margin.Horizontal;
+        _copiesSpacer = new Panel
+        {
+            Width = copiesWidth,
+            Height = 1,
+            Margin = new Padding(0),
+            Visible = false,
+        };
+
         leftGrid.Controls.Add(lblPrinter, 0, 0);
         leftGrid.Controls.Add(_cboPrinter, 1, 0);
         leftGrid.Controls.Add(_btnRefresh, 2, 0);
         leftGrid.Controls.Add(_chkCoverMode, 3, 0);
         leftGrid.Controls.Add(_lblCopies, 4, 0);
         leftGrid.Controls.Add(_numCopies, 5, 0);
+        leftGrid.Controls.Add(_copiesSpacer, 6, 0);
 
         var rightFlow = new FlowLayoutPanel
         {
@@ -526,6 +541,7 @@ public sealed class MainForm : Form
         var cover = _chkCoverMode.Checked;
         _lblCopies.Visible = !cover;
         _numCopies.Visible = !cover;
+        _copiesSpacer.Visible = cover;
         _coverRow.Visible = cover;
 
         if (!log || _log is null) return;
