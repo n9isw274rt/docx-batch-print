@@ -19,6 +19,41 @@ public sealed class PrinterEntry
     public bool HasError => (Status & 0x2) != 0;                              // ERROR
     public bool PaperProblem => (Status & 0x40) != 0;                          // PAPER_PROBLEM
     public bool NeedsInteraction => Port.StartsWith("PORTPROMPT", StringComparison.OrdinalIgnoreCase);
+    public bool IsPaused => (Status & 0x1) != 0;                               // PAUSED
+    public bool IsPaperJam => (Status & 0x8) != 0;                             // PAPER_JAM
+    public bool IsPaperOut => (Status & 0x10) != 0;                            // PAPER_OUT
+    public bool IsOutputBinFull => (Status & 0x800) != 0;                      // OUTPUT_BIN_FULL
+    public bool IsDoorOpen => (Status & 0x400000) != 0;                        // DOOR_OPEN
+    public bool IsTonerLow => (Status & 0x20000) != 0 || (Status & 0x40000) != 0; // TONER_LOW / NO_TONER
+    public bool NeedsUserIntervention => (Status & 0x100000) != 0;             // USER_INTERVENTION
+    public bool IsPrinting => (Status & 0x400) != 0;                           // PRINTING
+    public bool IsBusy => (Status & 0x200) != 0 || (Status & 0x4000) != 0 ||
+                          (Status & 0x8000) != 0 || (Status & 0x10000) != 0;   // BUSY/PROCESSING/INITIALIZING/WARMUP
+
+    /// <summary>虚拟/文件打印机（priPrinter、Microsoft Print to PDF 等），没有可探测的设备状态。</summary>
+    public bool IsVirtual => NeedsInteraction ||
+                             Port.StartsWith("priPrinter", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>把 Windows 打印后台的 PRINTER_INFO_2.Status 位整理成一句用户能看懂的话。</summary>
+    public string SpoolerStatusText
+    {
+        get
+        {
+            if (IsOffline) return "离线";
+            if (IsPaperJam) return "卡纸";
+            if (IsPaperOut) return "缺纸";
+            if (IsDoorOpen) return "门开";
+            if (PaperProblem) return "纸路异常";
+            if (HasError) return "错误";
+            if (IsPaused) return "暂停";
+            if (IsOutputBinFull) return "输出箱满";
+            if (NeedsUserIntervention) return "需人工";
+            if (IsTonerLow) return "缺粉";
+            if (IsPrinting) return "打印中";
+            if (IsBusy) return "处理中";
+            return "就绪";
+        }
+    }
 
     /// <summary>查端口和状态。网络打印机要几百毫秒，所以只在后台线程调。</summary>
     public void RefreshDetails()

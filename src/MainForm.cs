@@ -54,6 +54,11 @@ public sealed class MainForm : Form
     private bool _updateDialogOpen;
     private ToolTip? _updateTip;
     private System.Windows.Forms.Timer _updateTimer = null!;
+    private Label _lblDeviceStatus = null!;
+    private ToolTip? _deviceTip;
+    private System.Windows.Forms.Timer _statusTimer = null!;
+    private CancellationTokenSource? _statusCts;
+    private int _statusSeq;
     private bool _allowClose;
     private int _runTotal;
     private int _runDone;
@@ -69,6 +74,8 @@ public sealed class MainForm : Form
 
         _updateTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
         _updateTimer.Tick += (_, _) => { if (!_running) _ = CheckForUpdatesAsync(); };
+        _statusTimer = new System.Windows.Forms.Timer { Interval = 10 * 1000 };
+        _statusTimer.Tick += (_, _) => { if (!_running) _ = RefreshSelectedStatusAsync(showProgress: false); };
 
         Shown += (_, _) => BeginInvoke(new Action(() =>
         {
@@ -78,6 +85,7 @@ public sealed class MainForm : Form
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
             _ = CheckForUpdatesAsync();
             _updateTimer.Start();
+            _statusTimer.Start();
         }));
     }
 
@@ -118,12 +126,13 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 7,
+            ColumnCount = 8,
             RowCount = 1,
             Margin = new Padding(0),
         };
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 打印机
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f)); // 下拉（吃掉剩余）
+        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 设备状态
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 刷新
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 打印模式
         leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 份数
@@ -141,10 +150,34 @@ public sealed class MainForm : Form
         {
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             DropDownStyle = ComboBoxStyle.DropDownList,
-            MinimumSize = new Size(Sc(150), 0),
+            MinimumSize = new Size(Sc(130), 0),
             Margin = new Padding(0, 0, 10, 0),
         };
-        _cboPrinter.SelectedIndexChanged += (_, _) => ShowPrinterHint();
+        _cboPrinter.SelectedIndexChanged += (_, _) =>
+        {
+            ShowPrinterHint();
+            _ = RefreshSelectedStatusAsync();
+        };
+
+        // 设备状态：固定在「刷新」左边、固定宽度右对齐（文字变化不会挤动刷新/模式等控件）；
+        // 超长省略，悬停看完整信息；点击可重新探测。内容来自后台状态 + TCP/IP 打印机的 PJL 查询。
+        _lblDeviceStatus = new Label
+        {
+            Anchor = AnchorStyles.Right,
+            AutoSize = false,
+            Width = Sc(90),
+            Height = Sc(24),
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = true,
+            Text = "设备：—",
+            ForeColor = SystemColors.GrayText,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 6, 0),
+            AccessibleName = "打印机状态",
+        };
+        _lblDeviceStatus.Click += (_, _) => _ = RefreshSelectedStatusAsync();
+        _deviceTip = new ToolTip();
+        _deviceTip.SetToolTip(_lblDeviceStatus, "正在获取打印机状态…");
 
         _btnRefresh = NewButton("刷新");
         _btnRefresh.Anchor = AnchorStyles.Left;
@@ -155,7 +188,7 @@ public sealed class MainForm : Form
         {
             Anchor = AnchorStyles.Left,
             DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = Sc(150),
+            Width = Sc(140),
             Margin = new Padding(0, 0, 12, 0),
             AccessibleName = "打印模式",
         };
@@ -169,7 +202,7 @@ public sealed class MainForm : Form
         _numCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -192,11 +225,12 @@ public sealed class MainForm : Form
 
         leftGrid.Controls.Add(lblPrinter, 0, 0);
         leftGrid.Controls.Add(_cboPrinter, 1, 0);
-        leftGrid.Controls.Add(_btnRefresh, 2, 0);
-        leftGrid.Controls.Add(_cboMode, 3, 0);
-        leftGrid.Controls.Add(_lblCopies, 4, 0);
-        leftGrid.Controls.Add(_numCopies, 5, 0);
-        leftGrid.Controls.Add(_copiesSpacer, 6, 0);
+        leftGrid.Controls.Add(_lblDeviceStatus, 2, 0);
+        leftGrid.Controls.Add(_btnRefresh, 3, 0);
+        leftGrid.Controls.Add(_cboMode, 4, 0);
+        leftGrid.Controls.Add(_lblCopies, 5, 0);
+        leftGrid.Controls.Add(_numCopies, 6, 0);
+        leftGrid.Controls.Add(_copiesSpacer, 7, 0);
 
         var rightFlow = new FlowLayoutPanel
         {
@@ -913,7 +947,84 @@ public sealed class MainForm : Form
         if (pick is not null) _cboPrinter.SelectedItem = pick;
 
         ShowPrinterHint();
+        _ = RefreshSelectedStatusAsync();
     }
+
+    /// <summary>
+    /// 探测当前选中打印机的状态：后台状态（spooler）+ 网络打印机的 PJL 设备状态。
+    /// 只更新「设备：xxx」标签和 tooltip，不阻塞界面、不影响任何打印行为。
+    /// </summary>
+    private async Task RefreshSelectedStatusAsync(bool showProgress = true)
+    {
+        _statusCts?.Cancel();
+        _statusCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _statusCts = cts;
+        var seq = ++_statusSeq;
+        var printer = Selected;
+
+        if (printer is null)
+        {
+            PostToUi(() =>
+            {
+                if (seq == _statusSeq) SetDeviceStatus("—", SystemColors.GrayText, "未选择打印机。");
+            });
+            return;
+        }
+
+        if (_running)
+        {
+            PostToUi(() =>
+            {
+                if (seq == _statusSeq) SetDeviceStatus("打印中", Color.FromArgb(0, 80, 170), "本机正在批量打印；打印结束后会自动刷新设备状态。");
+            });
+            return;
+        }
+
+        if (showProgress)
+        {
+            PostToUi(() =>
+            {
+                if (seq == _statusSeq) SetDeviceStatus("检测中…", SystemColors.GrayText, $"正在探测「{printer.Name}」…");
+            });
+        }
+
+        try
+        {
+            var snapshot = await PrinterStatusProbe.ProbeAsync(printer, cts.Token).ConfigureAwait(false);
+            if (cts.IsCancellationRequested) return;
+            PostToUi(() =>
+            {
+                if (seq != _statusSeq || Selected?.Name != printer.Name) return;
+                SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            PostToUi(() =>
+            {
+                if (seq == _statusSeq && Selected?.Name == printer.Name)
+                    SetDeviceStatus("未知", SystemColors.GrayText, $"设备状态探测失败：{printer.Name}");
+            });
+        }
+    }
+
+    private void SetDeviceStatus(string shortText, Color color, string tooltip)
+    {
+        _lblDeviceStatus.Text = $"设备：{shortText}";
+        _lblDeviceStatus.ForeColor = color;
+        _deviceTip?.SetToolTip(_lblDeviceStatus, tooltip + "\r\n点击可重新探测");
+    }
+
+    private static Color StatusColor(string shortText) => shortText switch
+    {
+        "就绪" => Color.FromArgb(0, 110, 70),
+        "正在打印" or "打印中" or "处理中" or "预热" => Color.FromArgb(0, 80, 170),
+        "离线" or "暂停" => Color.FromArgb(180, 95, 0),
+        "未知" or "虚拟" or "—" or "在线" => SystemColors.GrayText,
+        _ => Color.Firebrick,
+    };
 
     private string? _lastPrinterHint;
 
@@ -1635,6 +1746,14 @@ public sealed class MainForm : Form
         _numPageContentCopies.Enabled = !running;
         _btnRefresh.Enabled = !running;
         _btnPurge.Enabled = !running;
+
+        if (running)
+        {
+            // 打印期间不做 PJL 探测（9100 是打印通道），只显示“本机打印中”；结束后刷新真实状态
+            _statusCts?.Cancel();
+            _statusSeq++;
+            SetDeviceStatus("打印中", Color.FromArgb(0, 80, 170), "本机正在批量打印；打印结束后会自动刷新设备状态。");
+        }
     }
 
     // ------------------------------------------------------------------ 打印
@@ -1736,9 +1855,8 @@ public sealed class MainForm : Form
             _engineTask = null;
             _cts?.Dispose();
             _cts = null;
-            _updateTimer?.Stop();
-            _updateTimer?.Dispose();
             SetRunningUi(false);
+            _ = RefreshSelectedStatusAsync(showProgress: false);
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
@@ -1954,6 +2072,13 @@ public sealed class MainForm : Form
             _updateTimer?.Dispose();
             _updateTip?.Dispose();
             _updateTip = null;
+            _statusTimer?.Stop();
+            _statusTimer?.Dispose();
+            _statusCts?.Cancel();
+            _statusCts?.Dispose();
+            _statusCts = null;
+            _deviceTip?.Dispose();
+            _deviceTip = null;
         }
         base.Dispose(disposing);
     }
