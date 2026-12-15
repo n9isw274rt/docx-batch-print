@@ -31,10 +31,11 @@ public sealed class MainForm : Form
     private SplitContainer _split = null!;
     private Button _btnStart = null!;
     private Button _btnStop = null!;
+    private Button _btnAdd = null!;
+    private Button _btnClear = null!;
+    private Button _btnPurge = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
-    private Button _btnAbout = null!;
-    private Button _btnSettings = null!;
     private Label _lblUpdateStatus = null!;
     private Button _btnRefresh = null!;
     private RichTextBox _log = null!;
@@ -97,7 +98,7 @@ public sealed class MainForm : Form
 
         Text = $"{AppInfo.DisplayName} {AppInfo.VersionText}";
         StartPosition = FormStartPosition.Manual;
-        MinimumSize = new Size(Sc(880), Sc(300));
+        MinimumSize = new Size(Sc(880), Sc(520));
         Size = new Size(_cfg.Width, _cfg.Height);
         KeyPreview = true;
         AllowDrop = true;
@@ -119,20 +120,7 @@ public sealed class MainForm : Form
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 第一行：设备 + 主操作。打印机下拉吃掉剩余宽度，窄窗口也不再截断打印机名。
-        var deviceRow = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 1,
-            Margin = new Padding(0, 0, 0, 4),
-        };
-        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        deviceRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
+        // 第一行：只有设备（打印机/状态/刷新）。主操作已挪到右侧操作栏，打印机下拉吃掉剩余宽度。
         var deviceCluster = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -140,7 +128,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 4,
             RowCount = 1,
-            Margin = new Padding(0),
+            Margin = new Padding(0, 0, 0, 4),
         };
         deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -195,36 +183,7 @@ public sealed class MainForm : Form
         deviceCluster.Controls.Add(_lblDeviceStatus, 2, 0);
         deviceCluster.Controls.Add(_btnRefresh, 3, 0);
 
-        var actionFlow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(12, 0, 0, 0),
-        };
-
-        _btnStart = NewButton("开始打印");
-        _btnStart.Font = new Font(_btnStart.Font, FontStyle.Bold);
-        _btnStart.Padding = new Padding(14, 2, 14, 2);
-        _btnStart.Margin = new Padding(0, 0, 8, 0);
-        _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
-
-        _btnStop = NewButton("停止", enabled: false);
-        _btnStop.Margin = new Padding(0);
-        _btnStop.Click += (_, _) =>
-        {
-            _cts?.Cancel();
-            _btnStop.Enabled = false;
-            Log("已请求停止：当前这份送完后不再送新的。");
-        };
-
-        actionFlow.Controls.Add(_btnStart);
-        actionFlow.Controls.Add(_btnStop);
-        deviceRow.Controls.Add(deviceCluster, 0, 0);
-        deviceRow.Controls.Add(actionFlow, 1, 0);
-        top.Controls.Add(deviceRow, 0, 0);
+        top.Controls.Add(deviceCluster, 0, 0);
 
         // 第二段：固定高度的「打印设置」——模式单选 + 参数行 + 提示行。
         // 三段始终存在，切换模式只切换参数面板/提示文字，窗口高度和列表位置不变。
@@ -256,7 +215,7 @@ public sealed class MainForm : Form
         var lblMode = NewLabel("打印方式");
         lblMode.Anchor = AnchorStyles.Left;
         lblMode.ForeColor = SystemColors.GrayText;
-        lblMode.Margin = new Padding(0, 5, 8, 3);
+        lblMode.Margin = new Padding(0, 4, 8, 3);
 
         var initialMode = Math.Clamp(_cfg.PrintMode, 0, 2);
         _rbModeDaily = new RadioButton
@@ -303,7 +262,7 @@ public sealed class MainForm : Form
         var lblParams = NewLabel("参数");
         lblParams.Anchor = AnchorStyles.Left;
         lblParams.ForeColor = SystemColors.GrayText;
-        lblParams.Margin = new Padding(0, 5, 6, 3);
+        lblParams.Margin = new Padding(0, 4, 6, 3);
 
         FlowLayoutPanel ParamFlow(params Control[] controls)
         {
@@ -337,7 +296,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.Copies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numCopies.MouseWheel += OnCopiesWheel;
         _numCopies.AccessibleName = "份数";
@@ -352,7 +311,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.CoverCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numCoverCopies.MouseWheel += OnCopiesWheel;
         _numCoverCopies.AccessibleName = "封皮份数";
@@ -364,7 +323,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.ContentCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numContentCopies.MouseWheel += OnCopiesWheel;
         _numContentCopies.AccessibleName = "内容份数";
@@ -381,7 +340,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.PageCoverPages, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numPageCoverPages.MouseWheel += OnCopiesWheel;
         _numPageCoverPages.AccessibleName = "封皮页数";
@@ -394,7 +353,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.PageCoverCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numPageCoverCopies.MouseWheel += OnCopiesWheel;
         _numPageCoverCopies.AccessibleName = "封皮每页份数";
@@ -406,7 +365,7 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.PageContentCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 3, 6, 0),
         };
         _numPageContentCopies.MouseWheel += OnCopiesWheel;
         _numPageContentCopies.AccessibleName = "内容份数";
@@ -500,7 +459,7 @@ public sealed class MainForm : Form
 
         // 文件区不再单独占一行工具条：添加靠拖放 / Ctrl+O / 双击空列表 / 右键；
         // 清空列表收进右键菜单，把纵向空间全部留给文件列表。
-        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 0), BackColor = SystemColors.Control };
+        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0), BackColor = SystemColors.Control };
         listHost.Controls.Add(_list);
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
@@ -544,7 +503,7 @@ public sealed class MainForm : Form
         logPanel.Controls.Add(_log);
         logPanel.Controls.Add(_logHeader);
 
-        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 6), BackColor = SystemColors.Control };
+        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 6), BackColor = SystemColors.Control };
         logHost.Controls.Add(logPanel);
 
         _split = new SplitContainer
@@ -561,7 +520,107 @@ public sealed class MainForm : Form
         _split.Panel2.Controls.Add(logHost);
         _split.Panel2.BackColor = SystemColors.Control;
 
-        // ---------- 底部：左边进度，右下角两个操作按钮（经典对话框习惯） ----------
+        // ---------- 右侧操作栏：开始/停止 + 添加/清空 + 关于/设置/更多 ----------
+        // 只占列表/日志右侧一列；顶部设备行和打印设置保持整宽，底部只留进度和更新状态。
+        Button RailButton(string text, bool primary = false)
+        {
+            var b = NewButton(text);
+            b.AutoSize = false;
+            b.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            // 主按钮（开始/停止）单独加高到 48；其余按 Win32 标准按钮高度（约 27，与「刷新」一致），宽度至少标准宽
+            b.Height = Sc(primary ? 48 : 27);
+            b.TextAlign = ContentAlignment.MiddleCenter;
+            b.Margin = new Padding(0, 0, 0, 6);
+            if (primary) b.Font = new Font(b.Font, FontStyle.Bold);
+            return b;
+        }
+
+        _btnStart = RailButton("开始打印", primary: true);
+        // 稍微下移 2px：按钮顶部与左侧文件列表的顶边对齐
+        _btnStart.Margin = new Padding(0, Sc(2), 0, 6);
+        _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
+
+        _btnStop = RailButton("停止");
+        _btnStop.Height = Sc(48);   // 与「开始打印」同尺寸
+        _btnStop.Enabled = false;
+        _btnStop.Margin = new Padding(0, 0, 0, 6);
+        _btnStop.Click += (_, _) =>
+        {
+            _cts?.Cancel();
+            _btnStop.Enabled = false;
+            Log("已请求停止：当前这份送完后不再送新的。");
+        };
+
+        _btnAdd = RailButton("添加文件…");
+        _btnAdd.Margin = new Padding(0, 0, 0, 4);
+        _btnAdd.Click += (_, _) => AddFilesDialog();
+
+        _btnClear = RailButton("清空列表");
+        _btnClear.Margin = new Padding(0, 0, 0, 4);
+        _btnClear.Click += (_, _) => ClearList();
+
+        var rail = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 10,
+            Margin = new Padding(8, 0, 0, 0),
+            Padding = new Padding(0, 0, 0, 6),
+            BackColor = SystemColors.Control,
+        };
+        rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 开始打印
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 停止
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 添加文件
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空列表
+        rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 设置
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 日志目录
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
+
+        var railSep = new Panel
+        {
+            Height = 1,
+            Dock = DockStyle.Fill,
+            BackColor = Color.FromArgb(0xD0, 0xD5, 0xDB),
+            Margin = new Padding(0, 4, 0, 4),
+        };
+
+        var btnAbout = RailButton("关于");
+        btnAbout.Margin = new Padding(0, 0, 0, 2);
+        btnAbout.Click += (_, _) =>
+        {
+            using var dlg = new AboutForm();
+            dlg.ShowDialog(this);
+            if (dlg.CheckUpdateRequested) OpenUpdateDialog();
+        };
+
+        var btnSettings = RailButton("设置");
+        btnSettings.Margin = new Padding(0, 0, 0, 2);
+        btnSettings.Click += (_, _) => OpenSettings();
+
+        // 原先「更多」里的低频入口直接拆出来，右栏底部一排看得到
+        var btnLogDir = RailButton("日志目录");
+        btnLogDir.Margin = new Padding(0, 0, 0, 2);
+        btnLogDir.Click += (_, _) => OpenLogDirectory();
+
+        _btnPurge = RailButton("清空打印队列");
+        _btnPurge.Margin = new Padding(0);
+        _btnPurge.Click += (_, _) => PurgeQueue();
+
+        rail.Controls.Add(_btnStart, 0, 0);
+        rail.Controls.Add(_btnStop, 0, 1);
+        rail.Controls.Add(_btnAdd, 0, 2);
+        rail.Controls.Add(_btnClear, 0, 3);
+        rail.Controls.Add(railSep, 0, 5);
+        rail.Controls.Add(btnAbout, 0, 6);
+        rail.Controls.Add(btnSettings, 0, 7);
+        rail.Controls.Add(btnLogDir, 0, 8);
+        rail.Controls.Add(_btnPurge, 0, 9);
+
+        // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
         {
             Dock = DockStyle.Bottom,
@@ -575,7 +634,7 @@ public sealed class MainForm : Form
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 进度条/文件数也用两列表格：和按钮行共用同一条垂直中线
+        // 进度条/文件数也用两列表格，保持同一条垂直中线
         var bottomLeft = new TableLayoutPanel
         {
             AutoSize = true,
@@ -607,25 +666,10 @@ public sealed class MainForm : Form
         bottomLeft.Controls.Add(_bar, 0, 0);
         bottomLeft.Controls.Add(_lblProgress, 1, 0);
 
-        // 更新状态 / 关于 / 设置 / 更多：同一条垂直中线。
-        // 更新状态固定在「关于」左边并预留固定宽度：文字变化时只在自己的区域里省略/提示，
-        // 不会推动「关于」及其它按钮（否则 关于 会随“正在下载/已就绪”长短来回跳）。
-        var bottomRight = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Anchor = AnchorStyles.Right,
-            ColumnCount = 4,
-            RowCount = 1,
-            Margin = new Padding(8, 0, 0, 0),
-        };
-        for (var i = 0; i < 4; i++) bottomRight.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottomRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        // 始终可见，兼作手动“检查更新”的入口；固定宽度保证右侧按钮不跳动
+        // 更新状态入口固定在底部右侧，兼作手动“检查更新”；按钮已移到右栏，不再需要防推动按钮
         _lblUpdateStatus = new Label
         {
-            Anchor = AnchorStyles.Left,
+            Anchor = AnchorStyles.Right,
             AutoSize = false,
             Width = Sc(220),
             Height = Sc(24),
@@ -634,19 +678,11 @@ public sealed class MainForm : Form
             Text = "检查更新",
             ForeColor = UpdateAccent,
             Cursor = Cursors.Hand,
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(8, 0, 0, 0),
         };
         _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
         _updateTip = new ToolTip();
         _updateTip.SetToolTip(_lblUpdateStatus, "检查更新");
-
-        _btnAbout = NewButton("关于");
-        _btnAbout.Click += (_, _) =>
-        {
-            using var dlg = new AboutForm();
-            dlg.ShowDialog(this);
-            if (dlg.CheckUpdateRequested) OpenUpdateDialog();
-        };
 
         var skipMenu = new ContextMenuStrip();
         skipMenu.Items.Add("检查更新", null, (_, _) => { _ = CheckForUpdatesAsync(manual: true); });
@@ -667,36 +703,29 @@ public sealed class MainForm : Form
         };
         _lblUpdateStatus.ContextMenuStrip = skipMenu;
 
-        _btnSettings = NewButton("设置");
-        _btnSettings.Click += (_, _) => OpenSettings();
-
-        // 低频/危险操作收进「更多」，底部不再铺一排按钮
-        var moreMenu = new ContextMenuStrip();
-        moreMenu.Items.Add("日志目录", null, (_, _) => OpenLogDirectory());
-        moreMenu.Items.Add(new ToolStripSeparator());
-        moreMenu.Items.Add("清空打印队列", null, (_, _) => PurgeQueue());
-        moreMenu.Opening += (_, _) =>
-        {
-            foreach (ToolStripItem item in moreMenu.Items)
-                if (item.Text == "清空打印队列") item.Enabled = !_running;
-        };
-
-        var btnMore = NewButton("更多 ▾");
-        btnMore.Margin = new Padding(0);
-        btnMore.Click += (_, _) => moreMenu.Show(btnMore, new Point(0, btnMore.Height));
-
-        bottomRight.Controls.Add(_lblUpdateStatus, 0, 0);
-        bottomRight.Controls.Add(_btnAbout, 1, 0);
-        bottomRight.Controls.Add(_btnSettings, 2, 0);
-        bottomRight.Controls.Add(btnMore, 3, 0);
-
         bottom.Controls.Add(bottomLeft, 0, 0);
-        bottom.Controls.Add(bottomRight, 1, 0);
+        bottom.Controls.Add(_lblUpdateStatus, 1, 0);
+
+        // ---------- 主体：列表/日志在左，操作栏在右 ----------
+        var body = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(6, 0, 6, 0),
+            Margin = new Padding(0),
+        };
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(128)));
+        body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        body.Controls.Add(_split, 0, 0);
+        body.Controls.Add(rail, 1, 0);
 
         // 先加 Fill，再加 Top/Bottom：WinForms 按反向 z-order 停靠，Fill 最后取剩余空间
-        Controls.Add(_split);
+        Controls.Add(body);
         Controls.Add(bottom);
         Controls.Add(top);
+
 
         BuildContextMenu();
 
@@ -1819,10 +1848,12 @@ public sealed class MainForm : Form
         _lblProgress.Text = $"{_list.Items.Count} 个文件";
         _lblEmpty.Visible = !hasItems;
 
-        // 空列表时这几个按钮点不动才对
+        // 空列表时开始/清空点不动；添加始终可用（打印中由 SetRunningUi 禁用）
         if (!_running)
         {
             _btnStart.Enabled = hasItems;
+            _btnClear.Enabled = hasItems;
+            _btnAdd.Enabled = true;
         }
     }
 
@@ -1831,6 +1862,9 @@ public sealed class MainForm : Form
         _running = running;
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
+        _btnAdd.Enabled = !running;
+        _btnClear.Enabled = !running;
+        _btnPurge.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
         _rbModeDaily.Enabled = !running;
@@ -1956,6 +1990,7 @@ public sealed class MainForm : Form
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
+            _btnClear.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
