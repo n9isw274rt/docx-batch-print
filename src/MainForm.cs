@@ -25,8 +25,6 @@ public sealed class MainForm : Form
     private SplitContainer _split = null!;
     private Button _btnStart = null!;
     private Button _btnStop = null!;
-    private Button _btnClear = null!;
-    private Button _btnAdd = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
@@ -361,53 +359,10 @@ public sealed class MainForm : Form
         };
         _lblEmpty.DoubleClick += (_, _) => AddFilesDialog();
 
-        // 列表自己的工具条：文件操作归文件区，不再和「开始打印」挤在顶栏
-        var listBar = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 1,
-            Margin = new Padding(0),
-            Padding = new Padding(0, 0, 0, 2),
-            BackColor = SystemColors.Control,
-        };
-        listBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        listBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        listBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var lblListTitle = new Label
-        {
-            Text = "文件列表",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(2, 4, 0, 0),
-        };
-
-        var listActions = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(0),
-        };
-        _btnAdd = NewButton("添加文件…");
-        _btnAdd.Margin = new Padding(0, 0, 8, 0);
-        _btnAdd.Click += (_, _) => AddFilesDialog();
-        _btnClear = NewButton("清空列表");
-        _btnClear.Margin = new Padding(0);
-        _btnClear.Click += (_, _) => ClearList();
-        listActions.Controls.Add(_btnAdd);
-        listActions.Controls.Add(_btnClear);
-        listBar.Controls.Add(lblListTitle, 0, 0);
-        listBar.Controls.Add(listActions, 1, 0);
-
-        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 6, 0), BackColor = SystemColors.Control };
+        // 文件区不再单独占一行工具条：添加靠拖放 / Ctrl+O / 双击空列表 / 右键；
+        // 清空列表收进右键菜单，把纵向空间全部留给文件列表。
+        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 0, 6, 0), BackColor = SystemColors.Control };
         listHost.Controls.Add(_list);
-        listHost.Controls.Add(listBar);
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
 
@@ -898,6 +853,8 @@ public sealed class MainForm : Form
             }
         };
         _list.ContextMenuStrip = menu;
+        // 空列表时提示层盖住列表；右键也要能「添加文件…」，不然删掉工具条后空状态只剩拖放/双击
+        _lblEmpty.ContextMenuStrip = menu;
     }
 
     private void OnShortcut(object? sender, KeyEventArgs e)
@@ -1778,7 +1735,6 @@ public sealed class MainForm : Form
         if (!_running)
         {
             _btnStart.Enabled = hasItems;
-            _btnClear.Enabled = hasItems;
         }
     }
 
@@ -1787,8 +1743,6 @@ public sealed class MainForm : Form
         _running = running;
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
-        _btnClear.Enabled = !running;
-        _btnAdd.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _cboScheme.Enabled = !running;
         _btnParams.Enabled = !running;
@@ -1895,7 +1849,6 @@ public sealed class MainForm : Form
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
-            _btnClear.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
