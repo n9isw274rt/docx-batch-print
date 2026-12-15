@@ -81,6 +81,7 @@ public sealed class MainForm : Form
         {
             CleanupOldLogs();
             Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
+            Log($"打印模式：{_cboMode.Text}。");
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
             _ = CheckForUpdatesAsync();
@@ -193,7 +194,8 @@ public sealed class MainForm : Form
             AccessibleName = "打印模式",
         };
         _cboMode.Items.AddRange(new object[] { "日常打印", "封面/内容分打", "封皮按页分打" });
-        _cboMode.SelectedIndex = 0;
+        // 记住上次选择的打印模式；首次运行或配置损坏时回到日常打印
+        _cboMode.SelectedIndex = Math.Clamp(_cfg.PrintMode, 0, 2);
 
         _lblCopies = NewLabel("份数");
         _lblCopies.Anchor = AnchorStyles.Left;
@@ -432,7 +434,13 @@ public sealed class MainForm : Form
         top.Controls.Add(_pageCoverRow, 0, 2);
         top.SetColumnSpan(_pageCoverRow, 2);
 
-        _cboMode.SelectedIndexChanged += (_, _) => ApplyModeUi(log: true);
+        _cboMode.SelectedIndexChanged += (_, _) =>
+        {
+            ApplyModeUi(log: true);
+            // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
+            _cfg.PrintMode = _cboMode.SelectedIndex;
+            _cfg.Save();
+        };
 
         // ---------- 文件列表 ----------
         _list = new ListView
@@ -2039,6 +2047,7 @@ public sealed class MainForm : Form
     private void SaveSettings()
     {
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
+        _cfg.PrintMode = _cboMode.SelectedIndex;
         _cfg.Copies = (int)_numCopies.Value;
         _cfg.CoverCopies = (int)_numCoverCopies.Value;
         _cfg.ContentCopies = (int)_numContentCopies.Value;

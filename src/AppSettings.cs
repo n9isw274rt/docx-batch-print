@@ -6,6 +6,9 @@ public sealed class AppSettings
 {
     public string Printer { get; set; } = string.Empty;
 
+    /// <summary>上次选择的打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打；启动时恢复。</summary>
+    public int PrintMode { get; set; }
+
     /// <summary>日常整份打印的份数（顶部「份数」）。</summary>
     public int Copies { get; set; } = 1;
 
