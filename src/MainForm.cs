@@ -1591,22 +1591,27 @@ public sealed class MainForm : Form
                 });
             });
 
-            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, file, progress, cts.Token).ConfigureAwait(false);
+            var download = await UpdateService.DownloadUpdateAsync(info, file, progress, cts.Token).ConfigureAwait(false);
             if (!IsCurrentUpdate(info))
             {
                 // 下载期间用户已点“跳过此版本”
                 TryDeleteDir(tempRoot);
                 return;
             }
-            if (!ok)
+            if (!download.Ok)
             {
                 TryDeleteDir(tempRoot);
                 SetDownloadFailed(info, $"{info.Tag} 下载失败，点此重试", SystemColors.GrayText);
                 return;
             }
+            if (download.UsedMirror)
+                PostToUi(() => Log($"{info.Tag}：GitHub 下载失败，已改用 Gitee 镜像下载"));
 
             PostToUi(() => SetUpdateStatus($"正在校验 {info.Tag}…", SystemColors.GrayText));
-            var verified = await UpdateService.VerifyAsync(file, info.AssetName, info.SumsUrl, cts.Token)
+            var sumsUrl = download.UsedMirror
+                ? UpdateService.GiteeMirrorUrl(info.Tag, "SHA256SUMS.txt")
+                : info.SumsUrl;
+            var verified = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token)
                 .ConfigureAwait(false);
             if (!IsCurrentUpdate(info))
             {

@@ -9,8 +9,13 @@ public static class AppInfo
     public const string RepoOwner = "n9isw274rt";
     public const string RepoName = "docx-batch-print";
 
+    // 更新包备用下载镜像（只用本机脚本发布，不在 CI 里上传）
+    public const string GiteeOwner = "kjhg345tr";
+    public const string GiteeRepo = "docx-batch-print";
+
     public static string RepoUrl => $"https://github.com/{RepoOwner}/{RepoName}";
     public static string ReleasesUrl => RepoUrl + "/releases";
+    public static string GiteeReleasesUrl => $"https://gitee.com/{GiteeOwner}/{GiteeRepo}/releases";
     public static string IssuesUrl => RepoUrl + "/issues";
     public static string LicenseUrl => RepoUrl + "/blob/main/LICENSE";
 

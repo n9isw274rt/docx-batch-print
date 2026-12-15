@@ -111,7 +111,8 @@ tools/make-icon.ps1   生成 src/app.ico
   - **打印中**：允许打开弹窗查看说明，但安装按钮禁用并提示本批结束后再更新；
   - 失败/关闭后以 `_pendingZip` 文件是否还存在为准同步底部状态；跳过/清理要删临时目录。
 - 更新检查/下载的并发保护：`_updateChecking`、`_updateDownloading`、`_updateDialogOpen` 不要拆掉；自动检查在更新弹窗打开、已下载就绪、打印中不重复触发（定时器原就不在打印中检查）；自动下载期间用户不能直接再开弹窗/再下载。
-- **验收记录**：真实升级链路、弹窗状态、`ReleaseNotesFormatterTests` 与跳过/稍后鼠标点击未自动化等，见 `docs/DEVELOPMENT.md`「更新交互」；设计文档 `docs/design/update-ux.md`。
+- **Gitee 备用下载源（1.4.4 起）**：`UpdateService.GiteeMirrorUrl(tag, fileName)` → `https://gitee.com/kjhg345tr/docx-batch-print/releases/download/{tag}/{fileName}`。`DownloadUpdateAsync` 先试 GitHub（小包 40 秒/大包 2 分钟），失败、超时或内容不完整且用户未取消时才试 Gitee；**校验清单必须跟下载源走**（`UsedMirror` 时用 Gitee 的 `SHA256SUMS.txt`，否则用 GitHub 的 `info.SumsUrl`；不要混用）。自动下载走镜像时日志写“GitHub 下载失败，已改用 Gitee 镜像下载”。不要改成用 Gitee 检查版本：`CheckAsync` 仍只走 GitHub API。发布时用 `tools/mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile ...` 把 GitHub 资产与 `SHA256SUMS.txt` 原样镜像到公开仓库 `kjhg345tr/docx-batch-print` 的 Release；Gitee token 不提交、不打印。1.4.3 及更早客户端不含备用源，GitHub 下载不通时需手动从 Gitee 镜像下载新版。
+- **验收记录**：真实升级链路、弹窗状态、`ReleaseNotesFormatterTests` 与跳过/稍后鼠标点击未自动化等，见 `docs/DEVELOPMENT.md`「更新交互」；设计文档 `docs/design/update-ux.md`。Gitee 备用源的真实回退与升级验证见同节。
 
 ## 封面/内容分打与封皮按页分打约定
 

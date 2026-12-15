@@ -62,4 +62,24 @@ public class UpdateServiceTests
         Assert.NotNull(current);
         Assert.True(next > current);
     }
+
+    [Theory]
+    [InlineData("v1.4.4", "DocxPrint-v1.4.4-win-x64.exe",
+        "https://gitee.com/kjhg345tr/docx-batch-print/releases/download/v1.4.4/DocxPrint-v1.4.4-win-x64.exe")]
+    [InlineData(" v1.4.4 ", "SHA256SUMS.txt",
+        "https://gitee.com/kjhg345tr/docx-batch-print/releases/download/v1.4.4/SHA256SUMS.txt")]
+    public void GiteeMirrorUrl_MatchesMirrorReleaseDownloadPath(string tag, string name, string expected)
+    {
+        Assert.Equal(expected, UpdateService.GiteeMirrorUrl(tag, name));
+    }
+
+    [Theory]
+    [InlineData(null, "DocxPrint-v1.4.4-win-x64.exe")]
+    [InlineData("v1.4.4", null)]
+    [InlineData("", "SHA256SUMS.txt")]
+    [InlineData("v1.4.4", " ")]
+    public void GiteeMirrorUrl_MissingTagOrName_ReturnsNull(string? tag, string? name)
+    {
+        Assert.Null(UpdateService.GiteeMirrorUrl(tag, name));
+    }
 }

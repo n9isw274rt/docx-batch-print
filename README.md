@@ -25,6 +25,8 @@
 
 从 [Releases](https://github.com/n9isw274rt/docx-batch-print/releases/latest) 下载 `DocxPrint-vX.Y.Z-win-x64.exe`（约 300 KB，框架依赖单文件）。
 
+GitHub 访问不畅时，可从 [Gitee 镜像](https://gitee.com/kjhg345tr/docx-batch-print/releases) 下载同一版本的发布包与 `SHA256SUMS.txt`；应用内的更新下载也会在 GitHub 失败时自动改用这个镜像。
+
 ### 运行环境
 
 | 项目 | 要求 |
@@ -151,6 +153,7 @@
 ## 更新
 
 - 程序启动后后台检查新版本，运行期间每 30 分钟复查；也可以点底部右侧的更新状态，或右键它手动检查。
+- **下载有备用源**：更新包优先从 GitHub 下载；连接失败、超时或下载不完整时，会自动改用 [Gitee 镜像](https://gitee.com/kjhg345tr/docx-batch-print/releases)下载同一版本，进度从 0 重新开始；校验清单也改用镜像的 `SHA256SUMS.txt`。更新检查（版本号与说明）仍走 GitHub。
 - 自动下载只负责把新版本准备好，**安装永远需要你确认**：点底部右侧的更新入口打开弹窗，查看版本、包大小和更新说明，再点「立即更新并重启」。
 - 下载/校验失败时弹窗保留，可重试或打开 Release 手动下载；关闭弹窗不会退出程序。
 - 正在打印时可以打开弹窗看说明，但安装按钮会禁用；等当前批次结束后再更新。
@@ -158,6 +161,8 @@
 - 可以在弹窗里选择「稍后」或「跳过此版本」；跳过只抑制自动提醒，手动检查仍能看到该版本。右键底部更新状态也可检查更新或跳过此版本。
 
 > 升级说明：1.4.0 及更早版本升级到 1.4.1 及之后版本时仍由旧版更新器执行；升级到 1.4.1 后，后续更新才使用确认弹窗、下载进度和跳过语义。1.3.1 及更早的带运行时版升级后会变成框架依赖版，需要先安装 .NET 8 桌面运行时。
+>
+> Gitee 备用下载从 1.4.4 开始提供；1.4.3 及更早版本如果 GitHub 下载不通，请先从 Gitee 镜像手动下载新版。
 
 ![更新弹窗](docs/screenshot-update.png)
 
@@ -223,7 +228,7 @@ attrib -R "C:\路径\DocxPrint.exe"
 
 ![关于](docs/screenshot-about.png)
 
-- 隐私：程序不收集或上报使用数据，仅在检查更新和下载更新包时访问 GitHub Releases；配置与日志只保存在本机。
+- 隐私：程序不收集或上报使用数据，仅在检查更新和下载更新包时访问 GitHub Releases（下载失败时访问 Gitee 镜像）；配置与日志只保存在本机。
 - 开发 / 贡献：见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。
 
 ## 许可证

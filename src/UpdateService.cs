@@ -18,6 +18,9 @@ public sealed record UpdateInfo(
 /// <summary>UpdateCheck.Ok 为 false 表示检查本身失败（网络/解析），与“已是最新”区分。</summary>
 public sealed record UpdateCheck(bool Ok, UpdateInfo? Info);
 
+/// <summary>下载结果；UsedMirror=true 表示 GitHub 下载失败后改为 Gitee 镜像。</summary>
+public sealed record UpdateDownload(bool Ok, bool UsedMirror);
+
 /// <summary>
 /// 更新检查与下载。检查失败一律静默（内网、代理、被墙都当没有更新），
 /// 只有用户点了"立即更新"或开启了自动下载才会真正下载。
@@ -41,6 +44,18 @@ public static class UpdateService
     }
 
     private const string ApiLatest = "https://api.github.com/repos/{0}/{1}/releases/latest";
+
+    /// <summary>
+    /// Gitee 发布镜像的同一文件名下载地址。app 的备用下载只认这个路径，
+    /// 因此发布时要把 GitHub 的 exe / zip 与 SHA256SUMS.txt 原样镜像到 Gitee。
+    /// </summary>
+    public static string? GiteeMirrorUrl(string? tag, string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(fileName)) return null;
+        var t = Uri.EscapeDataString(tag.Trim());
+        var f = Uri.EscapeDataString(fileName.Trim());
+        return $"https://gitee.com/{AppInfo.GiteeOwner}/{AppInfo.GiteeRepo}/releases/download/{t}/{f}";
+    }
 
     public static async Task<UpdateCheck> CheckAsync(CancellationToken ct)
     {
@@ -110,8 +125,39 @@ public static class UpdateService
         }
     }
 
-    /// <summary>下载更新包到指定路径，返回是否成功。</summary>
-    public static async Task<bool> DownloadAsync(string url, string destination,
+    /// <summary>下载单个 URL（旧调用方/测试）；更新流程用下面的 DownloadUpdateAsync。</summary>
+    public static Task<bool> DownloadAsync(string url, string destination,
+        IProgress<long>? progress, CancellationToken ct) =>
+        TryDownloadAsync(url, destination, progress, ct);
+
+    /// <summary>
+    /// 优先从 GitHub 下载更新包；连接失败、超时或内容不完整时，自动改用 Gitee 发布镜像。
+    /// 小包（约 300 KB）给 GitHub 40 秒，大包给 2 分钟；Gitee 备用源沿用调用方的总超时。
+    /// 校验清单必须跟下载来源一致：UsedMirror 决定 VerifyAsync 用 GitHub 还是 Gitee 的 SHA256SUMS。
+    /// </summary>
+    public static async Task<UpdateDownload> DownloadUpdateAsync(UpdateInfo info, string destination,
+        IProgress<long>? progress, CancellationToken ct)
+    {
+        if (info.AssetUrl is not null)
+        {
+            using var primaryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            primaryCts.CancelAfter(info.AssetSize >= SelfContainedExeMinBytes
+                ? TimeSpan.FromMinutes(2)
+                : TimeSpan.FromSeconds(40));
+            if (await TryDownloadAsync(info.AssetUrl, destination, progress, primaryCts.Token).ConfigureAwait(false))
+                return new UpdateDownload(true, false);
+            if (ct.IsCancellationRequested) return new UpdateDownload(false, false);
+        }
+
+        var mirrorUrl = GiteeMirrorUrl(info.Tag, info.AssetName);
+        if (mirrorUrl is not null &&
+            await TryDownloadAsync(mirrorUrl, destination, progress, ct).ConfigureAwait(false))
+            return new UpdateDownload(true, true);
+
+        return new UpdateDownload(false, false);
+    }
+
+    private static async Task<bool> TryDownloadAsync(string url, string destination,
         IProgress<long>? progress, CancellationToken ct)
     {
         try
@@ -119,6 +165,7 @@ public static class UpdateService
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
                 uri.Scheme != Uri.UriSchemeHttps) return false;
 
+            progress?.Report(0);
             using var response = await DownloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.OK) return false;
 

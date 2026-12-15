@@ -278,9 +278,9 @@ public sealed class UpdateForm : Form
                     if (!IsDisposed) _bar.Value = Math.Clamp((int)percent, 0, _bar.Maximum);
                 });
 
-                var ok = await UpdateService.DownloadAsync(_info.AssetUrl, downloadPath, progress, timeout.Token);
+                var download = await UpdateService.DownloadUpdateAsync(_info, downloadPath, progress, timeout.Token);
                 if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
-                if (!ok)
+                if (!download.Ok)
                 {
                     Cleanup(tempRoot);
                     Fail("下载失败，请重试，或点击「打开发布页」手动下载。");
@@ -288,7 +288,10 @@ public sealed class UpdateForm : Form
                 }
 
                 SetStatus("正在校验…", SystemColors.ControlText);
-                var verified = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, _info.SumsUrl, timeout.Token);
+                var sumsUrl = download.UsedMirror
+                    ? UpdateService.GiteeMirrorUrl(_info.Tag, "SHA256SUMS.txt")
+                    : _info.SumsUrl;
+                var verified = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, sumsUrl, timeout.Token);
                 if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
                 if (verified == false)
                 {

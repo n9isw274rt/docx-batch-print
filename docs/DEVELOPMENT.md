@@ -145,7 +145,8 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **弹窗内容**：抬头（新版本、当前→新版本、包大小）、`ReleaseNotesFormatter` 排版的说明、状态/进度、`立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。打印中可打开查看，但安装按钮禁用。失败保留弹窗，可重试/手动下载；关闭取消下载并清理临时目录。
 - **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
 - **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
-- **验收记录**：真实升级链路已实测——1.4.0（含新更新机制构建）→1.4.1、v1.4.1 正式包→v1.4.2（后台下载/校验 → 已就绪 → 弹窗 → 立即更新并重启 → 版本号与“已是最新版本”）；弹窗正常/打印中/下载失败重试、手动/自动检查、Markdown 排版已验证；跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1/1.4.2 仍走旧更新器，无法用旧版验证新弹窗。
+- **备用下载源（Gitee 镜像，1.4.4 起）**：`UpdateService.DownloadUpdateAsync` 先试 GitHub（小包 40 秒、大包 2 分钟）；失败/超时/内容不完整且未取消时，尝试 `GiteeMirrorUrl(info.Tag, info.AssetName)` = `https://gitee.com/kjhg345tr/docx-batch-print/releases/download/{tag}/{fileName}`。`UsedMirror=true` 时校验改用 `GiteeMirrorUrl(info.Tag, "SHA256SUMS.txt")`，不用 GitHub 清单；自动下载会写日志“GitHub 下载失败，已改用 Gitee 镜像下载”。`CheckAsync` 仍只走 GitHub API。`GiteeMirrorUrl` 有单测；镜像发布用 `tools/mirror-gitee.ps1`（从 GitHub Release 取资产 → 按 `SHA256SUMS.txt` 核对 → 创建/更新 Gitee Release → 上传 → 回读并核对 SHA256）。Gitee 公开仓库 `kjhg345tr/docx-batch-print`；token 只从环境/本机文件读取，不入库。v1.4.3 也已镜像（供手动下载；旧客户端不会自动回退）。
+- **验收记录**：真实升级链路已实测——1.4.0（含新更新机制构建）→1.4.1、v1.4.1 正式包→v1.4.2（后台下载/校验 → 已就绪 → 弹窗 → 立即更新并重启 → 版本号与“已是最新版本”）；弹窗正常/打印中/下载失败重试、手动/自动检查、Markdown 排版已验证；跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1+ 仍走旧更新器，无法用旧版验证新弹窗。Gitee 备用源的真实回退与 1.4.4 升级验证见下方「Gitee 备用下载验证」。
 - `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口；`AppSettingsTests` 覆盖模式记忆。
 
 ### 打印机状态显示（2026-12-15）
@@ -209,7 +210,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 
@@ -222,6 +223,7 @@ dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 5. 仅在用户明确同意发版后：`git push origin main --tags`（同时推送 main 与 tag）
 6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
 7. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
+8. 镜像更新包到 Gitee 备用源：`pwsh tools\mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile <本机凭据文件>`（token 也可放 `GITEE_TOKEN`）；确认脚本回读校验通过、Gitee Release 的 exe/zip 与 `SHA256SUMS.txt` 和 GitHub 同名同哈希
 
 从 1.4.0 起每次发布只提供框架依赖单文件；不再附带带运行时版本（1.3.1 为最后一个）。接手说明见根目录 `AGENTS.md`。
 
