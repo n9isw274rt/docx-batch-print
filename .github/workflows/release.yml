@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 要发布的标签（如 v1.3.1）
+        description: 要发布的标签（如 v1.4.0）
         required: true
 
 permissions:
@@ -38,25 +38,14 @@ jobs:
             -p:PublishSingleFile=true -p:Version=${{ steps.ver.outputs.version }} -o out/single
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish self-contained (with runtime, compressed)
-        shell: pwsh
-        run: |
-          dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained true `
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-            -p:EnableCompressionInSingleFile=true `
-            -p:Version=${{ steps.ver.outputs.version }} -o out/sc
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Package
         shell: pwsh
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
           $exe = "DocxPrint-$tag-win-x64.exe"
-          $sc = "DocxPrint-$tag-win-x64-selfcontained.exe"
           Copy-Item "out/single/DocxPrint.exe" $exe
-          Copy-Item "out/sc/DocxPrint.exe" $sc
 
-          $files = @($exe, $sc)
+          $files = @($exe)
           $lines = $files | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash + "  " + $_ }
           $lines | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt

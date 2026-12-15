@@ -126,11 +126,12 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
    覆盖不了就重试；仍失败则旧 exe 原样保留。替换后启动新 exe 失败会用备份还原，还原同样清只读。
 4. 新程序启动后，后台清理 `%TEMP%\DocxPrint-update-*`：旧版（1.2.2 及更早）遗留的 `app/` 整目录副本立即删除；新版临时目录保留一天。
 
-更新资产选择（`UpdateService.ScoreUpdateAsset`）：
+更新资产选择（`UpdateService.ScoreUpdateAsset`，兼容 1.3.1 及更早的历史带运行时版）：
 
 - 运行中的 exe ≥16MB 判定为带运行时版（`IsRunningSelfContained`），优先选 `*selfcontained*.exe`；
 - 框架依赖版优先选普通 `.exe`；类型不匹配 +4 分只作兜底；预发布 tag 不参与；
-- 带运行时包约 66MB：下载客户端与调用方超时放宽到 15 分钟；不要改回 15 秒/3 分钟。
+- **从 1.4.0 起不再发布 `selfcontained` 资产**（用户明确），选择逻辑保留仅为了兼容历史版本；不要重新加入带运行时构建/上传；
+- 1.3.1 带运行时版升级到 1.4.0 时没有匹配资产，会兜底选到框架依赖版（需要 .NET 8 运行时）；README/release notes 已提示。
 
 设计约束：
 
@@ -140,7 +141,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 更新只认当前 exe 的文件名（`Environment.ProcessPath`），安装后仍以同名重启；不要写死 `DocxPrint.exe`。
 - `--apply-update` 只接受临时目录内的新 exe、纯文件名，且目标 exe 必须存在；不要把参数校验去掉。
 - **不要移除 `ClearReadOnly`**：微信接收的 exe 常带只读，只读目标会让 `File.Move/File.Copy` 覆盖报 `Access to the path is denied.`（1.3.1 修复）。
-- **资产选择必须区分部署方式**：带运行时版不能更新成框架依赖版；1.3.0 的旧选择逻辑仅作历史说明，1.3.1 起按 exe 体积匹配。
+- **资产选择兼容历史部署方式**：代码按 exe 体积区分，保留以兼容 1.3.1 及更早带运行时版；但 **1.4.0 起不再发布带运行时资产**，当前 Release 只有精简 exe。不要把“发布 selfcontained”加回来。
 
 2026-12 的 1.2.2 及更早版本仍会把整个安装目录复制到 `app/` 并整目录备份；从 1.2.3 起按上述设计执行。
 
@@ -152,18 +153,13 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
   -p:PublishSingleFile=true -o publish
 ```
 
-产出约 300 KB 的框架依赖单文件，需目标机器安装 .NET 8 桌面运行时。带运行时版：
+产出约 300 KB 的框架依赖单文件，需目标机器安装 .NET 8 桌面运行时。
 
-```powershell
-dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained true `
-  -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
-  -p:EnableCompressionInSingleFile=true -o publish-selfcontained
-```
+**从 1.4.0 起不再构建/发布带运行时（`selfcontained`）版本**（用户明确；1.3.1 是最后一个）。
+不要再把 `--self-contained true` 的发布步骤或 `*-selfcontained.exe` 资产加回 workflow / Release。
 
-产出约 66 MB 的压缩单文件（首次启动解压原生库到 `%TEMP%`）；未压缩约 146 MB，不要去掉压缩。
-
-推送 `v*` 标签会触发 `.github/workflows/release.yml`：同时构建框架依赖单文件与带运行时压缩单文件，
-生成 `SHA256SUMS.txt` 并创建 Release；`workflow_dispatch` 只需输入 tag，同样构建两种资产。
+推送 `v*` 标签会触发 `.github/workflows/release.yml`：构建框架依赖单文件、生成 `SHA256SUMS.txt` 并创建 Release；
+`workflow_dispatch` 只需输入 tag，同样只构建这一个资产。
 
 ## 测试
 
@@ -171,7 +167,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained true 
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、更新资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），以及 `PrintPlanBuilder` 的封面/内容分段、页数公式、页码范围解析与校验。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），以及 `PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验。共 70 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 
@@ -182,10 +178,10 @@ dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 3. 新建 `docs/release-notes/vX.Y.Z.md`
 4. 提交（`release: 文印助手 X.Y.Z`）→ 打 tag `vX.Y.Z`
 5. 仅在用户明确同意发版后：`git push origin main --tags`（同时推送 main 与 tag）
-6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe`、`DocxPrint-vX.Y.Z-win-x64-selfcontained.exe` 与 `SHA256SUMS.txt`
+6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
 7. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
 
-每次发布都同时附带带运行时压缩单文件（约 66MB），不再只在大版本附带。接手说明见根目录 `AGENTS.md`。
+从 1.4.0 起每次发布只提供框架依赖单文件；不再附带带运行时版本（1.3.1 为最后一个）。接手说明见根目录 `AGENTS.md`。
 
 ## 自检模式
 

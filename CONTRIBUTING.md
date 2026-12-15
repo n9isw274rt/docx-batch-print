@@ -22,8 +22,8 @@
 - **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release
 - SemVer：`vX.Y.Z`，tag 只从 `main` 打
 - 发布前必须同步：`<Version>`（csproj）、`CHANGELOG.md`、`docs/release-notes/vX.Y.Z.md`
-- tag 触发 `.github/workflows/release.yml`，产出框架依赖单文件 exe、带运行时压缩单文件 exe 和 `SHA256SUMS.txt`
-- 每次发布都同时附带带运行时版（约 66MB，开启单文件压缩），不再只在大版本附带
+- tag 触发 `.github/workflows/release.yml`，产出框架依赖单文件 exe 和 `SHA256SUMS.txt`
+- 从 1.4.0 起不再发布自带运行时的 `selfcontained` 版本（1.3.1 为最后一个）；发布时不要新增带运行时资产
 - 发布后用 `gh release edit` 写入正式说明，不要依赖自动生成的 Full Changelog
 
 ## 代码约定
