@@ -2,7 +2,9 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.4.2] - 2026-12-15
+
+关于页、设置页与打印机状态显示；界面细节修正。
 
 ### 打印机状态显示
 
