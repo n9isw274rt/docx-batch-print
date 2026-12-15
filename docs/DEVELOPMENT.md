@@ -79,7 +79,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **规则定义** `src/PrintRuleCatalog.cs`：`PrintRuleDefinition`（Id/Name/Fields/Hint/Apply/PlanNote）；`RuleField(Key,Label,Unit,Min,Max,Default)`；`Apply` 返回 `RuleApplyResult(Rule,Copies,Summary,Error)`。内置 `daily` / `cover` / `page-grouped`，原名「日常打印 / 封面/内容分打 / 封皮按页分打」。
 - **主界面**：`打印方案` 下拉 + 蓝色摘要 + `参数…` + `另存为…`，下一行提示；`ApplySchemeUi` 只刷新摘要/提示/提示条；切换方案立即保存 `SelectedSchemeId` 并 `SyncLegacy`，启动日志 `打印方案：{名称}（{摘要}）。`。
 - **方案存储** `src/AppSettings.cs`：`Schemes`（内置 3 条 + 自定义 `custom-xxxxxxxx`）+ `SelectedSchemeId`；`EnsureSchemes` 首次/缺方案时由旧 `PrintMode` 与旧参数迁移；校验规则/参数、clamp、内置排前；`SyncLegacy` 回写 `PrintMode`/`Copies`/`CoverCopies`/`ContentCopies`/`PageCoverPages`/`PageCoverCopies`/`PageContentCopies`，旧版本字段不删。`Load()` 会调用 `EnsureSchemes()`。
-- **参数弹窗** `src/RuleParamsForm.cs`：按 `Fields` 生成 `NumericUpDown`；错误红字 + 禁用确定；`恢复默认` 只改表单；确定后主窗口更新方案并保存。`SchemeNameForm` 校验非空/≤24 字/重名，用于另存为。
+- **参数弹窗** `src/RuleParamsForm.cs`：按 `Fields` 生成 `NumericUpDown`；标题 `参数 — {方案名}`（自定义方案追加规则名），不单独显示规则类型行；padding 12/8、输入框 72、紧凑按钮，实测 416×212（旧 496×264）；错误红字 + 禁用确定；`恢复默认` 只改表单；确定后主窗口更新方案并保存。`SchemeNameForm` 校验非空/≤24 字/重名，用于另存为（未改，仍 436×204）。
 - **启动/打印**：`StartPrintingAsync` 从当前方案 `Apply` 得到 `PrintRule?` + `Copies` + `Summary`；`Rule=null` 时按日常整份；`_runDefinition/_runValues` 供完成提示 `PlanNote`；日志/完成页数不再按 `PrintMode` 分支。
 - **以后加规则**：① 在 `PrintRuleCatalog.All` 加定义（字段/校验/摘要/可选 `PlanNote`）；② 在 `EnsureSchemes` 加内置方案；③ 若分页算法是全新的，扩展 `PrintRule`/`PrintPlanBuilder`/`PrintEngine`（UI/弹窗不用改）。字段目前只支持整数数字框；枚举/文本/开关需扩展 `RuleField` 与 `RuleParamsForm`。
 - **测试**：`PrintRuleCatalogTests`（默认值/校验/摘要/PlanNote/clamp/旧模式映射）+ `AppSettingsTests`（旧配置迁移、自定义保留与选中、非法规则清理、clamp、`SyncLegacy`）；共 99 个测试通过。UI 实测见 AGENTS；自定义方案删除/重命名/排序未做。

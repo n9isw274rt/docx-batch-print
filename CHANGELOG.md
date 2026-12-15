@@ -13,7 +13,8 @@
 - **方案记忆与旧配置迁移**：`Schemes + SelectedSchemeId` 取代固定模式字段；旧 `PrintMode` / 份数 / 封皮 / 内容 / K/P/N 自动迁移为三条内置方案并记住上次选择；旧字段保留兼容
 - 新增 `PrintRuleCatalogTests`、扩展 `AppSettingsTests`（迁移 / 自定义方案 / clamp / 兼容字段）；共 99 个测试通过
 - 当前限制：自定义方案支持另存/选中/改参数，暂不支持删除、重命名、排序
-- 验证：选方案 → 改参数 → 确定 → 杀进程重启；封面 P<N 校验/恢复默认/取消；另存为；priPrinter 5 页文档 `3/4/1` 完成 14 页；880 宽度布局；截图 `docs/screenshot-params.png`、`screenshot-saveas.png`、`screenshot-scheme-custom.png`
+- **参数弹窗紧凑化**：标题带规则类型（自定义方案追加规则名），不再重复一行“规则类型”；收紧内边距、输入框与按钮，尺寸从 496×264 收到约 416×212；校验/恢复默认/按钮顺序不变
+- 验证：选方案 → 改参数 → 确定 → 杀进程重启；封面 P<N 校验/恢复默认/取消；另存为；priPrinter 5 页文档 `3/4/1` 完成 14 页；880 宽度布局；截图 `docs/screenshot-params.png`、`screenshot-params-error.png`、`screenshot-saveas.png`、`screenshot-scheme-custom.png`
 
 ### 主界面紧凑布局与整窗拖放
 

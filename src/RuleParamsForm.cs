@@ -17,7 +17,8 @@ public sealed class RuleParamsForm : Form
         _definition = definition;
         Values = definition.Normalize(scheme.Values);
 
-        Text = $"参数 — {scheme.Name}";
+        // 规则类型放进标题（自定义方案名可能看不出规则）；弹窗内不再单占一行写“规则类型”
+        Text = scheme.Name == definition.Name ? $"参数 — {scheme.Name}" : $"参数 — {scheme.Name}（{definition.Name}）";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -32,34 +33,24 @@ public sealed class RuleParamsForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
-            Padding = new Padding(14, 12, 14, 10),
-            MinimumSize = new Size(480, 0),
+            Padding = new Padding(12, 8, 12, 8),
+            MinimumSize = new Size(400, 0),
             Margin = new Padding(0),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
-        var title = new Label
-        {
-            AutoSize = true,
-            Text = $"规则类型：{definition.Name}",
-            Font = new Font(DefaultFont.FontFamily, DefaultFont.SizeInPoints + 1.5f, FontStyle.Bold),
-            Margin = new Padding(0, 0, 0, 4),
-        };
-        root.Controls.Add(title, 0, 0);
-        root.SetColumnSpan(title, 2);
-
         _hint = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(450, 0),
+            MaximumSize = new Size(400, 0),
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 5),
         };
-        root.Controls.Add(_hint, 0, 1);
+        root.Controls.Add(_hint, 0, 0);
         root.SetColumnSpan(_hint, 2);
 
-        var row = 2;
+        var row = 1;
         foreach (var field in definition.Fields)
         {
             var label = new Label
@@ -67,7 +58,7 @@ public sealed class RuleParamsForm : Form
                 Text = field.Label,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 4, 10, 4),
+                Margin = new Padding(0, 3, 8, 3),
             };
             var input = new NumericUpDown
             {
@@ -75,10 +66,10 @@ public sealed class RuleParamsForm : Form
                 Maximum = field.Max,
                 Increment = 1,
                 Value = Values[field.Key],
-                Width = 96,
+                Width = 72,
                 TextAlign = HorizontalAlignment.Right,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 2, 6, 2),
+                Margin = new Padding(0, 1, 4, 1),
                 AccessibleName = field.Label,
             };
             input.MouseWheel += (_, e) =>
@@ -94,7 +85,7 @@ public sealed class RuleParamsForm : Form
                 Text = field.Unit,
                 AutoSize = true,
                 Anchor = AnchorStyles.Left,
-                Margin = new Padding(0, 4, 0, 4),
+                Margin = new Padding(0, 3, 0, 3),
             };
             var cell = new FlowLayoutPanel
             {
@@ -117,8 +108,8 @@ public sealed class RuleParamsForm : Form
         _preview = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(450, 0),
-            Margin = new Padding(0, 8, 0, 2),
+            MaximumSize = new Size(400, 0),
+            Margin = new Padding(0, 4, 0, 0),
         };
         root.Controls.Add(_preview, 0, row);
         root.SetColumnSpan(_preview, 2);
@@ -127,10 +118,10 @@ public sealed class RuleParamsForm : Form
         _error = new Label
         {
             AutoSize = true,
-            MaximumSize = new Size(450, 0),
+            MaximumSize = new Size(400, 0),
             ForeColor = Color.Firebrick,
             Visible = false,
-            Margin = new Padding(0, 2, 0, 2),
+            Margin = new Padding(0, 2, 0, 0),
         };
         root.Controls.Add(_error, 0, row);
         root.SetColumnSpan(_error, 2);
@@ -142,7 +133,7 @@ public sealed class RuleParamsForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0, 10, 0, 0),
+            Margin = new Padding(0, 6, 0, 0),
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -151,9 +142,9 @@ public sealed class RuleParamsForm : Form
         {
             Text = "恢复默认",
             AutoSize = true,
-            Padding = new Padding(10, 2, 10, 2),
+            Padding = new Padding(10, 1, 10, 1),
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 3, 0, 3),
+            Margin = new Padding(0, 2, 0, 2),
         };
         reset.Click += (_, _) =>
         {
@@ -174,8 +165,8 @@ public sealed class RuleParamsForm : Form
         {
             Text = "确定",
             AutoSize = true,
-            Padding = new Padding(14, 2, 14, 2),
-            Margin = new Padding(0, 3, 8, 3),
+            Padding = new Padding(12, 1, 12, 1),
+            Margin = new Padding(0, 2, 6, 2),
         };
         _ok.Click += (_, _) =>
         {
@@ -193,9 +184,9 @@ public sealed class RuleParamsForm : Form
         {
             Text = "取消",
             AutoSize = true,
-            Padding = new Padding(14, 2, 14, 2),
+            Padding = new Padding(12, 1, 12, 1),
             DialogResult = DialogResult.Cancel,
-            Margin = new Padding(0, 3, 0, 3),
+            Margin = new Padding(0, 2, 0, 2),
         };
         buttons.Controls.Add(_ok);
         buttons.Controls.Add(cancel);
