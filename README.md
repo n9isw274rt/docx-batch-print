@@ -161,7 +161,7 @@
 
 ![更新弹窗](docs/screenshot-update.png)
 
-除版本检查与更新下载外，程序不进行任何网络通信。
+除版本检查与更新下载外，程序不进行任何网络通信。历史版本与完整更新记录见 [Releases](https://github.com/n9isw274rt/docx-batch-print/releases) 和 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常见问题
 
