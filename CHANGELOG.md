@@ -2,6 +2,13 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，常规版本遵循语义化版本；仅微小 bug 修复使用第四位（如 `1.4.4.1`），见 `CONTRIBUTING.md`。
 
+## [1.4.4.1] - 2026-12-15
+
+### 更新下载
+
+- 更新包下载默认改用 Gitee 镜像；Gitee 失败或超时后自动回退 GitHub Release
+- 校验清单跟随下载源；自动后台下载与更新弹窗里的手动下载都适用；更新检查仍走 GitHub
+
 ## [1.4.4] - 2026-12-15
 
 ### 更新下载

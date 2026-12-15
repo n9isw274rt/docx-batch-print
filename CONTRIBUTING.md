@@ -33,7 +33,7 @@
   ```
 
 - tag 触发 `.github/workflows/release.yml`，只产出框架依赖单文件 exe 和 `SHA256SUMS.txt`；发布后用 `gh release edit` 写正式说明，不要依赖自动生成的 Full Changelog
-- **Gitee 备用下载镜像**：发布后用 `pwsh tools\mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile <本机凭据文件>`（或设置 `GITEE_TOKEN`）把 GitHub 的资产与 `SHA256SUMS.txt` 原样镜像到公开仓库 `kjhg345tr/docx-batch-print` 的 Release；脚本会回读并校验 SHA256。Gitee 只作为更新下载备用源（更新检查仍走 GitHub API），资产文件名必须与 GitHub 一致；Gitee token 不写入仓库，也不要打印到日志/提交说明。
+- **Gitee 下载镜像（默认更新下载源，1.4.4.1 起）**：发布后用 `pwsh tools\mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile <本机凭据文件>`（或设置 `GITEE_TOKEN`）把 GitHub 的资产与 `SHA256SUMS.txt` 原样镜像到公开仓库 `kjhg345tr/docx-batch-print` 的 Release；脚本会回读并校验 SHA256。客户端默认从 Gitee 下载更新包、失败才回退 GitHub（更新检查仍走 GitHub API），所以**发布后必须先完成镜像再验证升级**；资产文件名必须与 GitHub 一致，Gitee token 不写入仓库，也不要打印到日志/提交说明。
 - 从 1.4.0 起不再发布自带运行时的 `selfcontained` 版本（1.3.1 为最后一个）；发布时不要新增带运行时资产
 - CHANGELOG 与 release notes 面向用户：不写内部 bug/打磨、测试数、验证过程、截图更新或“文档同步”；验证过程与验收记录集中放 `docs/DEVELOPMENT.md`
 

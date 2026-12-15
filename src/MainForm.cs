@@ -1604,11 +1604,11 @@ public sealed class MainForm : Form
                 SetDownloadFailed(info, $"{info.Tag} 下载失败，点此重试", SystemColors.GrayText);
                 return;
             }
-            if (download.UsedMirror)
-                PostToUi(() => Log($"{info.Tag}：GitHub 下载失败，已改用 Gitee 镜像下载"));
+            if (!download.UsedGitee)
+                PostToUi(() => Log($"{info.Tag}：Gitee 镜像下载失败，已改用 GitHub 下载"));
 
             PostToUi(() => SetUpdateStatus($"正在校验 {info.Tag}…", SystemColors.GrayText));
-            var sumsUrl = download.UsedMirror
+            var sumsUrl = download.UsedGitee
                 ? UpdateService.GiteeMirrorUrl(info.Tag, "SHA256SUMS.txt")
                 : info.SumsUrl;
             var verified = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token)

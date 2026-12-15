@@ -18,8 +18,8 @@ public sealed record UpdateInfo(
 /// <summary>UpdateCheck.Ok 为 false 表示检查本身失败（网络/解析），与“已是最新”区分。</summary>
 public sealed record UpdateCheck(bool Ok, UpdateInfo? Info);
 
-/// <summary>下载结果；UsedMirror=true 表示 GitHub 下载失败后改为 Gitee 镜像。</summary>
-public sealed record UpdateDownload(bool Ok, bool UsedMirror);
+/// <summary>下载结果；UsedGitee=true 表示更新包来自 Gitee 镜像（默认源）。</summary>
+public sealed record UpdateDownload(bool Ok, bool UsedGitee);
 
 /// <summary>
 /// 更新检查与下载。检查失败一律静默（内网、代理、被墙都当没有更新），
@@ -131,28 +131,28 @@ public static class UpdateService
         TryDownloadAsync(url, destination, progress, ct);
 
     /// <summary>
-    /// 优先从 GitHub 下载更新包；连接失败、超时或内容不完整时，自动改用 Gitee 发布镜像。
-    /// 小包（约 300 KB）给 GitHub 40 秒，大包给 2 分钟；Gitee 备用源沿用调用方的总超时。
-    /// 校验清单必须跟下载来源一致：UsedMirror 决定 VerifyAsync 用 GitHub 还是 Gitee 的 SHA256SUMS。
+    /// 默认从 Gitee 发布镜像下载更新包；连接失败、超时或内容不完整时，自动回退 GitHub Release。
+    /// 小包（约 300 KB）给 Gitee 40 秒，大包给 2 分钟；GitHub 兜底沿用调用方的总超时。
+    /// 校验清单必须跟下载来源一致：UsedGitee 决定 VerifyAsync 用 Gitee 还是 GitHub 的 SHA256SUMS。
     /// </summary>
     public static async Task<UpdateDownload> DownloadUpdateAsync(UpdateInfo info, string destination,
         IProgress<long>? progress, CancellationToken ct)
     {
-        if (info.AssetUrl is not null)
+        var giteeUrl = GiteeMirrorUrl(info.Tag, info.AssetName);
+        if (giteeUrl is not null)
         {
             using var primaryCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             primaryCts.CancelAfter(info.AssetSize >= SelfContainedExeMinBytes
                 ? TimeSpan.FromMinutes(2)
                 : TimeSpan.FromSeconds(40));
-            if (await TryDownloadAsync(info.AssetUrl, destination, progress, primaryCts.Token).ConfigureAwait(false))
-                return new UpdateDownload(true, false);
+            if (await TryDownloadAsync(giteeUrl, destination, progress, primaryCts.Token).ConfigureAwait(false))
+                return new UpdateDownload(true, true);
             if (ct.IsCancellationRequested) return new UpdateDownload(false, false);
         }
 
-        var mirrorUrl = GiteeMirrorUrl(info.Tag, info.AssetName);
-        if (mirrorUrl is not null &&
-            await TryDownloadAsync(mirrorUrl, destination, progress, ct).ConfigureAwait(false))
-            return new UpdateDownload(true, true);
+        if (info.AssetUrl is not null &&
+            await TryDownloadAsync(info.AssetUrl, destination, progress, ct).ConfigureAwait(false))
+            return new UpdateDownload(true, false);
 
         return new UpdateDownload(false, false);
     }

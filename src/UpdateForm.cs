@@ -288,7 +288,7 @@ public sealed class UpdateForm : Form
                 }
 
                 SetStatus("正在校验…", SystemColors.ControlText);
-                var sumsUrl = download.UsedMirror
+                var sumsUrl = download.UsedGitee
                     ? UpdateService.GiteeMirrorUrl(_info.Tag, "SHA256SUMS.txt")
                     : _info.SumsUrl;
                 var verified = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, sumsUrl, timeout.Token);
