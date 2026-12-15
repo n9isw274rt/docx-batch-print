@@ -6,12 +6,8 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 要发布的标签（如 v1.1.0）
+        description: 要发布的标签（如 v1.3.1）
         required: true
-      selfcontained:
-        description: 同时发布自包含包（仅大版本需要）
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -32,11 +28,8 @@ jobs:
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $version = $tag.TrimStart('v')
-          $isMajor = $version -match '^\d+\.0\.0$'
-          $wantSc = "${{ inputs.selfcontained }}" -eq "true" -or $isMajor
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
-          "selfcontained=$($wantSc.ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
       - name: Publish single file
         shell: pwsh
@@ -45,12 +38,12 @@ jobs:
             -p:PublishSingleFile=true -p:Version=${{ steps.ver.outputs.version }} -o out/single
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish self-contained (major releases only)
-        if: steps.ver.outputs.selfcontained == 'true'
+      - name: Publish self-contained (with runtime, compressed)
         shell: pwsh
         run: |
           dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained true `
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
             -p:Version=${{ steps.ver.outputs.version }} -o out/sc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -59,15 +52,11 @@ jobs:
         run: |
           $tag = "${{ steps.ver.outputs.tag }}"
           $exe = "DocxPrint-$tag-win-x64.exe"
+          $sc = "DocxPrint-$tag-win-x64-selfcontained.exe"
           Copy-Item "out/single/DocxPrint.exe" $exe
+          Copy-Item "out/sc/DocxPrint.exe" $sc
 
-          $files = @($exe)
-          if ("${{ steps.ver.outputs.selfcontained }}" -eq "true") {
-            $sc = "DocxPrint-$tag-win-x64-selfcontained.exe"
-            Copy-Item "out/sc/DocxPrint.exe" $sc
-            $files += $sc
-          }
-
+          $files = @($exe, $sc)
           $lines = $files | ForEach-Object { (Get-FileHash $_ -Algorithm SHA256).Hash + "  " + $_ }
           $lines | Out-File -FilePath SHA256SUMS.txt -Encoding ascii
           Get-Content SHA256SUMS.txt

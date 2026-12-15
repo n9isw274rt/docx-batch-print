@@ -64,8 +64,8 @@ tools/make-icon.ps1   生成 src/app.ico
 2. **完成判定**：`PrintOut` 返回 ≠ 打完。用 `EnumJobs` 轮询队列排空，超时 `TimeoutSec` 兜底。
 3. **串行**是正确性要求，不是性能问题：并发会让打印机作业顺序错乱。
 4. **看门狗**只杀本轮新建的 `wps.exe` PID；连的是用户已有实例时只标记不杀。`WaitDrain` 期间要 `Beat()`，否则会被误判卡死。
-5. **更新资产是单个可执行程序**。`UpdateService` 按评分选资产（exe 优先、跳过 selfcontained 和预发布 tag）；`UpdateInstaller.Prepare` 只接受单个 exe，zip 也只提取其中唯一的 exe，包内其他文件一律不铺进安装目录；下载后过 `SHA256SUMS.txt`（失败降级为 PE 头校验）。
-6. **更新只替换主程序 exe，绝不整目录复制/备份**。更新器是当前 exe 的最小临时副本（单文件发布只复制 exe；开发构建才带 `DocxPrint.dll` / deps / runtimeconfig）；临时目录只有 `updater`、`new`、`backup` 三样。备份只存旧 exe（`backup\<当前 exe 名>`）；新 exe 先复制到目标目录旁的 `.tmp` 并核对哈希，再同卷改名覆盖；启动失败用备份还原。**不要**把 `CopyDirectory(AppContext.BaseDirectory, …)` 或整目录备份加回来——1.2.2 及更早的自动更新会因此把所在目录的全部文件（下载、桌面、甚至盘根目录）复制进 `%TEMP%`。
+5. **更新资产是单个可执行程序**。`UpdateService` 按评分选资产：与当前部署方式匹配优先（框架依赖版选精简 exe，带运行时版选 `selfcontained` exe；`IsRunningSelfContained` 按当前 exe >16MB 粗判），类型不匹配仅作兜底；预发布 tag 不作为升级目标；`UpdateInstaller.Prepare` 只接受单个 exe，zip 也只提取其中唯一的 exe，包内其他文件一律不铺进安装目录；下载后过 `SHA256SUMS.txt`（失败降级为 PE 头校验）。**不要**把资产选择改回“永远优先精简版”，否则带运行时版会被更新成框架依赖版。
+6. **更新只替换主程序 exe，绝不整目录复制/备份**。更新器是当前 exe 的最小临时副本（单文件发布只复制 exe；开发构建才带 `DocxPrint.dll` / deps / runtimeconfig）；临时目录只有 `updater`、`new`、`backup` 三样。备份只存旧 exe（`backup\<当前 exe 名>`）；新 exe 先复制到目标目录旁的 `.tmp` 并核对哈希，再同卷改名覆盖；启动失败用备份还原。**替换/还原前必须清目标 exe 的只读属性**（`ClearReadOnly`）——微信接收的 exe 常带只读，只读目标是 `Access to the path is denied.` 的根因；不要移除。**不要**把 `CopyDirectory(AppContext.BaseDirectory, …)` 或整目录备份加回来——1.2.2 及更早的自动更新会因此把所在目录的全部文件（下载、桌面、甚至盘根目录）复制进 `%TEMP%`。
 7. **更新器必须从临时副本启动**，用 `ProcessStartInfo.ArgumentList` 传参（手工拼引号会被目录末尾反斜杠转义）。`--apply-update` 参数为：`<newExe> <targetDir> <parentPid> <tempRoot> <exeName>`；`newExe` 必须在 `tempRoot` 内、`exeName` 必须是纯文件名。
 8. **从临时目录运行（如压缩包里直接双击）时禁用自动更新**，`IsRunningFromTemp` 判定。
 9. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
@@ -100,7 +100,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - **commit 格式**：`type: 中文摘要`，type ∈ `feat` `fix` `docs` `chore` `refactor` `test` `release`。一条 commit 一件事。
 - **版本**：SemVer `vX.Y.Z`，tag 只在 main 上打；`<Version>` 与 tag 一致（CI 也会用 tag 注入）。
 - **发版三件套**：tag + `docs/release-notes/vX.Y.Z.md` + CHANGELOG 条目，缺一不可。
-- **资产**：`DocxPrint-vX.Y.Z-win-x64.exe` + `SHA256SUMS.txt`；自包含包只在 `x.0.0` 附带。
+- **资产**：每次发布同时提供 `DocxPrint-vX.Y.Z-win-x64.exe`（框架依赖）与 `DocxPrint-vX.Y.Z-win-x64-selfcontained.exe`（带运行时，开启单文件压缩，约 66MB），外加 `SHA256SUMS.txt`；两者都要上传。1.3.0 的带运行时包是 146MB 未压缩版，1.3.1 起改为压缩版。
 - **CHANGELOG**：Keep a Changelog 结构，分类「新增 / 变更 / 修复 / 移除 / 安全」，写用户可见的变化。
 - **不引入第三方 NuGet 包**（测试项目除外）；不提交密钥。
 - README 面向使用者，技术细节放 `docs/DEVELOPMENT.md`。
@@ -120,6 +120,8 @@ tools/make-icon.ps1   生成 src/app.ico
 ## 已知未做的事（接手可从这里挑）
 
 - 封面/内容分打：真实打印机单面物理顺序与并发作业插入表现尚未实测（当前 Xerox 离线；priPrinter/PDF 已验证分段与页数）；`Copies` 逐份真机行为待验
+- 带运行时版：仅在本机（Win10/11）验证过 `--selftest`；Win7 真机运行、带运行时版自动更新（66MB 下载/替换）、只读目标在真实微信目录中的 E2E 尚未实测（只读替换/还原有单元测试）
+- 1.3.0 带运行时版自动更新会选到框架依赖版（旧版选择逻辑），1.3.0 只读文件也无法自动更新；已在 README/release notes 引导手动升级
 - 只重打失败项 / 单行重打（注意：封面模式“部分送出”的行不能整行重打，会重复已送出的封面）
 - 按修改时间等其他列排序（目前只支持点「文件名」列排序）
 - 页数预统计、总行独立份数
