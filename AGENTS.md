@@ -25,16 +25,8 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 # 提交：默认只在本地 commit，不要自动 push
 git add -A; git commit -m "fix: ..."
 
-# 只有用户明确要求“推送/发版”时才执行下面两步
-# git push origin main
-
-# 发版：得到明确发版指令后，改版本号 + 写 CHANGELOG + 写 release notes
-# → 提交 → 打 tag → 推送 main 与 tag（X.Y.Z 换成实际版本）
-git commit -am "release: 文印助手 X.Y.Z"
-git tag vX.Y.Z
-# git push origin main --tags
-gh release edit vX.Y.Z --repo n9isw274rt/docx-batch-print `
-  --notes-file docs/release-notes/vX.Y.Z.md --title "vX.Y.Z — 摘要" --latest
+# 只有用户明确要求“推送/发版”时才 push / 打 tag / 发 Release
+# 发版流程、资产与命令的唯一来源：CONTRIBUTING.md「版本与发布」
 ```
 
 ## 目录与职责
@@ -84,7 +76,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - **刷新策略**：启动/选中/「刷新」（F5）/点击标签触发（显示“检测中…”）；定时器 10 秒**静默**刷新（`showProgress:false`，不闪“检测中…”）；本机 `_running` 期间取消探测、显示 `设备：打印中`，不往 9100 发查询；打印结束 finally 里静默重新探测。`_statusSeq` + `_statusCts` 防旧结果覆盖新选择；不要去查全部打印机。
 - **偶发修复**：打印 finally 里原来会 `_updateTimer.Stop()/Dispose()`，导致自动更新复查永久停掉；已移除（更新定时器只在 `Dispose` 释放，Tick 本身用 `_running` 守卫）。
 - **额外信息**：不支持 SNMP/WMI（本机 HP SNMP 161 无响应；WMI 只到粗粒度）。PJL 查询走 9100 打印通道，本机实测只读 INFO 不增加页数，但别人打印时轮询的影响未逐一验证；间隔 10 秒、只在空闲时查询。`正在打印` 状态未在真实他人打印时实测（映射有单测）。
-- **测试/文档**：`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口解析；文档 `README` 打印机状态；截图重截（含 `设备：就绪`）。
+- **验收记录**：HP 在线/离线 Xerox/priPrinter、880/1000 截图与 `PrinterStatusTests` 覆盖见 `docs/DEVELOPMENT.md`「打印机状态显示」。
 
 ## 关于/诊断/命名约定（2026-12-15）
 
@@ -93,7 +85,7 @@ tools/make-icon.ps1   生成 src/app.ico
   - 「检查更新…」只设置 `CheckUpdateRequested` 并关闭 About；由 `MainForm` 调 `OpenUpdateDialog()` 走统一更新流程，**不要**在 About 里复制一套检查/下载/安装逻辑。
   - 「复制诊断信息」/打开目录/打开链接失败时在 About 的状态行提示，不弹 MessageBox。
 - `AppDiagnostics` 只读注册表和运行时，**不创建 WPS COM 实例、不枚举打印机**（避免拖慢/触发弹窗）；WPS 可用性看 `KWPS.Application` 注册，版本读 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 的 `Version`。诊断文本包含版本/构建/系统/运行时/WPS/程序/数据/日志目录，不包含文档内容、文件名或打印机列表。
-- `AppDiagnosticsTests` 覆盖诊断文本与环境描述。About 截图：`docs/screenshot-about.png`；关于/诊断交互已用真实窗口和剪贴板验证（复制文本、检查更新关闭 About 并显示「已是最新版本」）。
+- **验收记录**：真实窗口、复制诊断剪贴板、检查更新关闭 About 后回主窗口等实测见 `docs/DEVELOPMENT.md`「关于与诊断」。
 - **主界面底部**：更新状态固定在「关于」左侧，固定宽度 `Sc(220)`、`AutoEllipsis` + ToolTip 全文；顺序为 `更新状态 / 关于 / 设置 / 更多▾`；「日志目录」「清空打印队列」收进「更多」菜单。**不要**把状态改回 AutoSize 或放到「关于」右侧——那会让「关于」随文字长短左右跳；`_updateTip` 在 Dispose 释放。「更多」里的「清空打印队列」在打印中禁用。
 
 ## 设置约定（2026-12-15 重做）
@@ -102,8 +94,8 @@ tools/make-icon.ps1   生成 src/app.ico
 - **自动下载依赖自动检查**：关闭「启动后检查更新」时「发现新版本后自动下载」置灰；但 `AutoInstallUpdate` 属性保留用户的勾选值（重新开启自动检查后恢复），不要把它强制写成 false。`MainForm.OpenSettings` 记录日志时用 `AutoCheckUpdate && AutoInstallUpdate` 表示实际生效值。
 - 「恢复默认」只重置本页字段并显示状态“已恢复默认值；点「确定」保存后生效”，**不自动保存、不弹确认框**；`取消`/`Esc` 丢弃。默认值来自 `new AppSettings()`：180 秒 / 120 秒 / 30 天 / 自动检查开 / 自动下载开。
 - 数字框保持滚轮一格一步；`AccessibleName` 要设置（队列等待超时、WPS 卡死判定、日志保留天数）；不要加开始前确认、清空队列确认等与既有约束冲突的东西。
-- 目录提示直接展示 `AppSettings.DataDir`；左下「打开配置与日志目录」+「恢复默认」，右下「确定」「取消」——**确定在左、取消在右**（经典 Win32 顺序，`FlowDirection.LeftToRight`；不要改回 RightToLeft 的「取消」「确定」）；`AcceptButton`/`CancelButton` 保留。截图 `docs/screenshot-settings.png`。
-- 已验证：初始值、关闭自动检查后自动下载变灰、恢复默认后重新启用并显示状态、取消不保存、Dialog 尺寸/文案不裁切（576x599）。设置改动本身无对应单测，靠 UI 实测。
+- 目录提示直接展示 `AppSettings.DataDir`；左下「打开配置与日志目录」+「恢复默认」，右下「确定」「取消」——**确定在左、取消在右**（经典 Win32 顺序，`FlowDirection.LeftToRight`；不要改回 RightToLeft 的「取消」「确定」）；`AcceptButton`/`CancelButton` 保留。
+- **验收记录**：初始值、自动下载联动、恢复默认、取消不保存、Dialog 尺寸/文案（576x599）见 `docs/DEVELOPMENT.md`「设置」；设置改动无对应单测，靠 UI 实测。
 
 ## 更新交互约定（2026-12-15 改版）
 
@@ -119,14 +111,13 @@ tools/make-icon.ps1   生成 src/app.ico
   - **打印中**：允许打开弹窗查看说明，但安装按钮禁用并提示本批结束后再更新；
   - 失败/关闭后以 `_pendingZip` 文件是否还存在为准同步底部状态；跳过/清理要删临时目录。
 - 更新检查/下载的并发保护：`_updateChecking`、`_updateDownloading`、`_updateDialogOpen` 不要拆掉；自动检查在更新弹窗打开、已下载就绪、打印中不重复触发（定时器原就不在打印中检查）；自动下载期间用户不能直接再开弹窗/再下载。
-- 测试：`ReleaseNotesFormatterTests` 覆盖排版；更新流程人工/UI 验证（弹窗正常/打印中/最新版本状态）。真实升级链路记录见 `docs/release-notes/v1.4.1.md`、`v1.4.2.md`；跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1/1.4.2 仍走旧更新器，无法用旧版验证新弹窗。设计文档：`docs/design/update-ux.md`。
+- **验收记录**：真实升级链路、弹窗状态、`ReleaseNotesFormatterTests` 与跳过/稍后鼠标点击未自动化等，见 `docs/DEVELOPMENT.md`「更新交互」；设计文档 `docs/design/update-ux.md`。
 
 ## 封面/内容分打与封皮按页分打约定
 
 - 这是**队列级打印模式**，不是每行方案：顶部「打印设置」组里「打印方式」三选一单选——`日常打印`（默认）/ `封面/内容分打`（旧，1 页封皮，皮内穿插）/ `封皮按页分打`（新，多页封皮）；右侧同一行显示当前模式参数，下面一行固定提示；列表不加列、不加右键菜单、不加对话框，不做快捷预设按钮；日常模式用「份数」。
 - 两种封面模式各有参数行、各自记住参数（旧模式封皮/内容默认 4/3；新模式封皮页数/封皮每页/内容默认 3/4/1）；模式共享队列，切换不清空、不改顺序/状态；打印中禁用模式/参数。
-- **模式记忆（2026-12-15 用户要求）**：`AppSettings.PrintMode`（0 日常 / 1 封面内容 / 2 封皮按页，默认 0）；启动时恢复为对应单选按钮的 `Checked`（在 `CheckedChanged` 绑定前设置，避免启动写日志/保存）；切换时 `OnModeRadioChanged` 忽略未选中的 radio，再 `ApplyModeUi(log:true)` 并立即 `_cfg.PrintMode = SelectedModeIndex; _cfg.Save()`（被杀/异常退出也不丢）；`SaveSettings` 同时保存 PrintMode；启动日志记录 `打印模式：xxx。`。首次运行或无字段的旧配置回落到日常；不要改回“启动永远日常”。模式参数（份数/K/P/N）仍在关闭时保存；`PrintMode` 与参数是分开的字段。
-  - 测试：`AppSettingsTests`（默认日常、JSON 往返、旧配置缺字段回落日常）。UI 实测：切到封皮按页分打→立即杀进程→重启仍为封皮按页分打且参数行恢复；切回日常同样记住。
+- **模式记忆（2026-12-15 用户要求）**：`AppSettings.PrintMode`（0 日常 / 1 封面内容 / 2 封皮按页，默认 0）；启动时恢复为对应单选按钮的 `Checked`（在 `CheckedChanged` 绑定前设置，避免启动写日志/保存）；切换时 `OnModeRadioChanged` 忽略未选中的 radio，再 `ApplyModeUi(log:true)` 并立即 `_cfg.PrintMode = SelectedModeIndex; _cfg.Save()`（被杀/异常退出也不丢）；`SaveSettings` 同时保存 PrintMode；启动日志记录 `打印模式：xxx。`。首次运行或无字段的旧配置回落到日常；不要改回“启动永远日常”。模式参数（份数/K/P/N）仍在关闭时保存；`PrintMode` 与参数是分开的字段。测试与实测见 `docs/DEVELOPMENT.md`「封面/内容分打」。
 - **旧模式**规则保持不变：第 1 页封皮、`P >= N >= 1`、单面；`P > N` 先加印第 1 页 `P-N` 份、再整份 `N` 份；`P == N` 等价整份；1 页文档失败；不做开始前整批预检；不支持同批混用模式/不同参数。
 - **新模式**规则：前 K 页封皮，**每页各打 P 份并按页分组**（`1×P、2×P、…、K×P`），然后第 K+1～L 页内容整份打 N 份；不要求 `P >= N`，但必须 `1 <= K < L`；`K > L` / `K == L` 该行失败；单面。5 页文档 `K=3,P=4,N=1` → `1111 2222 3333 45`（14 页）。
 - **WPS 实测坑 1**：`PrintOut` 第 9 个参数 `Pages` 不生效；指定页码范围用 `Range=3`（wdPrintFromTo）+ `From`/`To`，整份用 `Range=0`。
@@ -148,19 +139,10 @@ tools/make-icon.ps1   生成 src/app.ico
 
 ## 仓库约定
 
-- **直接提交到 `main`，不接收 Pull Request**、不开分支保护；外部贡献通过 Issue 反馈，由维护者确认后直接提交。分支用 `feat/xxx` / `fix/xxx` 可选（本地/临时）。
-- **默认只在本地 commit，不自动 push**。只有用户明确说“推送”“发版”“推到 GitHub”时，才执行 `git push`；不得自作主张推送到远端。
-- **发版必须得到用户明确确认**。未确认时只做本地 commit、汇报结果；不 `git tag`、不 push、不创建 Release。
-- **commit 格式**：`type: 中文摘要`，type ∈ `feat` `fix` `docs` `chore` `refactor` `test` `release`。一条 commit 一件事。
-- **版本**：SemVer `vX.Y.Z`，tag 只在 main 上打；`<Version>` 与 tag 一致（CI 也会用 tag 注入）。
-- **发版三件套**：tag + `docs/release-notes/vX.Y.Z.md` + CHANGELOG 条目，缺一不可。
-- **资产**：从 1.4.0 起每次发布只提供 `DocxPrint-vX.Y.Z-win-x64.exe`（框架依赖单文件）与 `SHA256SUMS.txt`。**用户已明确：以后不再打包/发布自带运行时的 `selfcontained` 版本**（1.3.1 是最后一个带运行时版本；1.3.0 的 146MB 未压缩、1.3.1 的 66MB 压缩版都留在历史 Release，不再新增）。`UpdateService` 里按部署方式选资产的兼容代码可以保留，但**不要**在 release workflow 或人工发布时再加回 selfcontained 构建/上传。
-- **CHANGELOG / 更新记录只写用户可见变化**：按版本 + 功能分组（如「打印机状态显示」）；不写未发版前的内部 bug/打磨、测试数量/新增测试、验证过程、截图更新或“文档同步”。未发版的中间迭代合并成最终用户可见条目，发版前再统一整理 `[Unreleased]`；内部验证证据放 `docs/DEVELOPMENT.md`、AGENTS 或提交说明，不要抄进更新记录。
-- **文档里不写死测试数量**：以 `dotnet test` / CI 输出为准，只写覆盖范围；避免每次加测试要改多处，也避免数字过时。
-- **同一事实只维护一处**：README 面向用户、AGENTS 交接约束、DEVELOPMENT 实现与验证；其余文档引用，不复制整段。验收记录不要同时抄进 AGENTS / DEVELOPMENT / CHANGELOG / release notes。
-- **原型/中间迭代不逐轮同步文档与截图**：方案没定前先本地验证；确认或发版前再统一更新 README、截图、CHANGELOG，避免反复重截和回滚。
-- **不引入第三方 NuGet 包**（测试项目除外）；不提交密钥。
-- README 面向使用者，技术细节放 `docs/DEVELOPMENT.md`。
+- **流程唯一来源：[CONTRIBUTING.md](CONTRIBUTING.md)**：直接提交 `main`、不接收 PR、默认只本地 commit 不 push、发版需明确确认、commit 格式、版本与发版三件套、资产只发框架依赖单文件、CHANGELOG/文档规则等都在那里。需要改流程改 CONTRIBUTING，不要在这里另抄一份。
+- **底线（任何 agent 必须遵守）**：默认只在本地 commit；不 `git push`、不打 tag、不创建 Release，除非用户明确要求；发版前按 CONTRIBUTING 的步骤与资产限制执行。
+- **分工**：README 面向使用者；CONTRIBUTING 管流程；本文件管交接约束、已验证/未验证结论与已知缺口；实现细节与验证记录在 `docs/DEVELOPMENT.md`，不要三处重复同一段。
+- **不再发布带运行时版本**（用户明确；1.4.0 起只发框架依赖单文件；1.3.1 是最后一个带运行时版本，历史资产保留在旧 Release）；`UpdateService` 的兼容选择代码保留，但不要在 workflow/人工发布加回 selfcontained。细节见 CONTRIBUTING。
 
 ## 改 UI 时注意
 
@@ -170,8 +152,8 @@ tools/make-icon.ps1   生成 src/app.ico
 
 - 设备行（打印机/设备状态/刷新 + 开始打印/停止）和底排控件都放在 `TableLayoutPanel` 里，靠 `Anchor`（只锚左右、不锚上下）由布局自动垂直居中；不要用 `Margin.Top` 硬凑，换字体/DPI 后中线会歪。份数/封皮参数现在在「打印设置」组内，不在设备行。
 - **主界面布局（2026-12-15 紧凑重做 → 去掉列表工具条）**：打印机行（打印机下拉 + 设备状态 + 刷新；右侧加粗「开始打印」+「停止」）→ 固定高度「打印设置」组（第 1 行：打印方式单选 + 参数；第 2 行：提示；行高固定，切换模式顶部高度不变）→ **直接是文件列表**（不再有「文件列表 / 添加文件… / 清空列表」那一行工具条）→ 日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。添加文件靠整窗拖放 / `Ctrl+O` / 双击空列表 / 右键「添加文件…」；清空列表在右键菜单（`_list` 与 `_lblEmpty` 共用同一个 `ContextMenuStrip`，空列表也能右键）；`_btnAdd`/`_btnClear` 已删除。不要再把工具条加回来或把模式/份数塞回打印机行；不要用 `_copiesSpacer`/隐藏行（已删除），模式切换不得改变列表位置。
-- **整窗拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及所有子控件挂 `OnDragEnter/DragLeave/DragDrop`；原生 `DragAcceptFiles` + `WM_DROPFILES` 作为内嵌子窗口的兜底。行拖拽排序只在 `sender == _list` 时允许/处理；文件拖放任意控件都调用 `AddPaths`（`_map` 去重）。已用外部拖放源实测拖到日志区、参数数字框、设置按钮均成功；空列表提示改为“拖到窗口任意位置”。不要只给列表/空状态挂拖放。
-- **模式切换/印刷测试**：紧凑布局下用 radio 点击、杀进程重启验证模式记忆和参数行；用 priPrinter 实测 5 页文档封皮按页分打完成 14 页；打印中底部显示 `1 / 1 · 正在打印：文件名`，完成后恢复计数。去掉工具条后重测：空列表右键、列表右键清空（2 个文件）、1000/880 布局并重截 `docs/screenshot*.png`（1.4.2 标题，原型）。
+- **整窗拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及所有子控件挂 `OnDragEnter/DragLeave/DragDrop`；原生 `DragAcceptFiles` + `WM_DROPFILES` 作为内嵌子窗口的兜底。行拖拽排序只在 `sender == _list` 时允许/处理；文件拖放任意控件都调用 `AddPaths`（`_map` 去重）。空状态提示为“拖到窗口任意位置”。不要只给列表/空状态挂拖放。
+- **验收记录**：模式切换/记忆、14 页按页分打、880/1000 布局、整窗拖放、右键清空见 `docs/DEVELOPMENT.md`（打印中底部显示 `i/N · 正在打印：短文件名`）。
 - 列表表头常驻：空列表提示 `_lblEmpty` 只铺在表头下方，位置由 `PositionEmptyHint()` 按 `GetListHeaderHeight()` 实测高度计算；不要改回 `Dock = Fill`，否则表头会被盖住。
 - 运行日志区与文件列表同一套观感：1px 单线边框 + 白底 + 同高标题行（高度在 `Load` 时同步原生表头），左留白与列表文字对齐；不要改回 `GroupBox`。
 
@@ -181,6 +163,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - 封面/内容分打：真实打印机单面物理顺序与并发作业插入表现尚未实测（当前 Xerox 离线；priPrinter/PDF 已验证分段与页数）；`Copies` 逐份真机行为待验
 - 带运行时版：1.3.1 是最后一个，1.4.0 起不再发布（用户已明确）；仅在本机（Win10/11）验证过 `--selftest`，Win7 真机运行与真实微信目录 E2E 未验证。1.3.1 带运行时版升级到 1.4.0 会选到框架依赖版，需要 .NET 8 运行时；已在 release notes/README 提示
 - 封皮按页分打（新模式）：WPS→PDF、离线 Xerox 队列、priPrinter UI 已验证；**真机 `Collate=false` 的物理输出顺序未验证**（Xerox 离线）。若真机忽略 Collate，会退化为按套输出，需要改逐页作业方案
+- 更新交互：跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1/1.4.2 仍走旧更新器，无法用旧版验证新弹窗
 - 1.3.0 带运行时版自动更新会选到框架依赖版（旧版选择逻辑），1.3.0 只读文件也无法自动更新；已在 README/release notes 引导手动升级
 - 只重打失败项 / 单行重打（注意：封面模式“部分送出”的行不能整行重打，会重复已送出的封面）
 - 按修改时间等其他列排序（目前只支持点「文件名」列排序）

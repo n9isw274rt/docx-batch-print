@@ -4,7 +4,6 @@
 
 ## 提交
 
-- 直接提交到 `main`，不接收 PR、不开分支保护；外部贡献走 Issue，不通过 PR
 - **默认只在本地 commit，不自动 push**；只有用户/维护者明确要求“推送”或“发版”时，才执行 `git push` / 推送 tag
 - 提交信息格式：
 
@@ -15,26 +14,46 @@
   `type` 取 `feat` / `fix` / `docs` / `chore` / `refactor` / `test` / `release`；可加 scope，如 `fix(update): 修复更新器参数转义`
 - 一条 commit 只做一件事
 - 破坏性改动在 type 后加 `!`，并在正文写 `BREAKING CHANGE:`
-- 改完先构建，确保 `dotnet build src/DocxPrint.csproj -c Release` 零警告（CI 用 `-warnaserror`）
+- 分支用 `feat/xxx` / `fix/xxx` 可选（本地/临时），最终都直接进 `main`
+- 改完先构建，确保 `dotnet build src/DocxPrint.csproj -c Release` 零警告（CI 用 `-warnaserror`），并跑 `dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release`
 
 ## 版本与发布
 
 - **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release
 - SemVer：`vX.Y.Z`，tag 只从 `main` 打
-- 发布前必须同步：`<Version>`（csproj）、`CHANGELOG.md`、`docs/release-notes/vX.Y.Z.md`
-- tag 触发 `.github/workflows/release.yml`，产出框架依赖单文件 exe 和 `SHA256SUMS.txt`
+- 发版三件套缺一不可：`<Version>`（csproj）、`CHANGELOG.md` 条目、`docs/release-notes/vX.Y.Z.md`
+- 发版步骤：改 `<Version>` → 写 CHANGELOG + release notes → 提交 `release: 文印助手 X.Y.Z` → 打 tag `vX.Y.Z` → 推送 `main` 与 tag → CI 出资产 → 用 `gh release edit` 写入正式说明：
+
+  ```powershell
+  git commit -am "release: 文印助手 X.Y.Z"
+  git tag vX.Y.Z
+  git push origin main --tags        # 仅在明确确认发版后
+  gh release edit vX.Y.Z --repo n9isw274rt/docx-batch-print `
+    --notes-file docs/release-notes/vX.Y.Z.md --title "vX.Y.Z — 摘要" --latest
+  ```
+
+- tag 触发 `.github/workflows/release.yml`，只产出框架依赖单文件 exe 和 `SHA256SUMS.txt`；发布后用 `gh release edit` 写正式说明，不要依赖自动生成的 Full Changelog
 - 从 1.4.0 起不再发布自带运行时的 `selfcontained` 版本（1.3.1 为最后一个）；发布时不要新增带运行时资产
-- 发布后用 `gh release edit` 写入正式说明，不要依赖自动生成的 Full Changelog
+- CHANGELOG 与 release notes 面向用户：不写内部 bug/打磨、测试数、验证过程、截图更新或“文档同步”；验证过程与验收记录集中放 `docs/DEVELOPMENT.md`
 
 ## 代码约定
 
 - 代码风格遵循 `.editorconfig`；可运行 `dotnet format src/DocxPrint.csproj`
-- 不引入第三方 NuGet 包（测试项目除外）
+- 不引入第三方 NuGet 包（测试项目除外）；不提交密钥/凭据
 - WPS 的 COM 调用统一在 `PrintEngine` 的 STA 线程内完成；UI 线程不碰 COM、不做阻塞操作
 - 打印相关改动附上 `--selftest` 运行结果
 - 用户可见的行为变化要同步 CHANGELOG；使用方式变化要同步 README
 - CHANGELOG / 更新记录只写用户可见变化：不写未发版前的内部 bug/打磨、测试数、验证过程或截图更新；未发版的中间迭代合并后发版前统一整理。内部验证放 `docs/DEVELOPMENT.md` / 提交说明
 - 文档里不写死测试数量（以 `dotnet test` / CI 输出为准）；原型阶段不逐轮同步截图和文档
+
+## 文档分工（避免重复维护）
+
+- `README.md`：面向使用者的功能、操作、兼容与限制
+- `CONTRIBUTING.md`：**流程唯一来源**——提交、分支、发布、资产、代码与文档约定；其他文档引用它，不重复整套流程
+- `AGENTS.md`：交接用的硬性约束、已验证/未验证结论、已知缺口；流程规则链接到本文，详细实现/验收记录链接到 DEVELOPMENT
+- `docs/DEVELOPMENT.md`：实现细节、线程/完成判定、**验证记录与验收清单**
+- `CHANGELOG.md`：按版本的用户可见变化总账；release notes 是面向用户的单版说明，二者都不放验证日志、测试数和内部打磨
+- `docs/design/`：历史设计记录（顶部标注；规则仍有效，当前 UI 以 README/AGENTS/代码为准）
 
 ## 目录约定
 
