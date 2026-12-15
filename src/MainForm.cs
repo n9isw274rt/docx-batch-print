@@ -2115,22 +2115,40 @@ public sealed class MainForm : Form
 
         if (_cfg.Maximized) WindowState = FormWindowState.Maximized;
 
-        // SplitterDistance 必须等尺寸确定后再设，否则会抛异常
+        // 日志标题行/列宽在 Load 同步；SplitterDistance 推迟到窗口显示后再恢复：
+        // 在 Load 里设 SplitterDistance 可能让 SplitContainer 的 GDI+ 重绘失败（偶发启动报错）。
         Load += (_, _) =>
         {
             // 日志标题行与列表原生表头等高（主题/DPI 不同时以实际表头为准）
             var headerHeight = GetListHeaderHeight();
             if (_logHeader.Height != headerHeight) _logHeader.Height = headerHeight;
             LayoutColumns();
-            var max = _split.Height - _split.Panel2MinSize - _split.SplitterWidth;
-            if (max > _split.Panel1MinSize)
-            {
-                var wanted = _cfg.LogHeight > 0
-                    ? _split.Height - _cfg.LogHeight - _split.SplitterWidth
-                    : _split.Height / 2;
-                _split.SplitterDistance = Math.Clamp(wanted, _split.Panel1MinSize, max);
-            }
         };
+        Shown += (_, _) => BeginInvoke(new Action(ApplySavedSplitter));
+    }
+
+    private void ApplySavedSplitter()
+    {
+        if (IsDisposed || _split.IsDisposed || _split.Height <= 0) return;
+        var max = _split.Height - _split.Panel2MinSize - _split.SplitterWidth;
+        if (max <= _split.Panel1MinSize) return;
+        var wanted = _cfg.LogHeight > 0
+            ? _split.Height - _cfg.LogHeight - _split.SplitterWidth
+            : _split.Height / 2;
+        var target = Math.Clamp(wanted, _split.Panel1MinSize, max);
+        if (_split.SplitterDistance == target) return;
+        try
+        {
+            _split.SplitterDistance = target;
+        }
+        catch (ExternalException)
+        {
+            // GDI+ 在布局/显示边界偶发重绘失败；分栏保留默认位置，不影响使用
+        }
+        catch (InvalidOperationException)
+        {
+            // 控件尺寸尚未就绪时同样跳过，避免启动被异常打断
+        }
     }
 
     private async void OnFormClosing(object? sender, FormClosingEventArgs e)
