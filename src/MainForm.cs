@@ -52,6 +52,7 @@ public sealed class MainForm : Form
     private bool _updateChecking;
     private bool _updateDownloading;
     private bool _updateDialogOpen;
+    private ToolTip? _updateTip;
     private System.Windows.Forms.Timer _updateTimer = null!;
     private bool _allowClose;
     private int _runTotal;
@@ -561,7 +562,9 @@ public sealed class MainForm : Form
         bottomLeft.Controls.Add(_bar, 0, 0);
         bottomLeft.Controls.Add(_lblProgress, 1, 0);
 
-        // 关于 / 更新状态 / 设置 / 日志目录 / 清空打印队列：同一条垂直中线
+        // 更新状态 / 关于 / 设置 / 日志目录 / 清空打印队列：同一条垂直中线。
+        // 更新状态固定在「关于」左边并预留固定宽度：文字变化时只在自己的区域里省略/提示，
+        // 不会推动「关于」及其它按钮（否则 关于 会随“正在下载/已就绪”长短来回跳）。
         var bottomRight = new TableLayoutPanel
         {
             AutoSize = true,
@@ -574,6 +577,24 @@ public sealed class MainForm : Form
         for (var i = 0; i < 5; i++) bottomRight.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottomRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+        // 始终可见，兼作手动“检查更新”的入口；固定宽度保证右侧按钮不跳动
+        _lblUpdateStatus = new Label
+        {
+            Anchor = AnchorStyles.Left,
+            AutoSize = false,
+            Width = Sc(220),
+            Height = Sc(24),
+            TextAlign = ContentAlignment.MiddleRight,
+            AutoEllipsis = true,
+            Text = "检查更新",
+            ForeColor = UpdateAccent,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0, 0, 8, 0),
+        };
+        _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
+        _updateTip = new ToolTip();
+        _updateTip.SetToolTip(_lblUpdateStatus, "检查更新");
+
         _btnAbout = NewButton("关于");
         _btnAbout.Click += (_, _) =>
         {
@@ -581,18 +602,6 @@ public sealed class MainForm : Form
             dlg.ShowDialog(this);
             if (dlg.CheckUpdateRequested) OpenUpdateDialog();
         };
-
-        // 始终可见，兼作手动“检查更新”的入口
-        _lblUpdateStatus = new Label
-        {
-            Anchor = AnchorStyles.Left,
-            AutoSize = true,
-            Text = "检查更新",
-            ForeColor = UpdateAccent,
-            Cursor = Cursors.Hand,
-            Margin = new Padding(2, 0, 8, 0),
-        };
-        _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
 
         var skipMenu = new ContextMenuStrip();
         skipMenu.Items.Add("检查更新", null, (_, _) => { _ = CheckForUpdatesAsync(manual: true); });
@@ -623,8 +632,8 @@ public sealed class MainForm : Form
         _btnPurge.Click += (_, _) => PurgeQueue();
         _btnPurge.Margin = new Padding(0);
 
-        bottomRight.Controls.Add(_btnAbout, 0, 0);
-        bottomRight.Controls.Add(_lblUpdateStatus, 1, 0);
+        bottomRight.Controls.Add(_lblUpdateStatus, 0, 0);
+        bottomRight.Controls.Add(_btnAbout, 1, 0);
         bottomRight.Controls.Add(_btnSettings, 2, 0);
         bottomRight.Controls.Add(_btnLogDir, 3, 0);
         bottomRight.Controls.Add(_btnPurge, 4, 0);
@@ -1439,6 +1448,7 @@ public sealed class MainForm : Form
         _lblUpdateStatus.ForeColor = color;
         _lblUpdateStatus.Cursor = clickable ? Cursors.Hand : Cursors.Default;
         _lblUpdateStatus.Visible = true;
+        _updateTip?.SetToolTip(_lblUpdateStatus, text);   // 固定宽度下被省略号截断时仍可悬停看全文
     }
 
     private void ClearPendingUpdate(bool deleteTemp = false)
@@ -1942,6 +1952,8 @@ public sealed class MainForm : Form
             _cts = null;
             _updateTimer?.Stop();
             _updateTimer?.Dispose();
+            _updateTip?.Dispose();
+            _updateTip = null;
         }
         base.Dispose(disposing);
     }

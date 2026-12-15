@@ -156,13 +156,14 @@ public sealed class SettingsForm : Form
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.RightToLeft,
+            FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
             Anchor = AnchorStyles.Right,
             Margin = new Padding(0),
         };
-        var ok = new Button { Text = "确定", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "取消", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.Cancel };
+        // 经典 Win32 顺序：确定在左、取消在右
+        var ok = new Button { Text = "确定", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.OK, Margin = new Padding(0, 3, 8, 3) };
+        var cancel = new Button { Text = "取消", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.Cancel, Margin = new Padding(0, 3, 0, 3) };
         buttons.Controls.Add(ok);
         buttons.Controls.Add(cancel);
 

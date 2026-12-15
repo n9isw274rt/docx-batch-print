@@ -81,6 +81,7 @@ tools/make-icon.ps1   生成 src/app.ico
   - 「复制诊断信息」/打开目录/打开链接失败时在 About 的状态行提示，不弹 MessageBox。
 - `AppDiagnostics` 只读注册表和运行时，**不创建 WPS COM 实例、不枚举打印机**（避免拖慢/触发弹窗）；WPS 可用性看 `KWPS.Application` 注册，版本读 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 的 `Version`。诊断文本包含版本/构建/系统/运行时/WPS/程序/数据/日志目录，不包含文档内容、文件名或打印机列表。
 - `AppDiagnosticsTests` 覆盖诊断文本与环境描述；测试总数随 About 改动从 72 变 74。About 截图：`docs/screenshot-about.png`；关于/诊断交互已用真实窗口和剪贴板验证（复制文本、检查更新关闭 About 并显示「已是最新版本」）。
+- **主界面底部**：更新状态固定在「关于」左侧，固定宽度 `Sc(220)`、`AutoEllipsis` + ToolTip 全文；顺序为 `更新状态 / 关于 / 设置 / 日志目录 / 清空打印队列`。**不要**把它改回 AutoSize 或放到「关于」右侧——那会让「关于」随“正在下载/已就绪/失败”文字长短左右跳。已验证 880 最小宽度下不压左侧进度，且检查前后 `关于` 的 X 坐标不变（976，窗口 880）。`_updateTip` 在 Dispose 释放。
 
 ## 设置约定（2026-12-15 重做）
 
@@ -88,7 +89,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - **自动下载依赖自动检查**：关闭「启动后检查更新」时「发现新版本后自动下载」置灰；但 `AutoInstallUpdate` 属性保留用户的勾选值（重新开启自动检查后恢复），不要把它强制写成 false。`MainForm.OpenSettings` 记录日志时用 `AutoCheckUpdate && AutoInstallUpdate` 表示实际生效值。
 - 「恢复默认」只重置本页字段并显示状态“已恢复默认值；点「确定」保存后生效”，**不自动保存、不弹确认框**；`取消`/`Esc` 丢弃。默认值来自 `new AppSettings()`：180 秒 / 120 秒 / 30 天 / 自动检查开 / 自动下载开。
 - 数字框保持滚轮一格一步；`AccessibleName` 要设置（队列等待超时、WPS 卡死判定、日志保留天数）；不要加开始前确认、清空队列确认等与既有约束冲突的东西。
-- 目录提示直接展示 `AppSettings.DataDir`；左下「打开配置与日志目录」+「恢复默认」，右下「取消」「确定」；`AcceptButton`/`CancelButton` 保留。截图 `docs/screenshot-settings.png`。
+- 目录提示直接展示 `AppSettings.DataDir`；左下「打开配置与日志目录」+「恢复默认」，右下「确定」「取消」——**确定在左、取消在右**（经典 Win32 顺序，`FlowDirection.LeftToRight`；不要改回 RightToLeft 的「取消」「确定」）；`AcceptButton`/`CancelButton` 保留。截图 `docs/screenshot-settings.png`。
 - 已验证：初始值、关闭自动检查后自动下载变灰、恢复默认后重新启用并显示状态、取消不保存、Dialog 尺寸/文案不裁切（576x599）。无新增单测，测试仍为 74 个。
 
 ## 更新交互约定（2026-12-15 改版）
