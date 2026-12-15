@@ -81,6 +81,19 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 封面模式日志/tooltip：`封皮 P + 内容 N×(L-1) = 实际页数`；列表页数列仍是逻辑页数。
 - 测试：`tests/DocxPrint.Tests/PrintPlanTests.cs`；Phase 0 实测记录见设计文档 6.4；真实打印机单面物理顺序仍需真机验证（Xerox 离线时不得拿 priPrinter/PDF 冒充）。
 
+## 封皮按页分打（多页封皮）
+
+顶部「打印模式」第三项，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。设计见 `docs/design/page-grouped-cover.md`。
+
+- 规则：前 K 页封皮，每页各打 P 份并按页分组；第 K+1～L 页内容整份打 N 份；不要求 `P >= N`，要求 `1 <= K < L`；单面。
+- 计划：`PrintSegment` 带 `Collate`，新模式固定两段：
+  `Exact(1,K) × P, Collate=false` + `Exact(K+1,L) × N, Collate=true`；
+  物理页数 `P*K + N*(L-K)`。
+- **WPS 第 12 参 Collate**：`Range=1..3, Copies=4` 默认按套 `123 123 123 123`，传 `Collate=false` 才是 `1111 2222 3333`（Phase 0 用 Microsoft Print to PDF 验证）。引擎 `PrintOut` 必须传第 12 参；不要改回只传 11 参。
+- 队列实测：封皮作业 TotalPages=K、内容作业 TotalPages=L-K，顺序正确；真机物理顺序待验证（Xerox 离线）。
+- 部分失败：封皮已送出/内容未送出时提示“封皮已送出，内容未送出”。
+- 测试：`PrintPlanTests` 增加新模式的订单/页数/边界/`Collate`/P<N 用例；共 70 个测试通过（1.3.1 时为 58 个）。
+
 ## 共享打印机与打印队列
 
 当前实现把每个文件作为一个 WPS `PrintOut` 作业送进本机 spooler，`WaitDrain` 只轮询本机队列是否为空：

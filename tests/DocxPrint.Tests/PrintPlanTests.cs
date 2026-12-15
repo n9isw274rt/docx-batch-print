@@ -13,6 +13,15 @@ public sealed class PrintPlanTests
         return plan!;
     }
 
+    private static PrintPlan BuildPageGrouped(int coverPages, int coverCopies, int contentCopies, int pages)
+    {
+        var plan = PrintPlanBuilder.Build(PrintRule.PageGrouped(coverPages, coverCopies, contentCopies),
+            pages, 1, string.Empty, out var error);
+        Assert.NotNull(plan);
+        Assert.Null(error);
+        return plan!;
+    }
+
     private static void AssertSegments(PrintPlan plan, params (PageRange Pages, int Copies)[] expected)
     {
         Assert.Equal(expected.Length, plan.Segments.Count);
@@ -155,5 +164,122 @@ public sealed class PrintPlanTests
     {
         Assert.Null(PrintPlanBuilder.Build(null, 5, 0, string.Empty, out var error));
         Assert.NotNull(error);
+    }
+
+    // ---------------- 新「封皮按页分打」模式 ----------------
+
+    [Fact]
+    public void PageGrouped_FourCoversOneContent_ThreeCoverPages()
+    {
+        // 5 页文档：1～3 页封皮各打 4 份，4～5 页内容打 1 份 → 1111 2222 3333 45
+        var plan = BuildPageGrouped(3, 4, 1, 5);
+
+        Assert.Equal(2, plan.Segments.Count);
+        Assert.Equal(PageRange.Exact(1, 3), plan.Segments[0].Pages);
+        Assert.Equal(4, plan.Segments[0].Copies);
+        Assert.False(plan.Segments[0].Collate);      // 按页分组
+        Assert.Equal(PageRange.Exact(4, 5), plan.Segments[1].Pages);
+        Assert.Equal(1, plan.Segments[1].Copies);
+        Assert.True(plan.Segments[1].Collate);       // 内容整份
+        Assert.Equal(14, plan.PhysicalPages);        // 4*3 + 1*2
+    }
+
+    [Fact]
+    public void PageGrouped_FourCoversTwoContents_SixPages()
+    {
+        var plan = BuildPageGrouped(3, 4, 2, 6);
+
+        Assert.Equal(PageRange.Exact(1, 3), plan.Segments[0].Pages);
+        Assert.Equal(4, plan.Segments[0].Copies);
+        Assert.False(plan.Segments[0].Collate);
+        Assert.Equal(PageRange.Exact(4, 6), plan.Segments[1].Pages);
+        Assert.Equal(2, plan.Segments[1].Copies);
+        Assert.True(plan.Segments[1].Collate);
+        Assert.Equal(18, plan.PhysicalPages);        // 4*3 + 2*3
+    }
+
+    [Fact]
+    public void PageGrouped_OneCoverPage_StillPageGrouped()
+    {
+        // 新模式下 K=1 也是“每页分组”，不等同旧皮内穿插
+        var plan = BuildPageGrouped(1, 4, 3, 5);
+
+        Assert.Equal(PageRange.Exact(1, 1), plan.Segments[0].Pages);
+        Assert.Equal(4, plan.Segments[0].Copies);
+        Assert.False(plan.Segments[0].Collate);
+        Assert.Equal(PageRange.Exact(2, 5), plan.Segments[1].Pages);
+        Assert.Equal(3, plan.Segments[1].Copies);
+        Assert.True(plan.Segments[1].Collate);
+        Assert.Equal(16, plan.PhysicalPages);        // 4*1 + 3*4
+    }
+
+    [Fact]
+    public void PageGrouped_AllowsFewerCoverCopiesThanContent()
+    {
+        // 新规则直译 P/N；不要求 P >= N
+        var plan = BuildPageGrouped(2, 2, 4, 6);
+
+        Assert.Equal(PageRange.Exact(1, 2), plan.Segments[0].Pages);
+        Assert.Equal(2, plan.Segments[0].Copies);
+        Assert.Equal(PageRange.Exact(3, 6), plan.Segments[1].Pages);
+        Assert.Equal(4, plan.Segments[1].Copies);
+        Assert.Equal(20, plan.PhysicalPages);        // 2*2 + 4*4
+    }
+
+    [Fact]
+    public void PageGrouped_EqualCopies_DoesNotCollapseIntoWholeCopies()
+    {
+        var plan = BuildPageGrouped(3, 4, 4, 5);
+
+        Assert.Equal(2, plan.Segments.Count);
+        Assert.Equal(PageRange.Exact(1, 3), plan.Segments[0].Pages);
+        Assert.Equal(4, plan.Segments[0].Copies);
+        Assert.False(plan.Segments[0].Collate);
+        Assert.Equal(PageRange.Exact(4, 5), plan.Segments[1].Pages);
+        Assert.Equal(4, plan.Segments[1].Copies);
+        Assert.Equal(20, plan.PhysicalPages);
+    }
+
+    [Fact]
+    public void PageGrouped_CoverPagesEqualTotalPages_IsRejected()
+    {
+        Assert.Null(PrintPlanBuilder.Build(PrintRule.PageGrouped(3, 4, 1), 3, 1, string.Empty, out var error));
+        Assert.Contains("没有内容页", error);
+    }
+
+    [Fact]
+    public void PageGrouped_CoverPagesExceedTotalPages_IsRejected()
+    {
+        Assert.Null(PrintPlanBuilder.Build(PrintRule.PageGrouped(4, 4, 1), 3, 1, string.Empty, out var error));
+        Assert.Contains("不能超过", error);
+    }
+
+    [Theory]
+    [InlineData(0, 4, 1)]
+    [InlineData(3, 0, 1)]
+    [InlineData(3, 4, 0)]
+    public void PageGrouped_NonPositiveParameters_AreRejected(int coverPages, int coverCopies, int contentCopies)
+    {
+        Assert.Null(PrintPlanBuilder.Build(PrintRule.PageGrouped(coverPages, coverCopies, contentCopies),
+            5, 1, string.Empty, out var error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void PageGrouped_UnknownPageCount_IsRejected()
+    {
+        Assert.Null(PrintPlanBuilder.Build(PrintRule.PageGrouped(3, 4, 1), 0, 1, string.Empty, out var error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void OldCoverMode_RemainsInterleaved()
+    {
+        // 旧模式的四皮三内不受新规则影响：额外封皮 + 整份 N 份
+        var plan = BuildCover(4, 3, 5);
+
+        AssertSegments(plan, (PageRange.Exact(1, 1), 1), (PageRange.All, 3));
+        Assert.True(plan.Segments[0].Collate);
+        Assert.True(plan.Segments[1].Collate);
     }
 }

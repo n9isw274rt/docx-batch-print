@@ -9,11 +9,20 @@ public sealed class AppSettings
     /// <summary>日常整份打印的份数（顶部「份数」）。</summary>
     public int Copies { get; set; } = 1;
 
-    /// <summary>封面/内容分打模式：封皮份数（默认 4）。</summary>
+    /// <summary>旧「封面/内容分打」模式：封皮份数（默认 4；第 1 页封皮，皮内穿插）。</summary>
     public int CoverCopies { get; set; } = 4;
 
-    /// <summary>封面/内容分打模式：内容份数（默认 3）。</summary>
+    /// <summary>旧「封面/内容分打」模式：内容份数（默认 3）。</summary>
     public int ContentCopies { get; set; } = 3;
+
+    /// <summary>新「封皮按页分打」模式：前几页为封皮（默认 3）。</summary>
+    public int PageCoverPages { get; set; } = 3;
+
+    /// <summary>新「封皮按页分打」模式：封皮每页份数（默认 4）。</summary>
+    public int PageCoverCopies { get; set; } = 4;
+
+    /// <summary>新「封皮按页分打」模式：内容份数（默认 1）。</summary>
+    public int PageContentCopies { get; set; } = 1;
 
     public int TimeoutSec { get; set; } = 180;
 

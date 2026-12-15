@@ -220,9 +220,11 @@ public static class PrintEngine
                             watchdog.Beat();
 
                             // Phase 0 实测：WPS 的 PrintOut.Pages 参数不生效；只打某几页必须用 Range=3 + From/To。
+                            // 第 12 个参数 Collate：封皮按页分打传 false（1-3 页 ×4 → 1111 2222 3333），
+                            // 其余场景传 true（逐份/整份重复）。
                             var (range, from, to) = MapPageRange(segment.Pages);
-                            // PrintOut(Background, Append, Range, OutputFileName, From, To, Item, Copies, Pages, PageType, PrintToFile)
-                            doc!.PrintOut(false, false, range, "", from, to, 0, segment.Copies, "", 0, false);
+                            // PrintOut(Background, Append, Range, OutputFileName, From, To, Item, Copies, Pages, PageType, PrintToFile, Collate)
+                            doc!.PrintOut(false, false, range, "", from, to, 0, segment.Copies, "", 0, false, segment.Collate);
                             watchdog.Beat();
                             sent = true;
                         }
@@ -259,11 +261,12 @@ public static class PrintEngine
                 }
                 else
                 {
-                    // 部分送出：不自动重打整行（会重复已送出的封面），提示手动处理。
+                    // 部分送出：不自动重打整行（会重复已送出的封皮），提示手动处理。
                     failed++;
                     consecutiveFailures++;
+                    var pageGrouped = task.Rule is { Mode: PrintMode.PageGroupedCover };
                     var detail = plan.Segments.Count == 2 && submitted == 1
-                        ? "封面已送出，整份未送出"
+                        ? (pageGrouped ? "封皮已送出，内容未送出" : "封面已送出，整份未送出")
                         : $"已送出 {submitted}/{plan.Segments.Count} 段，后续未送";
                     if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                     if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
