@@ -96,7 +96,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **WPS 第 12 参 Collate**：`Range=1..3, Copies=4` 默认按套 `123 123 123 123`，传 `Collate=false` 才是 `1111 2222 3333`（Phase 0 用 Microsoft Print to PDF 验证）。引擎 `PrintOut` 必须传第 12 参；不要改回只传 11 参。
 - 队列实测：封皮作业 TotalPages=K、内容作业 TotalPages=L-K，顺序正确；真机物理顺序待验证（Xerox 离线）。
 - 部分失败：封皮已送出/内容未送出时提示“封皮已送出，内容未送出”。
-- 测试：`PrintPlanTests` 增加新模式的订单/页数/边界/`Collate`/P<N 用例；当时共 70 个测试通过（1.3.1 时为 58 个；现共 89 个）。
+- 测试：`PrintPlanTests` 覆盖新模式的订单/页数/边界/`Collate`/P<N 用例。
 
 ## 共享打印机与打印队列
 
@@ -145,19 +145,19 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **弹窗内容**：抬头（新版本、当前→新版本、包大小）、`ReleaseNotesFormatter` 排版的说明、状态/进度、`立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。打印中可打开查看，但安装按钮禁用。失败保留弹窗，可重试/手动下载；关闭取消下载并清理临时目录。
 - **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
 - **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
-- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口；`AppSettingsTests` 覆盖模式记忆；共 89 个测试通过。
+- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口；`AppSettingsTests` 覆盖模式记忆。
 
 ### 打印机状态显示（2026-12-15）
 
 - 顶部设备行「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。打印机下拉吃掉剩余宽度；已验证 880 下 `设备：就绪` 完整显示且按钮不移动。
 - **2026-12-15 紧凑布局重做 → 去掉列表工具条**：设备行（打印机/状态/刷新 + 开始打印/停止）→ 固定高度「打印设置」（模式单选 + 参数同行、提示下一行，切换不改变高度）→ **直接是文件列表**（文件列表工具条已删，`_btnAdd`/`_btnClear` 已删）→ 日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。「日志目录」「清空打印队列」收进更多。模式单选 `_rbModeDaily/_rbModeCover/_rbModePage`，`SelectedModeIndex`/`ModeName`，`ApplyModeUi` 只切参数面板和提示；已删 `_cboMode/_coverRow/_pageCoverRow/_copiesSpacer`。添加文件：整窗拖放 / `Ctrl+O` / 双击空列表 / 右键；清空列表：右键菜单（`_list` 与 `_lblEmpty` 共用 `ContextMenuStrip`）。打印中 `_lblProgress` 显示 `i/N · 正在打印：短文件名`（`ShortName` 12 字）。
 - **整窗文件拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及全部子控件挂 `OnDragEnter/DragLeave/DragDrop`；`DragAcceptFiles(Handle,true)` + `WM_DROPFILES` 兜底内嵌子窗口；行拖拽排序只允许 `sender == _list`，且 `DragEnter`/`DragDrop` 校验；`AddPaths` 去重。空状态提示改为“拖到窗口任意位置”。外部拖放源实测：日志区、参数数字框、设置按钮均可添加；拖到已有文件/下拉去重。
-- 验证：1000/880 宽下日常/旧封面/新封面布局截图（无工具条版）；模式切换后列表顶部位置不变；杀进程重启模式/参数恢复；priPrinter 5 页文档封皮按页分打完成 14 页；空列表/列表右键菜单与清空流程；`AppSettingsTests` 模式记忆；共 89 个测试通过。
+- 验证：1000/880 宽下日常/旧封面/新封面布局截图（无工具条版）；模式切换后列表顶部位置不变；杀进程重启模式/参数恢复；priPrinter 5 页文档封皮按页分打完成 14 页；空列表/列表右键菜单与清空流程；`AppSettingsTests` 模式记忆。
 - `PrinterEntry.SpoolerStatusText` 映射 `PRINTER_INFO_2.Status`；`PrinterStatusProbe.ProbeAsync` 刷新后台状态 + 仅对当前选中、在线、TCP/IP 打印机做 PJL 只读探测（9100，`@PJL INFO STATUS` + `PAGECOUNT`；连接 1.2s / 读 0.7s）；`TryResolvePjlHost` 从标准 TCP/IP 端口注册表取 HostName（如 `192.168.1.27_1` → `192.168.1.27`）；虚拟（priPrinter/PORTPROMPT）和离线不探测。
 - 短状态优先级：离线/后台异常位 > PJL 面板映射 > 后台打印中/处理中 > 未知；虚拟→`虚拟`。Tooltip 含后台状态、设备/面板原文、在线、累计页数、探测方式/时间与“看不到其他电脑作业”的提示。
 - 刷新：启动/选中/刷新/点击标签触发（显示“检测中…”）+ 10 秒定时器（`showProgress:false` 静默刷新，避免每 10 秒闪一下）；本机打印期间 `_running` 跳过探测并显示 `设备：打印中`，finally 里静默重新探测；`_statusSeq`/`_statusCts` 丢弃过期结果。旧结果/旧选择不能覆盖新状态。
 - 顺带修复：打印 finally 曾把 `_updateTimer` Stop/Dispose，导致自动更新复查永久停止；已移除，更新定时器只在 Dispose 释放。
-- 验证：HP 在线 → `设备：就绪`（tooltip 累计页数 53514、面板“就绪”）；离线 Xerox → `设备：离线`；priPrinter → `设备：虚拟`；880/1000 截图。`PrinterStatusTests` 12 个；写该节时测试总数 86（加模式记忆测试后现共 89）。`正在打印` 未在真实他人打印时验证（映射有单测）。
+- 验证：HP 在线 → `设备：就绪`（tooltip 累计页数 53514、面板“就绪”）；离线 Xerox → `设备：离线`；priPrinter → `设备：虚拟`；880/1000 截图。`PrinterStatusTests` 覆盖映射与解析；`正在打印` 未在真实他人打印时验证（映射有单测）。
 
 ### 设置（2026-12-15 重做）
 
@@ -208,7 +208,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。共 89 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 

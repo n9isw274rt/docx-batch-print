@@ -33,6 +33,8 @@
 - WPS 的 COM 调用统一在 `PrintEngine` 的 STA 线程内完成；UI 线程不碰 COM、不做阻塞操作
 - 打印相关改动附上 `--selftest` 运行结果
 - 用户可见的行为变化要同步 CHANGELOG；使用方式变化要同步 README
+- CHANGELOG / 更新记录只写用户可见变化：不写未发版前的内部 bug/打磨、测试数、验证过程或截图更新；未发版的中间迭代合并后发版前统一整理。内部验证放 `docs/DEVELOPMENT.md` / 提交说明
+- 文档里不写死测试数量（以 `dotnet test` / CI 输出为准）；原型阶段不逐轮同步截图和文档
 
 ## 目录约定
 
