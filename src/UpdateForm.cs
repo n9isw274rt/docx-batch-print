@@ -1,8 +1,16 @@
+using System.Diagnostics;
+
 namespace DocxPrint;
 
+/// <summary>
+/// 唯一的新版本确认窗口：查看更新说明、确认安装、下载进度、失败重试/手动下载。
+/// 无论更新包是否已由后台自动下载，都必须经过这里由用户点「立即更新并重启」。
+/// </summary>
 public sealed class UpdateForm : Form
 {
     private readonly UpdateInfo _info;
+    private string? _preDownloadedPath;
+    private readonly bool _printing;
     private readonly Panel _barHost;
     private readonly ProgressBar _bar;
     private readonly Label _status;
@@ -12,13 +20,18 @@ public sealed class UpdateForm : Form
     private readonly CancellationTokenSource _cts = new();
 
     private bool _installing;
+    private bool _hasPreDownloaded;
+    private bool _applied;
 
     public bool Skipped { get; private set; }
-    public bool Applied { get; private set; }
+    public bool Applied => _applied;
 
-    public UpdateForm(UpdateInfo info)
+    public UpdateForm(UpdateInfo info, string? preDownloadedPath = null, bool printing = false)
     {
         _info = info;
+        _printing = printing;
+        _hasPreDownloaded = !string.IsNullOrWhiteSpace(preDownloadedPath) && File.Exists(preDownloadedPath);
+        _preDownloadedPath = _hasPreDownloaded ? preDownloadedPath : null;
 
         Text = "发现新版本";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -27,16 +40,42 @@ public sealed class UpdateForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(480, 360);
+        ClientSize = new Size(540, 450);
+        MinimumSize = new Size(540, 450);
+
+        var root = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 6,
+            Padding = new Padding(14, 12, 14, 10),
+            Margin = new Padding(0),
+        };
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         var header = new Label
         {
-            Dock = DockStyle.Top,
-            AutoSize = false,
-            Height = 46,
-            Padding = new Padding(14, 12, 14, 0),
-            Text = $"新版本 {_info.Tag}（当前 {AppInfo.VersionText}）",
-            Font = new Font(DefaultFont.FontFamily, DefaultFont.SizeInPoints + 1.5f, FontStyle.Bold),
+            AutoSize = true,
+            Text = $"发现新版本 {_info.Tag}",
+            Font = new Font(DefaultFont.FontFamily, DefaultFont.SizeInPoints + 3f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(20, 30, 45),
+            Margin = new Padding(0, 0, 0, 2),
+        };
+
+        var sizeText = FormatSize(_info.AssetSize);
+        var meta = new Label
+        {
+            AutoSize = true,
+            Text = $"当前版本 {AppInfo.VersionText}  →  {_info.Tag}" +
+                   (sizeText.Length > 0 ? $"    ·    更新包约 {sizeText}" : string.Empty),
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(0, 0, 0, 8),
         };
 
         var notes = new RichTextBox
@@ -45,151 +84,260 @@ public sealed class UpdateForm : Form
             ReadOnly = true,
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Color.White,
-            Text = string.IsNullOrWhiteSpace(_info.Notes) ? "（这个版本没有写更新说明）" : _info.Notes,
+            DetectUrls = false,
+            WordWrap = true,
+            HideSelection = false,
+            TabStop = false,
             Margin = new Padding(0),
         };
+        ReleaseNotesFormatter.Render(notes, _info.Notes);
 
-        var notesHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(14, 0, 14, 8) };
+        var notesHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(0),
+            Margin = new Padding(0, 0, 0, 6),
+        };
         notesHost.Controls.Add(notes);
 
-        _bar = new ProgressBar { Dock = DockStyle.Fill, Height = 14, Visible = false, Margin = new Padding(0) };
-        _barHost = new Panel { Dock = DockStyle.Top, Height = 24, Padding = new Padding(14, 2, 14, 4), Visible = false };
+        _bar = new ProgressBar
+        {
+            Dock = DockStyle.Fill,
+            Height = 14,
+            Visible = false,
+            Margin = new Padding(0),
+        };
+        _barHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 22,
+            Visible = false,
+            Margin = new Padding(0, 2, 0, 2),
+        };
         _barHost.Controls.Add(_bar);
 
         _status = new Label
         {
-            Dock = DockStyle.Top,
-            AutoSize = false,
-            Height = 22,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Padding = new Padding(14, 0, 14, 0),
+            AutoSize = true,
+            MaximumSize = new Size(500, 0),
             ForeColor = SystemColors.GrayText,
-            Text = _info.AssetUrl is null ? "该版本没有可自动安装的包，请到 Release 页面下载。" : string.Empty,
+            Margin = new Padding(0, 6, 0, 8),
         };
+
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0, 2, 0, 0),
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lnkRelease = new LinkLabel
+        {
+            Text = "打开发布页",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 6, 0, 0),
+        };
+        lnkRelease.LinkClicked += (_, _) => OpenReleasePage();
 
         var buttons = new FlowLayoutPanel
         {
-            Dock = DockStyle.Bottom,
-            FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true,
-            Padding = new Padding(8, 4, 12, 10),
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.RightToLeft,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0),
         };
 
         _btnInstall = new Button
         {
-            Text = "立即更新",
+            Text = "立即更新并重启",
             AutoSize = true,
             Padding = new Padding(14, 2, 14, 2),
-            Enabled = _info.AssetUrl is not null,
+            Enabled = _info.AssetUrl is not null && !_printing,
         };
         _btnInstall.Click += async (_, _) => await InstallAsync();
 
-        _btnLater = new Button { Text = "稍后", AutoSize = true, Padding = new Padding(14, 2, 14, 2), DialogResult = DialogResult.Cancel };
-        _btnSkip = new Button { Text = "跳过此版本", AutoSize = true, Padding = new Padding(14, 2, 14, 2) };
-        _btnSkip.Click += (_, _) => { Skipped = true; DialogResult = DialogResult.OK; Close(); };
+        _btnLater = new Button
+        {
+            Text = "稍后",
+            AutoSize = true,
+            Padding = new Padding(14, 2, 14, 2),
+            DialogResult = DialogResult.Cancel,
+        };
+
+        _btnSkip = new Button
+        {
+            Text = "跳过此版本",
+            AutoSize = true,
+            Padding = new Padding(14, 2, 14, 2),
+        };
+        _btnSkip.Click += (_, _) =>
+        {
+            if (_installing) return;
+            Skipped = true;
+            DialogResult = DialogResult.OK;
+            Close();
+        };
 
         buttons.Controls.Add(_btnInstall);
         buttons.Controls.Add(_btnLater);
         buttons.Controls.Add(_btnSkip);
 
-        Controls.Add(notesHost);
-        Controls.Add(_barHost);
-        Controls.Add(_status);
-        Controls.Add(header);
-        Controls.Add(buttons);
+        footer.Controls.Add(lnkRelease, 0, 0);
+        footer.Controls.Add(buttons, 1, 0);
+
+        root.Controls.Add(header, 0, 0);
+        root.Controls.Add(meta, 0, 1);
+        root.Controls.Add(notesHost, 0, 2);
+        root.Controls.Add(_barHost, 0, 3);
+        root.Controls.Add(_status, 0, 4);
+        root.Controls.Add(footer, 0, 5);
+        Controls.Add(root);
 
         AcceptButton = _btnInstall;
         CancelButton = _btnLater;
 
+        if (_info.AssetUrl is null)
+            SetStatus("该版本没有可自动安装的更新包，请打开「打开发布页」手动下载。", SystemColors.GrayText);
+        else if (_printing)
+            SetStatus(_hasPreDownloaded
+                ? "当前正在打印，本批结束后才能更新（安装包已下载并校验）。"
+                : "当前正在打印，本批结束后才能更新；可以先查看更新说明。", Color.FromArgb(180, 95, 0));
+        else if (_hasPreDownloaded)
+            SetStatus("更新包已下载并校验，点击「立即更新并重启」完成安装。", SystemColors.GrayText);
+        else
+            SetStatus("点击「立即更新并重启」开始下载" +
+                      (sizeText.Length > 0 ? $"（约 {sizeText}）" : string.Empty) + "。", SystemColors.GrayText);
+
         FormClosing += (_, _) =>
         {
-            // 下载中关闭窗口 → 取消下载，绝不能"窗口没了还把程序退掉去更新"
-            if (_installing && !Applied)
+            // 下载中关闭窗口 → 取消下载，绝不能“窗口没了还把程序退掉去更新”
+            if (_installing && !_applied)
             {
                 try { _cts.Cancel(); } catch { }
             }
         };
     }
 
+    private void SetStatus(string text, Color color)
+    {
+        _status.ForeColor = color;
+        _status.Text = text;
+    }
+
     private async Task InstallAsync()
     {
-        if (_installing || _info.AssetUrl is null) return;
+        if (_installing || _printing || _info.AssetUrl is null) return;
         _installing = true;
 
         _btnInstall.Enabled = false;
         _btnSkip.Enabled = false;
         _btnLater.Enabled = false;
-        _barHost.Visible = true;
-        _bar.Visible = true;
-        _status.ForeColor = SystemColors.ControlText;
-        _status.Text = "正在下载…";
+        _barHost.Visible = !(_preDownloadedPath is not null && File.Exists(_preDownloadedPath));
+        _bar.Visible = _barHost.Visible;
+        _bar.Value = 0;
 
-        var tempRoot = UpdateInstaller.CreateTempRoot();
-        var zip = Path.Combine(tempRoot, "update.bin");
-
+        string? tempRoot = null;
+        var fresh = false;
         try
         {
-            Directory.CreateDirectory(tempRoot);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            timeout.CancelAfter(_info.AssetSize >= 20L * 1024 * 1024
-                ? TimeSpan.FromMinutes(15)
-                : TimeSpan.FromMinutes(3));
-
-            var progress = new Progress<long>(percent =>
+            string downloadPath;
+            if (_preDownloadedPath is not null && File.Exists(_preDownloadedPath))
             {
-                if (!IsDisposed) _bar.Value = (int)Math.Clamp(percent, 0, 100);
-            });
-
-            var ok = await UpdateService.DownloadAsync(_info.AssetUrl, zip, progress, timeout.Token);
-            if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
-
-            if (!ok)
+                tempRoot = Path.GetDirectoryName(_preDownloadedPath)!;
+                downloadPath = _preDownloadedPath;
+                SetStatus("正在准备更新…", SystemColors.ControlText);
+            }
+            else
             {
-                Cleanup(tempRoot);
-                Fail("下载失败，请到 Release 页面手动下载。");
-                return;
+                _preDownloadedPath = null;
+                _hasPreDownloaded = false;
+                tempRoot = UpdateInstaller.CreateTempRoot();
+                Directory.CreateDirectory(tempRoot);
+                downloadPath = Path.Combine(tempRoot, "update.bin");
+                fresh = true;
+                _barHost.Visible = true;
+                _bar.Visible = true;
+
+                SetStatus("正在下载…", SystemColors.ControlText);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+                timeout.CancelAfter(_info.AssetSize >= 20L * 1024 * 1024
+                    ? TimeSpan.FromMinutes(15)
+                    : TimeSpan.FromMinutes(3));
+
+                var progress = new Progress<long>(percent =>
+                {
+                    if (!IsDisposed) _bar.Value = Math.Clamp((int)percent, 0, _bar.Maximum);
+                });
+
+                var ok = await UpdateService.DownloadAsync(_info.AssetUrl, downloadPath, progress, timeout.Token);
+                if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+                if (!ok)
+                {
+                    Cleanup(tempRoot);
+                    Fail("下载失败，请重试，或点击「打开发布页」手动下载。");
+                    return;
+                }
+
+                SetStatus("正在校验…", SystemColors.ControlText);
+                var verified = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, _info.SumsUrl, timeout.Token);
+                if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+                if (verified == false)
+                {
+                    Cleanup(tempRoot);
+                    Fail("校验失败：下载的文件与发布方提供的 SHA256 不一致，请重试。");
+                    return;
+                }
             }
 
-            _status.Text = "正在校验…";
-            var verified = await UpdateService.VerifyAsync(zip, _info.AssetName, _info.SumsUrl, timeout.Token);
-            if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
-            if (verified == false)
-            {
-                Cleanup(tempRoot);
-                Fail("校验失败：下载的文件与发布方提供的 SHA256 不一致。");
-                return;
-            }
-
-            _status.Text = "正在准备…";
-            var newExe = UpdateInstaller.Prepare(zip, _info.AssetName, tempRoot);
+            SetStatus("正在准备更新…", SystemColors.ControlText);
+            var newExe = UpdateInstaller.Prepare(downloadPath, _info.AssetName, tempRoot);
             if (newExe is null)
             {
                 Cleanup(tempRoot);
-                Fail("更新包无法解压或缺少可执行主程序。");
+                _preDownloadedPath = null;
+                _hasPreDownloaded = false;
+                Fail("更新包无法解压或缺少可执行主程序，请重试。");
                 return;
             }
 
             if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
 
-            _status.Text = "准备重启…";
+            SetStatus("准备重启更新…", SystemColors.ControlText);
             if (!UpdateInstaller.TryLaunchUpdater(newExe, tempRoot, out var error))
             {
                 Cleanup(tempRoot);
+                _preDownloadedPath = null;
+                _hasPreDownloaded = false;
                 Fail("无法启动更新程序：" + error);
                 return;
             }
 
-            Applied = true;
+            _applied = true;
             DialogResult = DialogResult.OK;
             Application.Exit();
         }
         catch (OperationCanceledException)
         {
-            Cleanup(tempRoot);
+            // 用户关闭窗口取消了下载；Silent cleanup，不再弹错误
+            if (tempRoot is not null) Cleanup(tempRoot);
         }
         catch (Exception ex)
         {
-            Cleanup(tempRoot);
+            if (tempRoot is not null) Cleanup(tempRoot);
+            if (fresh)
+            {
+                _preDownloadedPath = null;
+                _hasPreDownloaded = false;
+            }
             Fail("更新失败：" + ex.Message);
         }
     }
@@ -200,21 +348,44 @@ public sealed class UpdateForm : Form
         if (IsDisposed) return;
 
         _barHost.Visible = false;
-        _btnInstall.Enabled = true;
+        _btnInstall.Enabled = !_printing && _info.AssetUrl is not null;
+        _btnInstall.Text = "重试";
         _btnSkip.Enabled = true;
         _btnLater.Enabled = true;
-        _status.ForeColor = Color.Firebrick;
-        _status.Text = message;
+        SetStatus(message, Color.Firebrick);
     }
 
-    private static void Cleanup(string dir)
+    private void OpenReleasePage()
     {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+        try
+        {
+            Process.Start(new ProcessStartInfo(_info.PageUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            if (!_installing) SetStatus("打开发布页失败：" + ex.Message, Color.Firebrick);
+        }
+    }
+
+    private static void Cleanup(string? dir)
+    {
+        try { if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) Directory.Delete(dir, recursive: true); } catch { }
+    }
+
+    private static string FormatSize(long bytes)
+    {
+        if (bytes <= 0) return string.Empty;
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{Math.Max(1, bytes / 1024)} KB";
+        return $"{bytes / 1024.0 / 1024.0:F1} MB";
     }
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _cts.Dispose();
+        if (disposing)
+        {
+            try { _cts.Dispose(); } catch { }
+        }
         base.Dispose(disposing);
     }
 }

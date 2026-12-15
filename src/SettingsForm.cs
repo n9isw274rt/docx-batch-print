@@ -25,14 +25,14 @@ public sealed class SettingsForm : Form
 
         _autoCheck = new CheckBox
         {
-            Text = "启动后检查更新（24 小时最多一次）",
+            Text = "启动后检查更新（运行期间每 30 分钟复查）",
             AutoSize = true,
             Checked = cfg.AutoCheckUpdate,
             Margin = new Padding(0, 3, 0, 3),
         };
         _autoInstall = new CheckBox
         {
-            Text = "发现新版本后自动下载，准备好再提示更新",
+            Text = "发现新版本后自动下载（安装前仍会确认）",
             AutoSize = true,
             Checked = cfg.AutoInstallUpdate,
             Margin = new Padding(0, 3, 0, 3),

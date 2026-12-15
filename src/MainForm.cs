@@ -50,6 +50,8 @@ public sealed class MainForm : Form
     private bool _running;
     private bool _updateCheckFailed;
     private bool _updateChecking;
+    private bool _updateDownloading;
+    private bool _updateDialogOpen;
     private System.Windows.Forms.Timer _updateTimer = null!;
     private bool _allowClose;
     private int _runTotal;
@@ -588,15 +590,15 @@ public sealed class MainForm : Form
         _lblUpdateStatus.Click += (_, _) => OpenUpdateDialog();
 
         var skipMenu = new ContextMenuStrip();
-        skipMenu.Items.Add("检查更新", null, (_, _) => { if (!_running) _ = CheckForUpdatesAsync(force: true); });
+        skipMenu.Items.Add("检查更新", null, (_, _) => { _ = CheckForUpdatesAsync(manual: true); });
         skipMenu.Items.Add(new ToolStripSeparator());
         skipMenu.Items.Add("跳过此版本", null, (_, _) =>
         {
             if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
             _cfg.SkippedVersion = info.Version.ToString();
             _cfg.Save();
-            ClearPendingUpdate();
-            SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
+            ClearPendingUpdate(deleteTemp: true);
+            SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText, clickable: true);
             Log($"已跳过版本 {info.Tag}。");
         });
         skipMenu.Opening += (_, _) =>
@@ -1187,68 +1189,102 @@ public sealed class MainForm : Form
     }
 
     /// <summary>
-    /// 更新检查：24 小时最多一次，失败静默，绝不阻塞启动。
-    /// 只提示、不下载——自更新要替换运行中的 exe，权限/杀软/占用都是坑。
+    /// 检查更新。自动检查（manual=false）静默执行；手动检查（manual=true）显示状态并直接打开更新弹窗。
+    /// 不再做 24 小时节流：启动后检查一次，运行期间每 30 分钟复查；失败不阻塞、不打断打印。
     /// </summary>
-    private async Task CheckForUpdatesAsync(bool force = false)
+    private async Task CheckForUpdatesAsync(bool manual = false)
     {
         if (_updateChecking) return;
+        if (!manual && _updateDialogOpen) return;
+        if (!manual && !_cfg.AutoCheckUpdate) return;
+        if (!manual && _pendingZip is not null && _pendingUpdate is not null) return;   // 已下载就绪，不重复下载
+
         _updateChecking = true;
         try
         {
-            if (!force && !_cfg.AutoCheckUpdate) return;
-
             if (IsRunningFromTemp())
             {
-                SetUpdateStatus("临时目录运行，更新已禁用", SystemColors.GrayText);
-                PostToUi(() => Log("检测到程序运行在临时目录（多是从压缩包里直接双击），已禁用自动更新。解压到固定目录后再运行即可。"));
+                PostToUi(() => SetUpdateStatus("临时目录运行，更新已禁用", SystemColors.GrayText));
+                if (manual)
+                    PostToUi(() => Log("检测到程序运行在临时目录（多是从压缩包里直接双击），已禁用自动更新。解压到固定目录后再运行即可。"));
                 return;
             }
 
-            var last = _cfg.LastUpdateCheckUtc;
-            if (!force && last is not null && (DateTime.UtcNow - last.Value).TotalHours < 24)
-            {
-                // 节流期间保持一个可点的手动入口，但不要覆盖“已发现 / 已就绪”的提示
-                if (_pendingUpdate is null && _pendingZip is null)
-                    PostToUi(() => SetUpdateStatus("检查更新", UpdateAccent, clickable: true));
-                return;
-            }
-
-            await Task.Delay(force ? TimeSpan.Zero : TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+            if (manual) PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
+            else await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
 
             _updateCheckFailed = false;
-            PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
-
-            var result = await UpdateService.CheckAsync(_cfg.SkippedVersion, CancellationToken.None).ConfigureAwait(false);
+            var result = await UpdateService.CheckAsync(CancellationToken.None).ConfigureAwait(false);
 
             if (!result.Ok)
             {
-                PostToUi(() =>
+                if (manual)
                 {
-                    _updateCheckFailed = true;
-                    _lblUpdateStatus.Tag = null;
-                    SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
-                });
+                    PostToUi(() =>
+                    {
+                        _updateCheckFailed = true;
+                        _lblUpdateStatus.Tag = null;
+                        SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
+                    });
+                }
                 return;
             }
-
-            // 只有成功拿到结果才记时间，失败不该把下一次检查挡 24 小时
-            _cfg.LastUpdateCheckUtc = DateTime.UtcNow;
-            _cfg.Save();
 
             var info = result.Info;
             if (info is null)
             {
-                PostToUi(() => SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText, clickable: true));
+                PostToUi(() =>
+                {
+                    if (_pendingUpdate is null && _pendingZip is null)
+                    {
+                        _lblUpdateStatus.Tag = null;
+                        SetUpdateStatus($"已是最新版本 {AppInfo.VersionText}", SystemColors.GrayText, clickable: true);
+                    }
+                });
                 return;
+            }
+
+            var skipped = !string.IsNullOrEmpty(_cfg.SkippedVersion) &&
+                          info.Version.ToString() == _cfg.SkippedVersion;
+            if (!manual && skipped)
+            {
+                _pendingUpdate = info;
+                PostToUi(() =>
+                {
+                    _lblUpdateStatus.Tag = info;
+                    SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText, clickable: true);
+                });
+                return;
+            }
+            if (manual && skipped)
+            {
+                // 手动检查重新看到已跳过版本：清除跳过记录，避免“稍后”后自动检查又把它当跳过
+                _cfg.SkippedVersion = string.Empty;
+                _cfg.Save();
+            }
+
+            var isNew = _pendingUpdate is null || _pendingUpdate.Tag != info.Tag;
+            if (_pendingZip is not null && _pendingUpdate is not null && _pendingUpdate.Tag != info.Tag)
+            {
+                // 手动查到了更新版本，旧版待安装包作废
+                var oldDir = Path.GetDirectoryName(_pendingZip);
+                if (!string.IsNullOrEmpty(oldDir)) TryDeleteDir(oldDir);
+                _pendingZip = null;
             }
 
             _pendingUpdate = info;
             PostToUi(() =>
             {
                 _lblUpdateStatus.Tag = info;
-                Log($"发现新版本 {info.Tag}：{info.PageUrl}");
+                if (isNew || manual) Log($"发现新版本 {info.Tag}：{info.PageUrl}");
             });
+
+            if (manual)
+            {
+                // 手动检查：立即展示更新说明与确认弹窗；下载/安装由弹窗负责
+                PostToUi(OpenUpdateDialog);
+                return;
+            }
 
             if (!_cfg.AutoInstallUpdate || info.AssetUrl is null)
             {
@@ -1260,12 +1296,15 @@ public sealed class MainForm : Form
         }
         catch
         {
-            PostToUi(() =>
+            if (manual)
             {
-                _updateCheckFailed = true;
-                _lblUpdateStatus.Tag = null;
-                SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
-            });
+                PostToUi(() =>
+                {
+                    _updateCheckFailed = true;
+                    _lblUpdateStatus.Tag = null;
+                    SetUpdateStatus("检查更新失败，点此重试", SystemColors.GrayText, clickable: true);
+                });
+            }
         }
         finally
         {
@@ -1273,60 +1312,99 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>下载并校验更新包；下完只提示"已就绪"，由用户决定何时重启。</summary>
+    /// <summary>后台自动下载并校验更新包；完成后底部提示“已就绪”，安装仍由用户在弹窗中确认。</summary>
     private async Task DownloadUpdateAsync(UpdateInfo info)
     {
         string? tempRoot = null;
+        _updateDownloading = true;
         try
         {
-            PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}…", SystemColors.GrayText));
+            PostToUi(() => SetUpdateStatus($"正在下载 {info.Tag}… 0%", SystemColors.GrayText));
 
             tempRoot = UpdateInstaller.CreateTempRoot();
             Directory.CreateDirectory(tempRoot);
             var file = Path.Combine(tempRoot, "update.bin");
 
-            // 带运行时更新包约 66MB，给足 15 分钟；框架依赖版仍按 3 分钟。
+            // 兼容历史大包：>=20MB 给 15 分钟；现在框架依赖包约 300KB，3 分钟足够。
             var downloadTimeout = info.AssetSize >= 20L * 1024 * 1024
                 ? TimeSpan.FromMinutes(15)
                 : TimeSpan.FromMinutes(3);
             using var cts = new CancellationTokenSource(downloadTimeout);
-            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, file, null, cts.Token).ConfigureAwait(false);
+
+            var progress = new Progress<long>(percent =>
+            {
+                PostToUi(() =>
+                {
+                    if (_pendingZip is null && _pendingUpdate is not null && _pendingUpdate.Tag == info.Tag)
+                        SetUpdateStatus($"正在下载 {info.Tag}… {Math.Clamp((int)percent, 0, 100)}%", SystemColors.GrayText);
+                });
+            });
+
+            var ok = await UpdateService.DownloadAsync(info.AssetUrl!, file, progress, cts.Token).ConfigureAwait(false);
+            if (!IsCurrentUpdate(info))
+            {
+                // 下载期间用户已点“跳过此版本”
+                TryDeleteDir(tempRoot);
+                return;
+            }
             if (!ok)
             {
                 TryDeleteDir(tempRoot);
-                PostToUi(() =>
-                {
-                    _lblUpdateStatus.Tag = info;
-                    SetUpdateStatus($"{info.Tag} 下载失败，点此查看", SystemColors.GrayText, clickable: true);
-                });
+                SetDownloadFailed(info, $"{info.Tag} 下载失败，点此重试", SystemColors.GrayText);
                 return;
             }
 
+            PostToUi(() => SetUpdateStatus($"正在校验 {info.Tag}…", SystemColors.GrayText));
             var verified = await UpdateService.VerifyAsync(file, info.AssetName, info.SumsUrl, cts.Token)
                 .ConfigureAwait(false);
+            if (!IsCurrentUpdate(info))
+            {
+                TryDeleteDir(tempRoot);
+                return;
+            }
             if (verified == false)
             {
                 TryDeleteDir(tempRoot);
-                PostToUi(() =>
-                {
-                    _lblUpdateStatus.Tag = info;
-                    SetUpdateStatus($"{info.Tag} 校验失败，点此查看", Color.Firebrick, clickable: true);
-                });
+                SetDownloadFailed(info, $"{info.Tag} 校验失败，点此重试", Color.Firebrick);
                 return;
             }
 
             _pendingZip = file;
-            PostToUi(() => SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此更新", UpdateAccent, clickable: true));
+            PostToUi(() =>
+            {
+                if (!IsCurrentUpdate(info))
+                {
+                    _pendingZip = null;
+                    TryDeleteDir(Path.GetDirectoryName(file)!);
+                    return;
+                }
+                _lblUpdateStatus.Tag = info;
+                SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此查看", UpdateAccent, clickable: true);
+            });
         }
         catch
         {
             if (tempRoot is not null) TryDeleteDir(tempRoot);
-            PostToUi(() =>
-            {
-                _lblUpdateStatus.Tag = info;
-                SetUpdateStatus($"{info.Tag} 下载失败，点此查看", SystemColors.GrayText, clickable: true);
-            });
+            SetDownloadFailed(info, $"{info.Tag} 下载失败，点此重试", SystemColors.GrayText);
         }
+        finally
+        {
+            _updateDownloading = false;
+        }
+    }
+
+    private bool IsCurrentUpdate(UpdateInfo info) =>
+        _pendingUpdate is not null && _pendingUpdate.Tag == info.Tag;
+
+    private void SetDownloadFailed(UpdateInfo info, string text, Color color)
+    {
+        PostToUi(() =>
+        {
+            if (!IsCurrentUpdate(info)) return;   // 已被跳过或替换
+            _pendingZip = null;
+            _lblUpdateStatus.Tag = info;
+            SetUpdateStatus(text, color, clickable: true);
+        });
     }
 
     private static void TryDeleteDir(string dir)
@@ -1358,8 +1436,13 @@ public sealed class MainForm : Form
         _lblUpdateStatus.Visible = true;
     }
 
-    private void ClearPendingUpdate()
+    private void ClearPendingUpdate(bool deleteTemp = false)
     {
+        if (deleteTemp && _pendingZip is not null)
+        {
+            var dir = Path.GetDirectoryName(_pendingZip);
+            if (!string.IsNullOrEmpty(dir)) TryDeleteDir(dir);
+        }
         _pendingUpdate = null;
         _pendingZip = null;
         _updateCheckFailed = false;
@@ -1367,79 +1450,74 @@ public sealed class MainForm : Form
         _lblUpdateStatus.Cursor = Cursors.Default;
     }
 
+    /// <summary>
+    /// 更新弹窗入口：无论包是否已自动下载，都经过 UpdateForm 展示说明并由用户确认安装。
+    /// 打印中也可以打开查看说明，只是安装按钮禁用。
+    /// </summary>
     private void OpenUpdateDialog()
     {
-        if (_running) { Log("正在打印，等这批打完再更新。"); return; }
+        if (_updateDownloading) { Log("正在下载更新，请稍候…"); return; }
+        if (_updateChecking && _pendingUpdate is null) { Log("正在检查更新，请稍候…"); return; }
 
-        // 上次检查失败：点一下重试
         if (_updateCheckFailed && _lblUpdateStatus.Tag is null)
         {
-            _ = CheckForUpdatesAsync(force: true);
+            _ = CheckForUpdatesAsync(manual: true);
             return;
         }
 
-        // 已经自动下载好：直接就地更新，不再弹框
-        if (_pendingZip is not null && _pendingUpdate is not null)
+        var info = _pendingUpdate ?? _lblUpdateStatus.Tag as UpdateInfo;
+        if (info is null)
         {
-            var pending = _pendingUpdate;
-            if (_cfg.SkippedVersion == pending.Version.ToString())
+            _ = CheckForUpdatesAsync(manual: true);
+            return;
+        }
+
+        _pendingUpdate = info;
+        _updateDialogOpen = true;
+        UpdateForm? dlg = null;
+        try
+        {
+            using (dlg = new UpdateForm(info, _pendingZip, _running))
             {
-                ClearPendingUpdate();
-                SetUpdateStatus($"已跳过 {pending.Tag}", SystemColors.GrayText);
-                return;
+                dlg.ShowDialog(this);
+
+                if (dlg.Skipped)
+                {
+                    _cfg.SkippedVersion = info.Version.ToString();
+                    _cfg.Save();
+                    ClearPendingUpdate(deleteTemp: true);
+                    SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText, clickable: true);
+                    Log($"已跳过版本 {info.Tag}。");
+                    return;
+                }
+
+                if (dlg.Applied) return;
             }
-            ApplyDownloadedUpdate(pending, _pendingZip);
-            return;
+
+            // 稍后/关闭/失败：以磁盘上是否还有已下载的包为准同步状态
+            _pendingUpdate = info;
+            _lblUpdateStatus.Tag = info;
+            if (_pendingZip is not null && File.Exists(_pendingZip))
+            {
+                SetUpdateStatus($"新版本 {info.Tag} 已就绪，点此查看", UpdateAccent, clickable: true);
+            }
+            else
+            {
+                if (_pendingZip is not null)
+                {
+                    var dir = Path.GetDirectoryName(_pendingZip);
+                    if (!string.IsNullOrEmpty(dir)) TryDeleteDir(dir);
+                }
+                _pendingZip = null;
+                SetUpdateStatus($"发现新版本 {info.Tag}，点此查看", UpdateAccent, clickable: true);
+            }
         }
-
-        if (_lblUpdateStatus.Tag is not UpdateInfo info)
+        finally
         {
-            // 空闲状态（初始 / 已是最新 / 已跳过）：点一下就是手动检查
-            _ = CheckForUpdatesAsync(force: true);
-            return;
-        }
-
-        using var dlg = new UpdateForm(info);
-        dlg.ShowDialog(this);
-
-        if (dlg.Skipped)
-        {
-            _cfg.SkippedVersion = info.Version.ToString();
-            _cfg.Save();
-            ClearPendingUpdate();
-            SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText);
-            Log($"已跳过版本 {info.Tag}。");
+            _updateDialogOpen = false;
         }
     }
 
-    /// <summary>就地更新：取出新 exe → 从临时副本启动更新器 → 本进程退出，由更新器只替换主程序并重启。</summary>
-    private void ApplyDownloadedUpdate(UpdateInfo info, string downloadedPath)
-    {
-        var tempRoot = Path.GetDirectoryName(downloadedPath)!;
-        var newExe = UpdateInstaller.Prepare(downloadedPath, info.AssetName, tempRoot);
-        if (newExe is null)
-        {
-            ClearPendingUpdate();
-            TryDeleteDir(tempRoot);
-            _lblUpdateStatus.Tag = info;
-            SetUpdateStatus("更新包不可用，点此重试", Color.Firebrick, clickable: true);
-            Log("[错误] 更新包无效（缺少主程序或无法解压）。");
-            return;
-        }
-
-        if (!UpdateInstaller.TryLaunchUpdater(newExe, tempRoot, out var error))
-        {
-            ClearPendingUpdate();
-            TryDeleteDir(tempRoot);
-            _lblUpdateStatus.Tag = info;
-            SetUpdateStatus("更新启动失败，点此重试", Color.Firebrick, clickable: true);
-            Log("[错误] 无法启动更新程序：" + error);
-            return;
-        }
-
-        Log($"正在更新到 {info.Tag}，程序会重启。");
-        Application.Exit();
-    }
     private void OpenSettings()
     {
         using var dlg = new SettingsForm(_cfg);

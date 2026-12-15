@@ -42,7 +42,7 @@ public static class UpdateService
 
     private const string ApiLatest = "https://api.github.com/repos/{0}/{1}/releases/latest";
 
-    public static async Task<UpdateCheck> CheckAsync(string? skippedVersion, CancellationToken ct)
+    public static async Task<UpdateCheck> CheckAsync(CancellationToken ct)
     {
         try
         {
@@ -65,8 +65,6 @@ public static class UpdateService
 
             var version = ParseVersion(tag);
             if (version is null || version <= AppInfo.Version) return new UpdateCheck(true, null);
-            if (!string.IsNullOrEmpty(skippedVersion) && version.ToString() == skippedVersion)
-                return new UpdateCheck(true, null);
 
             var pageUrl = root.TryGetProperty("html_url", out var p) ? p.GetString() : null;
             var notes = root.TryGetProperty("body", out var b) ? b.GetString() : null;

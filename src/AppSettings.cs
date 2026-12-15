@@ -45,10 +45,7 @@ public sealed class AppSettings
     public bool Maximized { get; set; }
     public int LogHeight { get; set; } = 150;
 
-    /// <summary>上次检查更新的时间（UTC），24 小时内不重复查，避免被 GitHub 限流。</summary>
-    public DateTime? LastUpdateCheckUtc { get; set; }
-
-    /// <summary>用户点了"跳过此版本"。</summary>
+    /// <summary>用户点了"跳过此版本"；只抑制自动提醒，手动检查仍可看到。</summary>
     public string SkippedVersion { get; set; } = string.Empty;
 
     public static string DataDir => Path.Combine(

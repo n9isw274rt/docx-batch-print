@@ -14,7 +14,8 @@ src/
 ├─ UpdateService.cs  版本检查与更新包下载
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
 ├─ SettingsForm.cs   设置对话框
-├─ UpdateForm.cs     更新提示对话框
+├─ UpdateForm.cs     更新确认/下载/安装弹窗（唯一安装入口）
+├─ ReleaseNotesFormatter.cs  更新说明 Markdown → RichTextBox 轻量排版
 ├─ AboutForm.cs      关于对话框
 ├─ AppInfo.cs      名称、版本与仓库地址
 └─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
@@ -133,6 +134,16 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **从 1.4.0 起不再发布 `selfcontained` 资产**（用户明确），选择逻辑保留仅为了兼容历史版本；不要重新加入带运行时构建/上传；
 - 1.3.1 带运行时版升级到 1.4.0 时没有匹配资产，会兜底选到框架依赖版（需要 .NET 8 运行时）；README/release notes 已提示。
 
+### 更新交互（2026-12-15 改版，详见 `docs/design/update-ux.md`）
+
+- **检查**：启动后后台查一次，运行期间每 30 分钟复查；**已去掉 24 小时节流**（用户明确要求；不要再加 `LastUpdateCheckUtc`）。自动检查失败安静；手动检查（状态入口/右键）失败才显示重试。手动检查发现新版本会直接打开更新弹窗；自动检查发现新版本则按设置决定是否后台自动下载。
+- **状态**：底部入口显示 `检查更新` / `已是最新版本 X` / `发现新版本 vX，点此查看` / `正在下载 vX… N%` / `新版本 vX 已就绪，点此查看` / `vX 下载失败/校验失败，点此重试` / `已跳过 vX`。
+- **安装确认**：`UpdateForm` 是唯一安装入口；自动下载只准备包，不自动安装。已自动下载时弹窗显示“已下载并校验”，直接准备/重启；未下载时在弹窗内下载并显示进度。`MainForm` 不再有直通 `ApplyDownloadedUpdate`。
+- **弹窗内容**：抬头（新版本、当前→新版本、包大小）、`ReleaseNotesFormatter` 排版的说明、状态/进度、`立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。打印中可打开查看，但安装按钮禁用。失败保留弹窗，可重试/手动下载；关闭取消下载并清理临时目录。
+- **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
+- **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
+- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；共 72 个测试通过。
+
 设计约束：
 
 - **不要**整目录复制 `AppContext.BaseDirectory`，也不要整目录备份安装目录。安装目录可能是“下载”“桌面”甚至盘根，里面任何文件都不该进入临时目录或被动过。
@@ -195,7 +206,7 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
 - 不使用 `System.Printing`：.NET 5+ 已移除该类库，改为直接调用 winspool，也不引入 WMI
 - 不引入第三方 NuGet 包：保持零依赖，构建快、供应链简单
-- 不做自更新下载器式的后台替换：仅在用户点击后执行，且先下载到临时目录、由独立进程完成覆盖
+- 不做静默自动安装：自动下载可选（默认开），但替换/重启必须由用户在更新弹窗点「立即更新并重启」；先下载到临时目录、由独立进程完成覆盖
 - 不实现打印预览：WPS 自带预览，工具无需重复实现
 - 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题
 
