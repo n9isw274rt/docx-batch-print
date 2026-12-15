@@ -72,12 +72,25 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 实现策略为：先尝试 PURGE，失败后逐条调用 `SetJob(JOB_CONTROL_CANCEL)`，
 可取消当前用户提交的作业，其余作业失败并如实报告。
 
+## 打印方案与规则框架（2026-12-15）
+
+队列级打印规则，所有规则共享同一队列；设计目标：以后加规则只加定义和表单，不再改主界面。详见 `AGENTS.md`「打印方案、规则与封面分打约定」。
+
+- **规则定义** `src/PrintRuleCatalog.cs`：`PrintRuleDefinition`（Id/Name/Fields/Hint/Apply/PlanNote）；`RuleField(Key,Label,Unit,Min,Max,Default)`；`Apply` 返回 `RuleApplyResult(Rule,Copies,Summary,Error)`。内置 `daily` / `cover` / `page-grouped`，原名「日常打印 / 封面/内容分打 / 封皮按页分打」。
+- **主界面**：`打印方案` 下拉 + 蓝色摘要 + `参数…` + `另存为…`，下一行提示；`ApplySchemeUi` 只刷新摘要/提示/提示条；切换方案立即保存 `SelectedSchemeId` 并 `SyncLegacy`，启动日志 `打印方案：{名称}（{摘要}）。`。
+- **方案存储** `src/AppSettings.cs`：`Schemes`（内置 3 条 + 自定义 `custom-xxxxxxxx`）+ `SelectedSchemeId`；`EnsureSchemes` 首次/缺方案时由旧 `PrintMode` 与旧参数迁移；校验规则/参数、clamp、内置排前；`SyncLegacy` 回写 `PrintMode`/`Copies`/`CoverCopies`/`ContentCopies`/`PageCoverPages`/`PageCoverCopies`/`PageContentCopies`，旧版本字段不删。`Load()` 会调用 `EnsureSchemes()`。
+- **参数弹窗** `src/RuleParamsForm.cs`：按 `Fields` 生成 `NumericUpDown`；错误红字 + 禁用确定；`恢复默认` 只改表单；确定后主窗口更新方案并保存。`SchemeNameForm` 校验非空/≤24 字/重名，用于另存为。
+- **启动/打印**：`StartPrintingAsync` 从当前方案 `Apply` 得到 `PrintRule?` + `Copies` + `Summary`；`Rule=null` 时按日常整份；`_runDefinition/_runValues` 供完成提示 `PlanNote`；日志/完成页数不再按 `PrintMode` 分支。
+- **以后加规则**：① 在 `PrintRuleCatalog.All` 加定义（字段/校验/摘要/可选 `PlanNote`）；② 在 `EnsureSchemes` 加内置方案；③ 若分页算法是全新的，扩展 `PrintRule`/`PrintPlanBuilder`/`PrintEngine`（UI/弹窗不用改）。字段目前只支持整数数字框；枚举/文本/开关需扩展 `RuleField` 与 `RuleParamsForm`。
+- **测试**：`PrintRuleCatalogTests`（默认值/校验/摘要/PlanNote/clamp/旧模式映射）+ `AppSettingsTests`（旧配置迁移、自定义保留与选中、非法规则清理、clamp、`SyncLegacy`）；共 99 个测试通过。UI 实测见 AGENTS；自定义方案删除/重命名/排序未做。
+- **自定义方案**：当前支持另存、选中、改参数、重启记忆；不支持删除/重命名/排序。不要删除或重命名内置方案。
+
 ## 封面/内容分打（皮内打印）
 
-队列级打印模式：日常整份 / 封面内容分打（默认日常）。设计见 `docs/design/cover-content-print.md`，要点：
+队列级打印规则之一（内置方案 `cover`，默认走日常整份 `daily`）。设计见 `docs/design/cover-content-print.md`，要点：
 
-- UI：顶部「打印设置」组里「打印方式」单选三选一（日常 / 封面内容分打 / 封皮按页分打），参数和提示固定在同一行/下一行；共享同一队列；`AppSettings` 保存 `CoverCopies` / `ContentCopies` 及 `PrintMode`。
-- **模式记忆**：`AppSettings.PrintMode`（默认 0 日常）在启动时恢复（`Math.Clamp(0,2)`）；切换模式时立即保存（异常退出不丢），`SaveSettings` 也保存；启动日志记录当前模式；旧配置无字段时回落日常。`AppSettingsTests` 覆盖默认值/JSON 往返/旧配置回落。
+- UI：主界面 `打印方案` 下拉选「封面/内容分打」，`参数…` 弹窗改封皮/内容；共享同一队列；持久化走 `Schemes`（旧字段兼容）。
+- 规则参数默认封皮 4 / 内容 3；旧配置由 `EnsureSchemes` 迁移。
 - 规则：`PrintPlanBuilder`（`src/PrintPlan.cs`，纯逻辑）把 `PrintRule.Cover(P,N)` 编译成 `PrintSegment[]`：
   `P > N` → `[第1页 × (P-N), 全部 × N]`；`P == N` → `[全部 × N]`；`P < N`、1 页文档 `P > N` 报错。
 - 引擎：每个任务先打开文档取页数 → 解析计划 → 两段连续 `PrintOut` → 最后等一次队列；停止只在文件边界生效；部分送出标失败、不自动重打整行；`--selftest` 的页码范围也走同一 `PageRange`。
@@ -87,7 +100,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 封皮按页分打（多页封皮）
 
-「打印设置」里的第三种打印方式，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。设计见 `docs/design/page-grouped-cover.md`。
+内置方案 `page-grouped`（「封皮按页分打」），与旧封面规则并存；参数默认 `coverPages=3`、`coverCopies=4`、`contentCopies=1`（旧配置由 `EnsureSchemes` 迁移；可在 `参数…` 里改并按「另存为…」存自定义方案）。设计见 `docs/design/page-grouped-cover.md`。
 
 - 规则：前 K 页封皮，每页各打 P 份并按页分组；第 K+1～L 页内容整份打 N 份；不要求 `P >= N`，要求 `1 <= K < L`；单面。
 - 计划：`PrintSegment` 带 `Collate`，新模式固定两段：
@@ -145,14 +158,14 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **弹窗内容**：抬头（新版本、当前→新版本、包大小）、`ReleaseNotesFormatter` 排版的说明、状态/进度、`立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。打印中可打开查看，但安装按钮禁用。失败保留弹窗，可重试/手动下载；关闭取消下载并清理临时目录。
 - **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
 - **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
-- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口；`AppSettingsTests` 覆盖模式记忆；共 89 个测试通过。
+- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；`PrinterStatusTests` 覆盖 PJL 解析/面板映射/后台状态位/虚拟端口；`PrintRuleCatalogTests` 覆盖规则定义/校验/摘要/页数说明；`AppSettingsTests` 覆盖方案迁移/自定义方案/兼容字段；共 99 个测试通过。
 
 ### 打印机状态显示（2026-12-15）
 
 - 顶部设备行「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。打印机下拉吃掉剩余宽度；已验证 880 下 `设备：就绪` 完整显示且按钮不移动。
-- **2026-12-15 紧凑布局重做**：设备行（打印机/状态/刷新 + 开始打印/停止）→ 固定高度「打印设置」（模式单选 + 参数同行、提示下一行，切换不改变高度）→ 列表工具条（文件列表 + 添加文件… + 清空列表）→ 列表/日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。「日志目录」「清空打印队列」收进更多。模式单选 `_rbModeDaily/_rbModeCover/_rbModePage`，`SelectedModeIndex`/`ModeName`，`ApplyModeUi` 只切参数面板和提示；已删 `_cboMode/_coverRow/_pageCoverRow/_copiesSpacer`。打印中 `_lblProgress` 显示 `i/N · 正在打印：短文件名`（`ShortName` 12 字）。
-- **整窗文件拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及全部子控件挂 `OnDragEnter/DragLeave/DragDrop`；`DragAcceptFiles(Handle,true)` + `WM_DROPFILES` 兜底内嵌子窗口；行拖拽排序只允许 `sender == _list`，且 `DragEnter`/`DragDrop` 校验；`AddPaths` 去重。空状态提示改为“拖到窗口任意位置”。外部拖放源实测：日志区、参数数字框、设置按钮均可添加；拖到已有文件/下拉去重。
-- 验证：1000/880 宽下日常/旧封面/新封面布局截图；模式切换后列表顶部位置不变；杀进程重启模式/参数恢复；priPrinter 5 页文档封皮按页分打完成 14 页；`AppSettingsTests` 模式记忆；共 89 个测试通过。
+- **2026-12-15 紧凑布局重做 → 方案化**：设备行（打印机/状态/刷新 + 开始打印/停止）→ 固定高度「打印设置」（`打印方案` 下拉 + `参数…` + `另存为…` + 蓝色摘要；下一行提示；切换只换摘要/提示，不改变高度）→ 列表工具条（文件列表 + 添加文件… + 清空列表）→ 列表/日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。「日志目录」「清空打印队列」收进更多。已删旧的模式单选/内联参数控件（`_rbMode*`/`_num*`/`_dailyParams` 等）；打印中 `_lblProgress` 显示 `i/N · 正在打印：短文件名`（`ShortName` 12 字）。方案/规则见上节。
+- **整窗文件拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及全部子控件挂 `OnDragEnter/DragLeave/DragDrop`；`DragAcceptFiles(Handle,true)` + `WM_DROPFILES` 兜底内嵌子窗口；行拖拽排序只允许 `sender == _list`，且 `DragEnter`/`DragDrop` 校验；`AddPaths` 去重。空状态提示改为“拖到窗口任意位置”。外部拖放源实测：日志区、参数数字框、设置按钮均可添加；拖到已有文件/下拉去重（拖放实现早于方案化，方案化后未改动拖放）。
+- 验证：1000/880 宽下日常/封面/按页方案 + 参数弹窗截图；方案切换后列表顶部位置不变；杀进程重启自定义方案/摘要恢复；`另存为…` 建方案；封面 P<N 红字+禁用确定、恢复默认、取消；priPrinter 5 页文档封皮按页分打 `3/4/1` 完成 14 页；`PrintRuleCatalogTests` + `AppSettingsTests` 共 99 个测试通过。截图：`docs/screenshot.png`、`screenshot-cover.png`、`screenshot-page-grouped.png`、`screenshot-params.png`、`screenshot-saveas.png`、`screenshot-scheme-custom.png`。
 - `PrinterEntry.SpoolerStatusText` 映射 `PRINTER_INFO_2.Status`；`PrinterStatusProbe.ProbeAsync` 刷新后台状态 + 仅对当前选中、在线、TCP/IP 打印机做 PJL 只读探测（9100，`@PJL INFO STATUS` + `PAGECOUNT`；连接 1.2s / 读 0.7s）；`TryResolvePjlHost` 从标准 TCP/IP 端口注册表取 HostName（如 `192.168.1.27_1` → `192.168.1.27`）；虚拟（priPrinter/PORTPROMPT）和离线不探测。
 - 短状态优先级：离线/后台异常位 > PJL 面板映射 > 后台打印中/处理中 > 未知；虚拟→`虚拟`。Tooltip 含后台状态、设备/面板原文、在线、累计页数、探测方式/时间与“看不到其他电脑作业”的提示。
 - 刷新：启动/选中/刷新/点击标签触发（显示“检测中…”）+ 10 秒定时器（`showProgress:false` 静默刷新，避免每 10 秒闪一下）；本机打印期间 `_running` 跳过探测并显示 `设备：打印中`，finally 里静默重新探测；`_statusSeq`/`_statusCts` 丢弃过期结果。旧结果/旧选择不能覆盖新状态。
@@ -208,7 +221,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），以及 `PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验。共 70 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），以及 `PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验；`PrintRuleCatalog` 的规则定义/校验/摘要/页数说明；`AppSettings` 的方案迁移/自定义方案/兼容字段。共 99 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 

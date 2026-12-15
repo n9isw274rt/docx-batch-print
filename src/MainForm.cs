@@ -11,21 +11,15 @@ public sealed class MainForm : Form
     private readonly HashSet<int> _counted = new();
 
     private ComboBox _cboPrinter = null!;
-    private NumericUpDown _numCopies = null!;
-    private RadioButton _rbModeDaily = null!;
-    private RadioButton _rbModeCover = null!;
-    private RadioButton _rbModePage = null!;
-    private FlowLayoutPanel _dailyParams = null!;
-    private FlowLayoutPanel _coverParams = null!;
-    private FlowLayoutPanel _pageParams = null!;
+    private ComboBox _cboScheme = null!;
+    private Label _lblSchemeSummary = null!;
+    private Button _btnParams = null!;
+    private Button _btnSaveScheme = null!;
     private Label _lblModeHint = null!;
     private ToolTip? _modeHintTip;
-    private NumericUpDown _numCoverCopies = null!;
-    private NumericUpDown _numContentCopies = null!;
-    private NumericUpDown _numPageCoverPages = null!;
-    private NumericUpDown _numPageCoverCopies = null!;
-    private NumericUpDown _numPageContentCopies = null!;
-    private PrintRule? _runRule;
+    private bool _schemeLoading;
+    private PrintRuleDefinition? _runDefinition;
+    private Dictionary<string, int>? _runValues;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
     private SplitContainer _split = null!;
@@ -68,6 +62,7 @@ public sealed class MainForm : Form
     {
         _startupPaths = startupPaths;
         _cfg = AppSettings.Load();
+        _cfg.EnsureSchemes();
 
         BuildUi();
         RestoreWindow();
@@ -82,7 +77,7 @@ public sealed class MainForm : Form
         {
             CleanupOldLogs();
             Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
-            Log($"打印模式：{ModeName}。");
+            Log($"打印方案：{SchemeLogText()}。");
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
             _ = CheckForUpdatesAsync();
@@ -244,10 +239,11 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 4,
+            ColumnCount = 5,
             RowCount = 2,
             Margin = new Padding(0),
         };
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -255,180 +251,44 @@ public sealed class MainForm : Form
         settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(32)));
         settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(20)));
 
-        var lblMode = NewLabel("打印方式");
-        lblMode.Anchor = AnchorStyles.Left;
-        lblMode.ForeColor = SystemColors.GrayText;
-        lblMode.Margin = new Padding(0, 5, 8, 3);
+        var lblScheme = NewLabel("打印方案");
+        lblScheme.Anchor = AnchorStyles.Left;
+        lblScheme.ForeColor = SystemColors.GrayText;
+        lblScheme.Margin = new Padding(0, 5, 8, 3);
 
-        var initialMode = Math.Clamp(_cfg.PrintMode, 0, 2);
-        _rbModeDaily = new RadioButton
-        {
-            Text = "日常打印",
-            AutoSize = true,
-            Checked = initialMode == 0,
-            Margin = new Padding(0, 2, 10, 0),
-            AccessibleName = "打印模式：日常打印",
-        };
-        _rbModeCover = new RadioButton
-        {
-            Text = "封面/内容分打",
-            AutoSize = true,
-            Checked = initialMode == 1,
-            Margin = new Padding(0, 2, 10, 0),
-            AccessibleName = "打印模式：封面/内容分打",
-        };
-        _rbModePage = new RadioButton
-        {
-            Text = "封皮按页分打",
-            AutoSize = true,
-            Checked = initialMode == 2,
-            Margin = new Padding(0, 2, 0, 0),
-            AccessibleName = "打印模式：封皮按页分打",
-        };
-        _rbModeDaily.CheckedChanged += OnModeRadioChanged;
-        _rbModeCover.CheckedChanged += OnModeRadioChanged;
-        _rbModePage.CheckedChanged += OnModeRadioChanged;
-
-        var modeFlow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0),
-        };
-        modeFlow.Controls.Add(_rbModeDaily);
-        modeFlow.Controls.Add(_rbModeCover);
-        modeFlow.Controls.Add(_rbModePage);
-
-        var lblParams = NewLabel("参数");
-        lblParams.Anchor = AnchorStyles.Left;
-        lblParams.ForeColor = SystemColors.GrayText;
-        lblParams.Margin = new Padding(0, 5, 6, 3);
-
-        FlowLayoutPanel ParamFlow(params Control[] controls)
-        {
-            var flow = new FlowLayoutPanel
-            {
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                Location = new Point(0, 2),
-                Margin = new Padding(0),
-            };
-            flow.Controls.AddRange(controls);
-            return flow;
-        }
-        Label ParamLabel(string text, int right = 4) => new()
-        {
-            Text = text,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, right, 0),
-        };
-        Label UnitLabel(string text, int right = 10) => ParamLabel(text, right);
-
-        // 日常参数
-        _numCopies = new NumericUpDown
+        _cboScheme = new ComboBox
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.Copies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = Sc(230),
+            Margin = new Padding(0, 2, 8, 2),
+            AccessibleName = "打印方案",
         };
-        _numCopies.MouseWheel += OnCopiesWheel;
-        _numCopies.AccessibleName = "份数";
-        _dailyParams = ParamFlow(ParamLabel("份数"), _numCopies, UnitLabel("份", 0));
+        _schemeLoading = true;
+        foreach (var scheme in _cfg.Schemes) _cboScheme.Items.Add(scheme);
+        var initialScheme = _cfg.Schemes.FirstOrDefault(s => s.Id == _cfg.SelectedSchemeId) ?? _cfg.Schemes.FirstOrDefault();
+        _cboScheme.SelectedItem = initialScheme;
+        _schemeLoading = false;
+        _cboScheme.SelectedIndexChanged += (_, _) => { if (!_schemeLoading) OnSchemeChanged(); };
 
-        // 旧封面参数
-        _numCoverCopies = new NumericUpDown
-        {
-            Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.CoverCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        _numCoverCopies.MouseWheel += OnCopiesWheel;
-        _numCoverCopies.AccessibleName = "封皮份数";
-        _numContentCopies = new NumericUpDown
-        {
-            Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.ContentCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        _numContentCopies.MouseWheel += OnCopiesWheel;
-        _numContentCopies.AccessibleName = "内容份数";
-        _coverParams = ParamFlow(
-            ParamLabel("封皮"), _numCoverCopies, UnitLabel("份"),
-            ParamLabel("内容"), _numContentCopies, UnitLabel("份", 0));
+        _btnParams = NewButton("参数…");
+        _btnParams.Margin = new Padding(0, 2, 6, 2);
+        _btnParams.Click += (_, _) => OpenSchemeParams();
 
-        // 新封面参数
-        _numPageCoverPages = new NumericUpDown
-        {
-            Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.PageCoverPages, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        _numPageCoverPages.MouseWheel += OnCopiesWheel;
-        _numPageCoverPages.AccessibleName = "封皮页数";
-        _numPageCoverPages.ValueChanged += (_, _) => UpdateModeHint();
-        _numPageCoverCopies = new NumericUpDown
-        {
-            Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.PageCoverCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        _numPageCoverCopies.MouseWheel += OnCopiesWheel;
-        _numPageCoverCopies.AccessibleName = "封皮每页份数";
-        _numPageContentCopies = new NumericUpDown
-        {
-            Anchor = AnchorStyles.Left,
-            Width = Sc(56),
-            Minimum = 1,
-            Maximum = 999,
-            Increment = 1,
-            Value = Math.Clamp(_cfg.PageContentCopies, 1, 999),
-            Margin = new Padding(0, 0, 6, 0),
-        };
-        _numPageContentCopies.MouseWheel += OnCopiesWheel;
-        _numPageContentCopies.AccessibleName = "内容份数";
-        _pageParams = ParamFlow(
-            ParamLabel("封皮页数"), _numPageCoverPages, UnitLabel("页"),
-            ParamLabel("封皮每页"), _numPageCoverCopies, UnitLabel("份"),
-            ParamLabel("内容"), _numPageContentCopies, UnitLabel("份", 0));
+        _btnSaveScheme = NewButton("另存为…");
+        _btnSaveScheme.Margin = new Padding(0, 2, 10, 2);
+        _btnSaveScheme.Click += (_, _) => SaveAsScheme();
 
-        var paramHost = new Panel
+        _lblSchemeSummary = new Label
         {
+            AutoSize = false,
+            AutoEllipsis = true,
             Dock = DockStyle.Fill,
-            Height = Sc(28),
-            Margin = new Padding(0),
+            Height = Sc(22),
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = Color.FromArgb(0, 80, 160),
+            Margin = new Padding(0, 2, 0, 0),
         };
-        paramHost.Controls.Add(_dailyParams);
-        paramHost.Controls.Add(_coverParams);
-        paramHost.Controls.Add(_pageParams);
-        _dailyParams.Visible = initialMode == 0;
-        _coverParams.Visible = initialMode == 1;
-        _pageParams.Visible = initialMode == 2;
 
         _lblModeHint = new Label
         {
@@ -442,12 +302,13 @@ public sealed class MainForm : Form
         };
         _modeHintTip = new ToolTip();
 
-        settingsGrid.Controls.Add(lblMode, 0, 0);
-        settingsGrid.Controls.Add(modeFlow, 1, 0);
-        settingsGrid.Controls.Add(lblParams, 2, 0);
-        settingsGrid.Controls.Add(paramHost, 3, 0);
+        settingsGrid.Controls.Add(lblScheme, 0, 0);
+        settingsGrid.Controls.Add(_cboScheme, 1, 0);
+        settingsGrid.Controls.Add(_btnParams, 2, 0);
+        settingsGrid.Controls.Add(_btnSaveScheme, 3, 0);
+        settingsGrid.Controls.Add(_lblSchemeSummary, 4, 0);
         settingsGrid.Controls.Add(_lblModeHint, 0, 1);
-        settingsGrid.SetColumnSpan(_lblModeHint, 4);
+        settingsGrid.SetColumnSpan(_lblModeHint, 5);
         settingsBox.Controls.Add(settingsGrid);
         top.Controls.Add(settingsBox, 0, 1);
 
@@ -745,7 +606,7 @@ public sealed class MainForm : Form
 
         BuildContextMenu();
 
-        ApplyModeUi(log: false);
+        ApplySchemeUi(log: false, save: false);
         UpdateCounters();
         FormClosing += OnFormClosing;
         KeyDown += OnShortcut;
@@ -765,55 +626,115 @@ public sealed class MainForm : Form
         foreach (Control child in control.Controls) EnableWholeWindowDrop(child);
     }
 
-    /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打。</summary>
-    private int SelectedModeIndex => _rbModePage.Checked ? 2 : _rbModeCover.Checked ? 1 : 0;
+    private PrintSchemeSettings? SelectedScheme => _cboScheme.SelectedItem as PrintSchemeSettings;
 
-    private string ModeName => SelectedModeIndex switch
+    private string SchemeLogText()
     {
-        1 => "封面/内容分打",
-        2 => "封皮按页分打",
-        _ => "日常打印",
-    };
-
-    private void OnModeRadioChanged(object? sender, EventArgs e)
-    {
-        if (sender is RadioButton { Checked: false }) return;
-
-        ApplyModeUi(log: true);
-        // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
-        _cfg.PrintMode = SelectedModeIndex;
-        _cfg.Save();
+        var scheme = SelectedScheme;
+        if (scheme is null) return "未选择";
+        var def = PrintRuleCatalog.Find(scheme.RuleId);
+        if (def is null) return scheme.Name;
+        return $"{scheme.Name}（{def.ApplyValues(scheme.Values).Summary}）";
     }
 
-    /// <summary>切换模式时只切换参数面板和提示；三段始终占位，顶部高度不变，列表不跳动。</summary>
-    private void ApplyModeUi(bool log)
+    private void OnSchemeChanged()
     {
-        var mode = SelectedModeIndex;
-        _dailyParams.Visible = mode == 0;
-        _coverParams.Visible = mode == 1;
-        _pageParams.Visible = mode == 2;
-        UpdateModeHint();
-
-        if (!log || _log is null) return;
-        if (mode == 1)
-            Log($"切换为封面/内容分打：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
-        else if (mode == 2)
-            Log($"切换为封皮按页分打：前 {(int)_numPageCoverPages.Value} 页封皮，每页 {(int)_numPageCoverCopies.Value} 份，内容 {(int)_numPageContentCopies.Value} 份。");
-        else
-            Log("切换为日常打印。");
+        ApplySchemeUi(log: true, save: true);
     }
 
-    private void UpdateModeHint()
+    /// <summary>刷新「方案摘要 + 提示」；切换方案时可立即保存，保证被杀/异常退出也不丢。</summary>
+    private void ApplySchemeUi(bool log, bool save)
     {
-        if (_lblModeHint is null) return;
-        var text = SelectedModeIndex switch
+        var scheme = SelectedScheme;
+        if (scheme is null)
         {
-            1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
-            2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
-            _ => "整份文档按当前份数打印。",
+            _lblSchemeSummary.Text = string.Empty;
+            _lblModeHint.Text = string.Empty;
+            return;
+        }
+
+        var def = PrintRuleCatalog.Find(scheme.RuleId);
+        if (def is null) return;
+        var values = def.Normalize(scheme.Values);
+        var applied = def.ApplyValues(values);
+        var hint = def.FormatHint(values);
+
+        _lblSchemeSummary.Text = applied.Summary;
+        _lblModeHint.Text = hint;
+        _modeHintTip?.SetToolTip(_lblSchemeSummary, applied.Summary);
+        _modeHintTip?.SetToolTip(_lblModeHint, hint);
+        _modeHintTip?.SetToolTip(_cboScheme, $"{scheme.Name}（{def.Name}）");
+
+        if (save)
+        {
+            _cfg.SelectedSchemeId = scheme.Id;
+            _cfg.SyncLegacy(scheme);
+            _cfg.Save();
+        }
+
+        if (log && _log is not null)
+            Log($"切换为方案「{scheme.Name}」：{applied.Summary}。");
+    }
+
+    private void OpenSchemeParams()
+    {
+        var scheme = SelectedScheme;
+        if (scheme is null) return;
+        var def = PrintRuleCatalog.Find(scheme.RuleId);
+        if (def is null) return;
+
+        using var dlg = new RuleParamsForm(def, scheme);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+        scheme.Values = dlg.Values;
+        _cfg.SelectedSchemeId = scheme.Id;
+        _cfg.SyncLegacy(scheme);
+        _cfg.Save();
+        ApplySchemeUi(log: false, save: false);
+        Log($"已更新方案「{scheme.Name}」：{def.ApplyValues(scheme.Values).Summary}。");
+    }
+
+    private void SaveAsScheme()
+    {
+        var current = SelectedScheme;
+        if (current is null) return;
+        var def = PrintRuleCatalog.Find(current.RuleId);
+        if (def is null) return;
+
+        var names = _cfg.Schemes.Select(s => s.Name).ToList();
+        using var prompt = new SchemeNameForm(names, $"{current.Name} 副本");
+        if (prompt.ShowDialog(this) != DialogResult.OK) return;
+
+        var id = "custom-" + Guid.NewGuid().ToString("N")[..8];
+        while (_cfg.Schemes.Any(s => s.Id == id)) id = "custom-" + Guid.NewGuid().ToString("N")[..8];
+        var copy = new PrintSchemeSettings
+        {
+            Id = id,
+            Name = prompt.SchemeName,
+            RuleId = current.RuleId,
+            BuiltIn = false,
+            Values = new Dictionary<string, int>(def.Normalize(current.Values)),
         };
-        _lblModeHint.Text = text;
-        _modeHintTip?.SetToolTip(_lblModeHint, text);
+        _cfg.Schemes.Add(copy);
+        _cfg.SelectedSchemeId = copy.Id;
+        _cfg.SyncLegacy(copy);
+        _cfg.Save();
+        ReloadSchemes(copy.Id);
+        ApplySchemeUi(log: true, save: false);
+        Log($"已另存为方案「{copy.Name}」：{def.ApplyValues(copy.Values).Summary}。");
+    }
+
+    private void ReloadSchemes(string? selectId)
+    {
+        _schemeLoading = true;
+        _cboScheme.BeginUpdate();
+        _cboScheme.Items.Clear();
+        foreach (var scheme in _cfg.Schemes) _cboScheme.Items.Add(scheme);
+        var pick = _cfg.Schemes.FirstOrDefault(s => s.Id == (selectId ?? _cfg.SelectedSchemeId))
+                   ?? _cfg.Schemes.FirstOrDefault();
+        _cboScheme.SelectedItem = pick;
+        _cboScheme.EndUpdate();
+        _schemeLoading = false;
     }
 
     private Button NewButton(string text, bool enabled = true) => new()
@@ -832,15 +753,6 @@ public sealed class MainForm : Form
         AutoSize = true,
         Margin = new Padding(0),
     };
-
-    /// <summary>份数：滚轮每格只走 1（不吃系统加速），上下箭头同样 1。</summary>
-    private void OnCopiesWheel(object? sender, MouseEventArgs e)
-    {
-        if (e is HandledMouseEventArgs handled) handled.Handled = true;
-        if (sender is not NumericUpDown num) return;
-        var step = e.Delta > 0 ? 1 : -1;
-        num.Value = Math.Clamp(num.Value + step, num.Minimum, num.Maximum);
-    }
 
     /// <summary>按当前 DPI 缩放像素值（列宽、固定尺寸用）。</summary>
     private int Sc(int value) => (int)Math.Round(value * DeviceDpi / 96.0);
@@ -1878,15 +1790,9 @@ public sealed class MainForm : Form
         _btnClear.Enabled = !running;
         _btnAdd.Enabled = !running;
         _cboPrinter.Enabled = !running;
-        _numCopies.Enabled = !running;
-        _rbModeDaily.Enabled = !running;
-        _rbModeCover.Enabled = !running;
-        _rbModePage.Enabled = !running;
-        _numCoverCopies.Enabled = !running;
-        _numContentCopies.Enabled = !running;
-        _numPageCoverPages.Enabled = !running;
-        _numPageCoverCopies.Enabled = !running;
-        _numPageContentCopies.Enabled = !running;
+        _cboScheme.Enabled = !running;
+        _btnParams.Enabled = !running;
+        _btnSaveScheme.Enabled = !running;
         _btnRefresh.Enabled = !running;
 
         if (running)
@@ -1912,27 +1818,18 @@ public sealed class MainForm : Form
         var printer = Selected;
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
 
-        PrintRule? rule = null;
-        var mode = SelectedModeIndex;
-        if (mode == 1)
+        var scheme = SelectedScheme;
+        if (scheme is null) { MessageBox.Show("没有选中打印方案。", "提示"); return; }
+        var definition = PrintRuleCatalog.Find(scheme.RuleId);
+        if (definition is null) { MessageBox.Show("打印方案对应的规则不存在，请重新选择。", "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+        var values = definition.Normalize(scheme.Values);
+        var applied = definition.ApplyValues(values);
+        if (applied.Error is not null)
         {
-            var cover = (int)_numCoverCopies.Value;
-            var content = (int)_numContentCopies.Value;
-            if (cover < content)
-            {
-                MessageBox.Show($"封皮份数（{cover}）不能小于内容份数（{content}）。", "打印方案",
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-            rule = PrintRule.Cover(cover, content);
+            MessageBox.Show(applied.Error, "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
         }
-        else if (mode == 2)
-        {
-            rule = PrintRule.PageGrouped(
-                (int)_numPageCoverPages.Value,
-                (int)_numPageCoverCopies.Value,
-                (int)_numPageContentCopies.Value);
-        }
+        var rule = applied.Rule;
 
         if (printer.IsOffline &&
             MessageBox.Show($"打印机「{printer.Name}」当前显示为离线，作业会堆在队列里。\r\n仍然继续？",
@@ -1955,12 +1852,13 @@ public sealed class MainForm : Form
         }
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
-        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, string.Empty, _cfg.TimeoutSec, _cfg.HangSeconds);
+        var opt = new PrintOptions(printer.Name, printer.Port, applied.Copies, string.Empty, _cfg.TimeoutSec, _cfg.HangSeconds);
 
         _counted.Clear();
         _runTotal = tasks.Count;
         _runDone = 0;
-        _runRule = rule;
+        _runDefinition = definition;
+        _runValues = values;
         _bar.Maximum = Math.Max(1, _runTotal);
         _bar.Value = 0;
         _lblProgress.Text = $"0 / {_runTotal}";
@@ -1970,12 +1868,7 @@ public sealed class MainForm : Form
         // 去掉列表的选中态和虚线焦点框，并让焦点落到"停止"上，打印时界面更干净
         _list.SelectedItems.Clear();
         _btnStop.Focus();
-        if (rule is { Mode: PrintMode.PageGroupedCover })
-            Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封皮按页分打：前 {rule.CoverPages} 页封皮，每页 {rule.CoverCopies} 份，内容 {rule.ContentCopies} 份）");
-        else if (rule is { SplitCover: true })
-            Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封面/内容：封皮 {rule.CoverCopies} 份、内容 {rule.ContentCopies} 份）");
-        else
-            Log($"开始打印 {tasks.Count} 份 → {printer.Name}（份数 {(int)_numCopies.Value}）");
+        Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（{scheme.Name}：{applied.Summary}）");
 
         var progress = new Progress<JobUpdate>(OnJobUpdate);
         try
@@ -2084,23 +1977,11 @@ public sealed class MainForm : Form
         if (u.State != JobState.Pending) _list.EnsureVisible(u.Index);
     }
 
-    /// <summary>封面模式下完成时的出纸页数说明（封皮 P + 内容 N×(L-1)）。</summary>
+    /// <summary>完成时的出纸页数说明，由当前规则定义提供（日常整份不显示）。</summary>
     private string? CoverPlanNote(int pageCount)
     {
-        if (_runRule is not { SplitCover: true } || pageCount <= 0) return null;
-
-        if (_runRule is { Mode: PrintMode.PageGroupedCover })
-        {
-            var coverPages = _runRule.CoverPages;
-            if (pageCount <= coverPages) return null;
-            var contentPages = pageCount - coverPages;
-            var physical = _runRule.CoverCopies * coverPages + _runRule.ContentCopies * contentPages;
-            return $"封皮 {_runRule.CoverCopies}×{coverPages} + 内容 {_runRule.ContentCopies}×{contentPages} = {physical} 页";
-        }
-
-        var oldContentPages = pageCount - 1;
-        var oldPhysical = _runRule.CoverCopies + _runRule.ContentCopies * oldContentPages;
-        return $"封皮 {_runRule.CoverCopies} + 内容 {_runRule.ContentCopies}×{oldContentPages} = {oldPhysical} 页";
+        if (_runDefinition is null || _runValues is null || pageCount <= 0) return null;
+        return _runDefinition.PlanNote?.Invoke(_runValues, pageCount);
     }
 
     // ------------------------------------------------------------------ 窗口
@@ -2186,13 +2067,7 @@ public sealed class MainForm : Form
     private void SaveSettings()
     {
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
-        _cfg.PrintMode = SelectedModeIndex;
-        _cfg.Copies = (int)_numCopies.Value;
-        _cfg.CoverCopies = (int)_numCoverCopies.Value;
-        _cfg.ContentCopies = (int)_numContentCopies.Value;
-        _cfg.PageCoverPages = (int)_numPageCoverPages.Value;
-        _cfg.PageCoverCopies = (int)_numPageCoverCopies.Value;
-        _cfg.PageContentCopies = (int)_numPageContentCopies.Value;
+        if (SelectedScheme is { } scheme) _cfg.SyncLegacy(scheme);
         if (WindowState != FormWindowState.Minimized)
             _cfg.Maximized = WindowState == FormWindowState.Maximized;
 
