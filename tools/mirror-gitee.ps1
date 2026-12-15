@@ -1,5 +1,5 @@
 # 把 GitHub Release 的发布包与 SHA256SUMS.txt 原样镜像到 Gitee Releases（更新下载备用源）。
-# 用法：pwsh tools\mirror-gitee.ps1 -Tag v1.4.4 [-TokenFile E:\DEV\gitee.txt]
+# 用法：pwsh tools\mirror-gitee.ps1 -Tag v1.4.4 [-TokenFile <本机凭据文件>]
 # token 优先取 -Token / 环境变量 GITEE_TOKEN / -TokenFile；不要把 token 写进仓库。
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
