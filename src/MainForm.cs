@@ -1536,9 +1536,10 @@ public sealed class MainForm : Form
         _cfg.Save();
         CleanupOldLogs();
 
+        var autoDownload = _cfg.AutoCheckUpdate && _cfg.AutoInstallUpdate;
         Log($"设置已保存：队列超时 {_cfg.TimeoutSec}s，卡死判定 {_cfg.HangSeconds}s，" +
             $"日志保留 {(_cfg.LogRetentionDays == 0 ? "永久" : _cfg.LogRetentionDays + " 天")}，" +
-            $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(_cfg.AutoInstallUpdate ? "开" : "关")}。");
+            $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(autoDownload ? "开" : "关")}。");
     }
 
     /// <summary>

@@ -82,6 +82,15 @@ tools/make-icon.ps1   生成 src/app.ico
 - `AppDiagnostics` 只读注册表和运行时，**不创建 WPS COM 实例、不枚举打印机**（避免拖慢/触发弹窗）；WPS 可用性看 `KWPS.Application` 注册，版本读 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 的 `Version`。诊断文本包含版本/构建/系统/运行时/WPS/程序/数据/日志目录，不包含文档内容、文件名或打印机列表。
 - `AppDiagnosticsTests` 覆盖诊断文本与环境描述；测试总数随 About 改动从 72 变 74。About 截图：`docs/screenshot-about.png`；关于/诊断交互已用真实窗口和剪贴板验证（复制文本、检查更新关闭 About 并显示「已是最新版本」）。
 
+## 设置约定（2026-12-15 重做）
+
+- `SettingsForm` 分组：**打印与队列**（队列等待超时、WPS 卡死判定）、**日志与配置**（日志保留天数、配置/日志目录提示）、**更新**（启动后检查更新、自动下载）。文案要解释“默认值/生效时机”，别只写字段名。
+- **自动下载依赖自动检查**：关闭「启动后检查更新」时「发现新版本后自动下载」置灰；但 `AutoInstallUpdate` 属性保留用户的勾选值（重新开启自动检查后恢复），不要把它强制写成 false。`MainForm.OpenSettings` 记录日志时用 `AutoCheckUpdate && AutoInstallUpdate` 表示实际生效值。
+- 「恢复默认」只重置本页字段并显示状态“已恢复默认值；点「确定」保存后生效”，**不自动保存、不弹确认框**；`取消`/`Esc` 丢弃。默认值来自 `new AppSettings()`：180 秒 / 120 秒 / 30 天 / 自动检查开 / 自动下载开。
+- 数字框保持滚轮一格一步；`AccessibleName` 要设置（队列等待超时、WPS 卡死判定、日志保留天数）；不要加开始前确认、清空队列确认等与既有约束冲突的东西。
+- 目录提示直接展示 `AppSettings.DataDir`；左下「打开配置与日志目录」+「恢复默认」，右下「取消」「确定」；`AcceptButton`/`CancelButton` 保留。截图 `docs/screenshot-settings.png`。
+- 已验证：初始值、关闭自动检查后自动下载变灰、恢复默认后重新启用并显示状态、取消不保存、Dialog 尺寸/文案不裁切（576x599）。无新增单测，测试仍为 74 个。
+
 ## 更新交互约定（2026-12-15 改版）
 
 - **用户明确：去掉 24 小时节流**。不要再加回 `LastUpdateCheckUtc`/节流逻辑；启动后后台检查一次，运行期间每 30 分钟复查，手动检查随时可用（手动检查失败才显示“检查更新失败，点此重试”；自动检查失败安静，不打扰）。

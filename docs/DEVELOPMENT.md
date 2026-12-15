@@ -13,7 +13,7 @@ src/
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列
 ├─ UpdateService.cs  版本检查与更新包下载
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
-├─ SettingsForm.cs   设置对话框
+├─ SettingsForm.cs   设置对话框：打印与队列 / 日志与配置 / 更新，恢复默认与目录入口
 ├─ UpdateForm.cs     更新确认/下载/安装弹窗（唯一安装入口）
 ├─ ReleaseNotesFormatter.cs  更新说明 Markdown → RichTextBox 轻量排版
 ├─ AboutForm.cs      关于对话框：版本、运行环境、目录、诊断复制、链接、检查更新入口
@@ -144,6 +144,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
 - **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
 - `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；共 74 个测试通过。
+
+### 设置（2026-12-15 重做）
+
+- 分组与文案见 README「设置」；数值范围/步长不变（超时 10–3600/10s，卡死 10–3600/10s，日志 0–3650/5 天），滚轮一格一步不变。
+- 关闭自动检查 → 自动下载 checkbox 置灰（`AutoInstallUpdate` 保留勾选值；主窗口日志用 `AutoCheckUpdate && AutoInstallUpdate` 记录实际生效值）。
+- 「恢复默认」只重置字段并写状态行，不保存；确定才应用。默认值来自 `new AppSettings()`。
+- 紧凑布局：去掉旧版空余高度；`ClientSize=560x560`，约 576x599；验证了恢复默认、自动下载联动、取消关闭、文案不裁切。截图 `docs/screenshot-settings.png`。
 
 ### 关于与诊断（2026-12-15）
 

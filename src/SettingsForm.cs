@@ -7,6 +7,7 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _logDays;
     private readonly CheckBox _autoCheck;
     private readonly CheckBox _autoInstall;
+    private readonly Label _status;
 
     public SettingsForm(AppSettings cfg)
     {
@@ -17,103 +18,167 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(500, 432);
+        ClientSize = new Size(560, 560);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
+        _timeout.AccessibleName = "队列等待超时（秒）";
         _hang = Number(cfg.HangSeconds, 10, 3600, 10);
+        _hang.AccessibleName = "WPS 卡死判定（秒）";
         _logDays = Number(cfg.LogRetentionDays, 0, 3650, 5);
+        _logDays.AccessibleName = "日志保留天数";
 
         _autoCheck = new CheckBox
         {
-            Text = "启动后检查更新（运行期间每 30 分钟复查）",
+            Text = "启动后检查更新",
             AutoSize = true,
             Checked = cfg.AutoCheckUpdate,
-            Margin = new Padding(0, 3, 0, 3),
+            Margin = new Padding(0, 2, 0, 1),
         };
         _autoInstall = new CheckBox
         {
-            Text = "发现新版本后自动下载（安装前仍会确认）",
+            Text = "发现新版本后自动下载",
             AutoSize = true,
             Checked = cfg.AutoInstallUpdate,
-            Margin = new Padding(0, 3, 0, 3),
+            Enabled = cfg.AutoCheckUpdate,
+            Margin = new Padding(0, 2, 0, 1),
         };
+        _autoCheck.CheckedChanged += (_, _) => SyncAutoInstall();
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 4,
+            RowCount = 7,
             Padding = new Padding(12, 10, 12, 10),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // intro
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 打印与队列
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 日志与配置
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 更新
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // spacer
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // status
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // footer
 
-        root.Controls.Add(Group("打印", new (string, Control, string)[]
+        var intro = new Label
         {
-            ("每份等待队列清空（秒）", _timeout, "送出后等打印机队列排空的最长时间，超时则继续下一份。"),
-            ("WPS 无响应判定（秒）", _hang, "超过这个时间没有回应，就重启 WPS 并重试当前这份。"),
-        }), 0, 0);
+            AutoSize = true,
+            MaximumSize = new Size(520, 0),
+            Text = "修改后点「确定」保存并立即生效，无需重启；「恢复默认」只重置本页选项，不会自动保存。",
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(0, 0, 0, 8),
+        };
 
-        root.Controls.Add(Group("日志", new (string, Control, string)[]
+        _status = new Label
         {
-            ("保留天数", _logDays, "0 表示永不清理。日志位于「日志目录」按钮所指的位置。"),
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            Height = 20,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(0, 2, 0, 4),
+        };
+
+        root.Controls.Add(intro, 0, 0);
+        root.Controls.Add(Group("打印与队列", new (string Label, Control Control, string Hint)[]
+        {
+            ("队列等待超时（秒）", _timeout,
+                "每份送出后等待本机打印队列清空的最长时间；超时会提示并继续下一份。默认 180 秒。"),
+            ("WPS 卡死判定（秒）", _hang,
+                "单份多久没有进展就判定 WPS 卡死；会重启自己启动的 WPS 并重试当前这份。默认 120 秒。"),
         }), 0, 1);
 
-        root.Controls.Add(Group("更新", new (string, Control, string)[]
+        root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]
         {
-            ("", _autoCheck, ""),
-            ("", _autoInstall, ""),
+            ("日志保留（天）", _logDays,
+                "0 表示永不清理；启动和保存设置时会清理过期日志。默认 30 天。"),
+            ("", new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(480, 0),
+                ForeColor = SystemColors.GrayText,
+                Text = $"配置与日志保存在 {AppSettings.DataDir}；可用左下角链接打开。",
+                Margin = new Padding(0, 0, 0, 6),
+            }, ""),
         }), 0, 2);
 
-        // 底部：左边链接、右边按钮，两栏各自贴边，不再挤出窗口
+        root.Controls.Add(Group("更新", new (string Label, Control Control, string Hint)[]
+        {
+            ("", _autoCheck, "运行期间每 30 分钟复查；手动检查随时可用。默认开启。"),
+            ("", _autoInstall, "只准备安装包，安装前仍会在弹窗中确认；关闭自动检查时此项不生效。默认开启。"),
+        }), 0, 3);
+
+        // 底部：左边链接与恢复默认，右边取消/确定
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0, 8, 0, 0),
+            Margin = new Padding(0, 4, 0, 0),
             AutoSize = true,
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var footerLeft = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0),
+        };
 
         var dataLink = new LinkLabel
         {
             Text = "打开配置与日志目录",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(2, 9, 0, 0),
+            Margin = new Padding(2, 8, 12, 0),
         };
         dataLink.LinkClicked += (_, _) => OpenDataDir();
+
+        var reset = new Button
+        {
+            Text = "恢复默认",
+            AutoSize = true,
+            Padding = new Padding(12, 2, 12, 2),
+            Margin = new Padding(0),
+        };
+        reset.Click += (_, _) => ResetDefaults();
+        footerLeft.Controls.Add(dataLink);
+        footerLeft.Controls.Add(reset);
 
         var buttons = new FlowLayoutPanel
         {
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             FlowDirection = FlowDirection.RightToLeft,
             WrapContents = false,
             Anchor = AnchorStyles.Right,
             Margin = new Padding(0),
         };
-
         var ok = new Button { Text = "确定", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.OK };
         var cancel = new Button { Text = "取消", AutoSize = true, Padding = new Padding(16, 2, 16, 2), DialogResult = DialogResult.Cancel };
-        var reset = new Button { Text = "恢复默认", AutoSize = true, Padding = new Padding(12, 2, 12, 2) };
-        reset.Click += (_, _) => ResetDefaults();
-
         buttons.Controls.Add(ok);
         buttons.Controls.Add(cancel);
-        buttons.Controls.Add(reset);
 
-        footer.Controls.Add(dataLink, 0, 0);
+        footer.Controls.Add(footerLeft, 0, 0);
         footer.Controls.Add(buttons, 1, 0);
-        root.Controls.Add(footer, 0, 3);
+        root.Controls.Add(_status, 0, 5);
+        root.Controls.Add(footer, 0, 6);
 
         Controls.Add(root);
         AcceptButton = ok;
         CancelButton = cancel;
+    }
+
+    private void SyncAutoInstall()
+    {
+        _autoInstall.Enabled = _autoCheck.Checked;
     }
 
     private static NumericUpDown Number(int value, int min, int max, int step)
@@ -193,8 +258,8 @@ public sealed class SettingsForm : Form
                     AutoSize = true,
                     ForeColor = SystemColors.GrayText,
                     Anchor = AnchorStyles.Left,
-                    Margin = new Padding(0, 0, 0, 8),
-                    MaximumSize = new Size(440, 0),
+                    Margin = new Padding(0, 0, 0, 7),
+                    MaximumSize = new Size(480, 0),
                 };
                 grid.Controls.Add(hintLabel, 0, row);
                 grid.SetColumnSpan(hintLabel, 2);
@@ -217,6 +282,9 @@ public sealed class SettingsForm : Form
         _logDays.Value = d.LogRetentionDays;
         _autoCheck.Checked = d.AutoCheckUpdate;
         _autoInstall.Checked = d.AutoInstallUpdate;
+        SyncAutoInstall();
+        _status.ForeColor = SystemColors.GrayText;
+        _status.Text = "已恢复默认值；点「确定」保存后生效。";
     }
 
     private static void OpenDataDir()
@@ -238,4 +306,3 @@ public sealed class SettingsForm : Form
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;
 }
-
