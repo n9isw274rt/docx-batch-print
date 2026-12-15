@@ -24,12 +24,17 @@ public sealed record UpdateCheck(bool Ok, UpdateInfo? Info);
 /// </summary>
 public static class UpdateService
 {
-    private static readonly HttpClient Http = CreateClient();
+    private static readonly HttpClient Http = CreateClient(TimeSpan.FromSeconds(15));
 
-    private static HttpClient CreateClient()
+    // 自包含更新包约 66MB，15 秒的 API 超时会把它掐断；下载单独给足时间，由调用方 CancellationToken 控制总时限。
+    private static readonly HttpClient DownloadHttp = CreateClient(TimeSpan.FromMinutes(15));
+
+    private const long SelfContainedExeMinBytes = 16L * 1024 * 1024;
+
+    private static HttpClient CreateClient(TimeSpan timeout)
     {
         var handler = new HttpClientHandler { AutomaticDecompression = DecompressionMethods.All };
-        var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+        var client = new HttpClient(handler) { Timeout = timeout };
         client.DefaultRequestHeaders.UserAgent.ParseAdd($"DocxPrint/{AppInfo.VersionText}");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
@@ -71,6 +76,7 @@ public static class UpdateService
             string? sumsUrl = null;
             long assetSize = 0;
             var bestScore = int.MaxValue;
+            var preferSelfContained = IsRunningSelfContained();
 
             if (root.TryGetProperty("assets", out var assets) && assets.ValueKind == JsonValueKind.Array)
             {
@@ -85,14 +91,10 @@ public static class UpdateService
                         continue;
                     }
 
-                    // 评分：框架依赖单文件 exe 最好；其次框架依赖 zip；自包含包最后
-                    var isExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-                    var isZip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
-                    if (!isExe && !isZip) continue;
-
-                    var selfContained = name.Contains("selfcontained", StringComparison.OrdinalIgnoreCase);
-                    var score = (isExe ? 0 : 2) + (selfContained ? 4 : 0);
-                    if (score >= bestScore) continue;
+                    // 评分：优先选与当前部署方式一致的资产——框架依赖版选精简 exe，
+                    // 带运行时版选 selfcontained exe；类型不匹配时 +4，仅作为没有匹配资产时的兜底。
+                    var score = ScoreUpdateAsset(name, preferSelfContained);
+                    if (score < 0 || score >= bestScore) continue;
 
                     bestScore = score;
                     assetName = name;
@@ -119,7 +121,7 @@ public static class UpdateService
             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
                 uri.Scheme != Uri.UriSchemeHttps) return false;
 
-            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using var response = await DownloadHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.OK) return false;
 
             var total = response.Content.Headers.ContentLength ?? 0;
@@ -179,6 +181,40 @@ public static class UpdateService
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// 当前进程是否来自带运行时的自包含版。框架依赖单文件只有几百 KB，
+    /// 自包含单文件约 66MB，按 exe 体积粗判即可；判断失败按框架依赖处理。
+    /// </summary>
+    public static bool IsRunningSelfContained()
+    {
+        try
+        {
+            var path = Environment.ProcessPath;
+            return !string.IsNullOrEmpty(path) && File.Exists(path) && IsSelfContainedExeSize(new FileInfo(path).Length);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool IsSelfContainedExeSize(long bytes) => bytes >= SelfContainedExeMinBytes;
+
+    /// <summary>
+    /// 给 Release 资产打分：与当前部署方式匹配的 exe 最优（0），匹配的 zip 次之（2）；
+    /// 类型不匹配 +4 仅作兜底。返回 -1 表示不是可下载资产（如 SHA256SUMS.txt）。
+    /// </summary>
+    public static int ScoreUpdateAsset(string? name, bool preferSelfContained)
+    {
+        if (string.IsNullOrEmpty(name)) return -1;
+        var isExe = name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+        var isZip = name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+        if (!isExe && !isZip) return -1;
+
+        var selfContained = name.Contains("selfcontained", StringComparison.OrdinalIgnoreCase);
+        return (isExe ? 0 : 2) + (selfContained == preferSelfContained ? 0 : 4);
     }
 
     /// <summary>"v1.2.3" / "1.2" / "1.2.3-beta" 都能解析。</summary>

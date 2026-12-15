@@ -1165,7 +1165,11 @@ public sealed class MainForm : Form
             Directory.CreateDirectory(tempRoot);
             var file = Path.Combine(tempRoot, "update.bin");
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            // 带运行时更新包约 66MB，给足 15 分钟；框架依赖版仍按 3 分钟。
+            var downloadTimeout = info.AssetSize >= 20L * 1024 * 1024
+                ? TimeSpan.FromMinutes(15)
+                : TimeSpan.FromMinutes(3);
+            using var cts = new CancellationTokenSource(downloadTimeout);
             var ok = await UpdateService.DownloadAsync(info.AssetUrl!, file, null, cts.Token).ConfigureAwait(false);
             if (!ok)
             {

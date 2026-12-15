@@ -17,6 +17,21 @@ public sealed class UpdateInstallerTests : IDisposable
 
     public void Dispose()
     {
+        // 个别用例会把文件设为只读，清理前先恢复可删
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    var attrs = File.GetAttributes(file);
+                    if ((attrs & FileAttributes.ReadOnly) != 0)
+                        File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                }
+                catch { }
+            }
+        }
+        catch { }
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
 
@@ -180,6 +195,41 @@ public sealed class UpdateInstallerTests : IDisposable
     }
 
     [Fact]
+    public void ReplaceExecutable_ReadOnlyTarget_IsReplaced()
+    {
+        // 微信接收的 exe 常带只读属性；只读目标不能让自动更新失败
+        var (target, exe, exeName) = CreateInstall(0x4F, "notes.txt");
+        File.SetAttributes(exe, File.GetAttributes(exe) | FileAttributes.ReadOnly);
+        var tempRoot = P("temp");
+        Directory.CreateDirectory(tempRoot);
+        var newExe = P("new.exe");
+        File.WriteAllBytes(newExe, FakeExe(0x4E));
+
+        var backup = UpdateInstaller.ReplaceExecutable(newExe, target, tempRoot, exeName);
+
+        Assert.Equal(FakeExe(0x4E), File.ReadAllBytes(exe));
+        Assert.Equal(FakeExe(0x4F), File.ReadAllBytes(backup));
+        Assert.False(File.GetAttributes(exe).HasFlag(FileAttributes.ReadOnly));
+        Assert.Equal("keep me: notes.txt", File.ReadAllText(Path.Combine(target, "notes.txt")));
+    }
+
+    [Fact]
+    public void ReplaceExecutable_ReadOnlyNewFile_LeavesTargetWritable()
+    {
+        var (target, exe, exeName) = CreateInstall(0x4F);
+        var tempRoot = P("temp");
+        Directory.CreateDirectory(tempRoot);
+        var newExe = P("new.exe");
+        File.WriteAllBytes(newExe, FakeExe(0x4E));
+        File.SetAttributes(newExe, File.GetAttributes(newExe) | FileAttributes.ReadOnly);
+
+        UpdateInstaller.ReplaceExecutable(newExe, target, tempRoot, exeName);
+
+        Assert.Equal(FakeExe(0x4E), File.ReadAllBytes(exe));
+        Assert.False(File.GetAttributes(exe).HasFlag(FileAttributes.ReadOnly));
+    }
+
+    [Fact]
     public void ReplaceExecutable_MissingNewFile_LeavesInstallUntouched()
     {
         var (target, exe, exeName) = CreateInstall(0x4F, "notes.txt");
@@ -208,6 +258,25 @@ public sealed class UpdateInstallerTests : IDisposable
 
         Assert.Equal(FakeExe(0x4F), File.ReadAllBytes(exe));
         Assert.Equal("keep me: notes.txt", File.ReadAllText(Path.Combine(target, "notes.txt")));
+    }
+
+    [Fact]
+    public void RestoreExecutable_ReadOnlyTargetAndBackup_IsRestoredWritable()
+    {
+        var (target, exe, exeName) = CreateInstall(0x4F);
+        var tempRoot = P("temp");
+        Directory.CreateDirectory(tempRoot);
+        var newExe = P("new.exe");
+        File.WriteAllBytes(newExe, FakeExe(0x4E));
+
+        var backup = UpdateInstaller.ReplaceExecutable(newExe, target, tempRoot, exeName);
+        File.SetAttributes(exe, File.GetAttributes(exe) | FileAttributes.ReadOnly);
+        File.SetAttributes(backup, File.GetAttributes(backup) | FileAttributes.ReadOnly);
+
+        UpdateInstaller.RestoreExecutable(backup, target, exeName);
+
+        Assert.Equal(FakeExe(0x4F), File.ReadAllBytes(exe));
+        Assert.False(File.GetAttributes(exe).HasFlag(FileAttributes.ReadOnly));
     }
 
     [Fact]

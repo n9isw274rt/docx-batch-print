@@ -286,7 +286,11 @@ public static class UpdateInstaller
             {
                 try
                 {
+                    // 微信等接收的文件常带“只读”属性；只读目标会让 File.Move 覆盖报
+                    // “Access to the path is denied.”。更新前清掉只读，替换后再确保新文件可写。
+                    ClearReadOnly(targetExe);
                     File.Move(staging, targetExe, overwrite: true);
+                    ClearReadOnly(targetExe);
                     break;
                 }
                 catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < ReplaceAttempts - 1)
@@ -315,7 +319,9 @@ public static class UpdateInstaller
         {
             try
             {
+                ClearReadOnly(targetExe);
                 File.Copy(backupExe, targetExe, overwrite: true);
+                ClearReadOnly(targetExe);
                 break;
             }
             catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < ReplaceAttempts - 1)
@@ -445,6 +451,23 @@ public static class UpdateInstaller
         var root = NormalizeDir(dir);
         var prefix = root.EndsWith(Path.DirectorySeparatorChar) ? root : root + Path.DirectorySeparatorChar;
         return full.Length > root.Length && full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 清除文件的只读属性（微信接收的 exe 常带只读）。只读不构成安全边界，
+    /// 但会让 File.Move/File.Copy 覆盖时报 UnauthorizedAccessException。
+    /// 失败时保持原状，由后续文件操作按原逻辑报错/重试。
+    /// </summary>
+    private static void ClearReadOnly(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return;
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReadOnly) == 0) return;
+            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+        }
+        catch { }
     }
 
     private static void TryDeleteFile(string path)

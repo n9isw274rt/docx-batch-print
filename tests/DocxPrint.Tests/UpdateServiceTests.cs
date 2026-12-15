@@ -28,6 +28,30 @@ public class UpdateServiceTests
         Assert.Null(UpdateService.ParseVersion(tag));
     }
 
+    [Theory]
+    [InlineData("DocxPrint-v1.3.1-win-x64.exe", false, 0)]
+    [InlineData("DocxPrint-v1.3.1-win-x64.zip", false, 2)]
+    [InlineData("DocxPrint-v1.3.1-win-x64-selfcontained.exe", false, 4)]
+    [InlineData("DocxPrint-v1.3.1-win-x64-selfcontained.zip", false, 6)]
+    [InlineData("DocxPrint-v1.3.1-win-x64-selfcontained.exe", true, 0)]
+    [InlineData("DocxPrint-v1.3.1-win-x64-selfcontained.zip", true, 2)]
+    [InlineData("DocxPrint-v1.3.1-win-x64.exe", true, 4)]
+    [InlineData("SHA256SUMS.txt", false, -1)]
+    public void ScoreUpdateAsset_MatchesDeploymentFlavor(string name, bool preferSelfContained, int expected)
+    {
+        Assert.Equal(expected, UpdateService.ScoreUpdateAsset(name, preferSelfContained));
+    }
+
+    [Theory]
+    [InlineData(300_000, false)]
+    [InlineData(16L * 1024 * 1024 - 1, false)]
+    [InlineData(16L * 1024 * 1024, true)]
+    [InlineData(66_000_000, true)]
+    public void IsSelfContainedExeSize_UsesSizeThreshold(long bytes, bool expected)
+    {
+        Assert.Equal(expected, UpdateService.IsSelfContainedExeSize(bytes));
+    }
+
     [Fact]
     public void ParseVersion_NewerThanCurrent_ComparesCorrectly()
     {

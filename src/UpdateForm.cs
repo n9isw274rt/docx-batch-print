@@ -131,7 +131,9 @@ public sealed class UpdateForm : Form
         {
             Directory.CreateDirectory(tempRoot);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
-            timeout.CancelAfter(TimeSpan.FromMinutes(3));
+            timeout.CancelAfter(_info.AssetSize >= 20L * 1024 * 1024
+                ? TimeSpan.FromMinutes(15)
+                : TimeSpan.FromMinutes(3));
 
             var progress = new Progress<long>(percent =>
             {
