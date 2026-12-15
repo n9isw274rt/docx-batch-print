@@ -55,7 +55,7 @@ src/                  全部代码（无第三方依赖）
   AppInfo.cs          名称、版本、仓库地址（改名只改这里）
   AppSettings.cs      配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
 docs/                 DEVELOPMENT（开发）、design/（功能设计记录）、release-notes/（每版说明）、screenshot*.png
-.github/              issue 模板、PR 模板、workflows
+.github/              issue 模板、workflows（不接收 PR）
 tools/make-icon.ps1   生成 src/app.ico
 ```
 
@@ -134,7 +134,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - 领域模型在 `src/PrintPlan.cs`：`PrintRule(Mode,CoverPages,CoverCopies,ContentCopies)` / `PrintPlanBuilder` / `PrintPlan` / `PrintSegment(Pages,Copies,Collate)`；引擎只认 `PrintPlan`，不知道“四皮三内/4皮1内”；不引入通用规则引擎。新模式固定两段（封皮范围 + 内容范围），部分失败提示为“封皮已送出，内容未送出”。
 - 所有分段**连续提交、最后只等一次队列**；段间不等、不检查取消；部分送出标 `Failed`、写明已送出段数、**不自动重打整行**；停止在文件边界生效。
 - 完成日志/tooltip 实际页数：旧 `封皮 P + 内容 N×(L-1)`；新 `封皮 P×K + 内容 N×(L-K)`；「页数」列仍是文档逻辑页数。
-- 设计文档：旧模式 `docs/design/cover-content-print.md`；新模式 `docs/design/page-grouped-cover.md`（含 Phase 0 结论与真机待验项）。
+- 历史设计记录（UI 描述为当时设计，规则仍有效；当前 UI 以本文件和 README 为准）：旧模式 `docs/design/cover-content-print.md`；新模式 `docs/design/page-grouped-cover.md`（含 Phase 0 结论与真机待验项）。
 - 当前状态：新模式已在本机用 WPS→PDF、离线 Xerox 队列、priPrinter UI 验证；**真机 `Collate=false` 物理顺序尚未验证**（Xerox 离线）。
 
 ## 共享打印机与队列约定（用户已确认，不要擅自“改进”）
@@ -148,7 +148,7 @@ tools/make-icon.ps1   生成 src/app.ico
 
 ## 仓库约定
 
-- **直接提交到 `main`**，不过 PR、不开分支保护。分支用 `feat/xxx` / `fix/xxx` 可选。
+- **直接提交到 `main`，不接收 Pull Request**、不开分支保护；外部贡献通过 Issue 反馈，由维护者确认后直接提交。分支用 `feat/xxx` / `fix/xxx` 可选（本地/临时）。
 - **默认只在本地 commit，不自动 push**。只有用户明确说“推送”“发版”“推到 GitHub”时，才执行 `git push`；不得自作主张推送到远端。
 - **发版必须得到用户明确确认**。未确认时只做本地 commit、汇报结果；不 `git tag`、不 push、不创建 Release。
 - **commit 格式**：`type: 中文摘要`，type ∈ `feat` `fix` `docs` `chore` `refactor` `test` `release`。一条 commit 一件事。

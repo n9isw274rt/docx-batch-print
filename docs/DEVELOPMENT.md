@@ -74,7 +74,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 封面/内容分打（皮内打印）
 
-队列级打印模式：日常整份 / 封面内容分打（默认日常）。设计见 `docs/design/cover-content-print.md`，要点：
+队列级打印模式：日常整份 / 封面内容分打 / 封皮按页分打（默认日常）。历史设计记录见 `docs/design/cover-content-print.md`（UI 描述为当时设计，规则仍有效；当前 UI 见上节），要点：
 
 - UI：顶部「打印设置」组里「打印方式」单选三选一（日常 / 封面内容分打 / 封皮按页分打），参数和提示固定在同一行/下一行；共享同一队列；`AppSettings` 保存 `CoverCopies` / `ContentCopies` 及 `PrintMode`。
 - **模式记忆**：`AppSettings.PrintMode`（默认 0 日常）在启动时恢复（`Math.Clamp(0,2)`）；切换模式时立即保存（异常退出不丢），`SaveSettings` 也保存；启动日志记录当前模式；旧配置无字段时回落日常。`AppSettingsTests` 覆盖默认值/JSON 往返/旧配置回落。
@@ -87,7 +87,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 封皮按页分打（多页封皮）
 
-「打印设置」里的第三种打印方式，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。设计见 `docs/design/page-grouped-cover.md`。
+「打印设置」里的第三种打印方式，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。历史设计记录见 `docs/design/page-grouped-cover.md`（UI 描述为当时设计，规则仍有效；当前 UI 见上节）。
 
 - 规则：前 K 页封皮，每页各打 P 份并按页分组；第 K+1～L 页内容整份打 N 份；不要求 `P >= N`，要求 `1 <= K < L`；单面。
 - 计划：`PrintSegment` 带 `Collate`，新模式固定两段：
