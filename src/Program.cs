@@ -40,7 +40,7 @@ internal static class Program
         using var mutex = new Mutex(true, @"Local\DocxPrint.SingleInstance", out var isFirst);
         if (!isFirst)
         {
-            MessageBox.Show("「docx 批量打印」已经在运行了，别开两个抢打印机。", "提示",
+            MessageBox.Show($"「{AppInfo.DisplayName}」已经在运行了，别开两个抢打印机。", "提示",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }

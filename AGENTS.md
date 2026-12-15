@@ -49,6 +49,7 @@ src/                  全部代码（无第三方依赖）
   UpdateService.cs    版本检查、下载、SHA256 校验
   UpdateInstaller.cs  就地更新（Prepare/Apply/临时目录清理）
   SettingsForm.cs / UpdateForm.cs / AboutForm.cs
+  AppDiagnostics.cs   关于/诊断信息：系统、.NET、WPS（只读注册表）、目录、复制文本
   AppInfo.cs          名称、版本、仓库地址（改名只改这里）
   AppSettings.cs      配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
 docs/                 DEVELOPMENT（开发）、design/（功能设计草案）、release-notes/（每版说明）、screenshot.png
@@ -71,6 +72,15 @@ tools/make-icon.ps1   生成 src/app.ico
 9. `JOB_CONTROL_DELETE = 5`；`PRINTER_CONTROL_PURGE` 需要 `PRINTER_ALL_ACCESS` 权限句柄，失败才回退逐条删除。
 10. **不要假设 exe 文件名叫 `DocxPrint.exe`**。用户直接运行下载的 `DocxPrint-vX.Y.Z-win-x64.exe` 很常见，更新器必须用当前进程的实际文件名（`Environment.ProcessPath`），安装后仍以同名文件重启。
 11. 启动时在后台清理 `%TEMP%\DocxPrint-update-*`：带 `app/` 的旧版整目录副本立即清掉；新版临时目录保留一天。清理必须跳过当前程序所在目录，且不能在 `--apply-update` 模式里执行（会删掉更新器自己）。
+
+## 关于/诊断/命名约定（2026-12-15）
+
+- 对外产品名统一用 `AppInfo.DisplayName`（**文印助手**）；窗口标题、单实例提示、关于页都用它。`docx 批量打印工具` 只作副标题/描述，不要再把旧名 `docx 批量打印` 当产品名（`Program` 单实例提示已改）。
+- `AboutForm` 展示：图标、名称、版本、运行环境（系统 / .NET / WPS）、程序目录、数据目录与「打开」链接；链接行（发布页 / 问题反馈 / 开源许可 MIT / 打开日志目录）；「复制诊断信息」「检查更新…」「关闭」。
+  - 「检查更新…」只设置 `CheckUpdateRequested` 并关闭 About；由 `MainForm` 调 `OpenUpdateDialog()` 走统一更新流程，**不要**在 About 里复制一套检查/下载/安装逻辑。
+  - 「复制诊断信息」/打开目录/打开链接失败时在 About 的状态行提示，不弹 MessageBox。
+- `AppDiagnostics` 只读注册表和运行时，**不创建 WPS COM 实例、不枚举打印机**（避免拖慢/触发弹窗）；WPS 可用性看 `KWPS.Application` 注册，版本读 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 的 `Version`。诊断文本包含版本/构建/系统/运行时/WPS/程序/数据/日志目录，不包含文档内容、文件名或打印机列表。
+- `AppDiagnosticsTests` 覆盖诊断文本与环境描述；测试总数随 About 改动从 72 变 74。About 截图：`docs/screenshot-about.png`；关于/诊断交互已用真实窗口和剪贴板验证（复制文本、检查更新关闭 About 并显示「已是最新版本」）。
 
 ## 更新交互约定（2026-12-15 改版）
 
@@ -141,7 +151,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - 封面/内容分打：真实打印机单面物理顺序与并发作业插入表现尚未实测（当前 Xerox 离线；priPrinter/PDF 已验证分段与页数）；`Copies` 逐份真机行为待验
 - 带运行时版：1.3.1 是最后一个，1.4.0 起不再发布（用户已明确）；仅在本机（Win10/11）验证过 `--selftest`，Win7 真机运行与真实微信目录 E2E 未验证。1.3.1 带运行时版升级到 1.4.0 会选到框架依赖版，需要 .NET 8 运行时；已在 release notes/README 提示
 - 封皮按页分打（新模式）：WPS→PDF、离线 Xerox 队列、priPrinter UI 已验证；**真机 `Collate=false` 的物理输出顺序未验证**（Xerox 离线）。若真机忽略 Collate，会退化为按套输出，需要改逐页作业方案
-- 更新交互（1.4.1）：**完整链路已实测**——用 1.4.0（含新更新机制代码的本地构建）升级到 v1.4.1：后台检查→`正在下载 v1.4.1… N%`（两次实测约 6s / 56s）→`已就绪`→点底部入口打开弹窗（当前 1.4.0 → 1.4.1，已下载并校验）→点「立即更新并重启」→替换 exe 并重启→`FileVersion 1.4.1.0`、新窗口显示`已是最新版本 1.4.1`；第二次复测时 Release 正式说明已写入，弹窗显示排版后的完整更新说明。另已验证自动/手动检查最新版本、弹窗正常/打印中/下载失败重试态、Markdown 排版与 72 个测试。跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1 仍走旧更新器，无法用旧版验证新弹窗
+- 更新交互（1.4.1）：**完整链路已实测**——用 1.4.0（含新更新机制代码的本地构建）升级到 v1.4.1：后台检查→`正在下载 v1.4.1… N%`（两次实测约 6s / 56s）→`已就绪`→点底部入口打开弹窗（当前 1.4.0 → 1.4.1，已下载并校验）→点「立即更新并重启」→替换 exe 并重启→`FileVersion 1.4.1.0`、新窗口显示`已是最新版本 1.4.1`；第二次复测时 Release 正式说明已写入，弹窗显示排版后的完整更新说明。另已验证自动/手动检查最新版本、弹窗正常/打印中/下载失败重试态、Markdown 排版与 72 个测试（当时；现共 74 个）。跳过/稍后的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级到 1.4.1 仍走旧更新器，无法用旧版验证新弹窗
 - 1.3.0 带运行时版自动更新会选到框架依赖版（旧版选择逻辑），1.3.0 只读文件也无法自动更新；已在 README/release notes 引导手动升级
 - 只重打失败项 / 单行重打（注意：封面模式“部分送出”的行不能整行重打，会重复已送出的封面）
 - 按修改时间等其他列排序（目前只支持点「文件名」列排序）

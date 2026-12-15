@@ -16,7 +16,8 @@ src/
 ├─ SettingsForm.cs   设置对话框
 ├─ UpdateForm.cs     更新确认/下载/安装弹窗（唯一安装入口）
 ├─ ReleaseNotesFormatter.cs  更新说明 Markdown → RichTextBox 轻量排版
-├─ AboutForm.cs      关于对话框
+├─ AboutForm.cs      关于对话框：版本、运行环境、目录、诊断复制、链接、检查更新入口
+├─ AppDiagnostics.cs 运行环境/诊断文本（系统、.NET、WPS 注册表、目录；不建 COM）
 ├─ AppInfo.cs      名称、版本与仓库地址
 └─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
 ```
@@ -142,7 +143,14 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **弹窗内容**：抬头（新版本、当前→新版本、包大小）、`ReleaseNotesFormatter` 排版的说明、状态/进度、`立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。打印中可打开查看，但安装按钮禁用。失败保留弹窗，可重试/手动下载；关闭取消下载并清理临时目录。
 - **跳过**：只抑制自动提醒；手动检查忽略 `SkippedVersion`，看到后清除跳过记录。`UpdateService.CheckAsync(CancellationToken)` 不再接收 skipped 参数，由 `MainForm` 判断；自动检查遇到跳过版本只显示“已跳过 X”，点击仍可打开弹窗更新。
 - **并发/清理**：`_updateChecking` / `_updateDownloading` / `_updateDialogOpen` 防重复检查、并发下载和弹窗期间自动检查；下载途中被跳过后，完成时不能把状态改回“已就绪”；跳过/稍后/失败以 `_pendingZip` 文件和临时目录为准同步。
-- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；共 72 个测试通过。
+- `ReleaseNotesFormatterTests` 覆盖标题/列表/引用/代码块/粗体/行内代码/链接渲染；`AppDiagnosticsTests` 覆盖诊断文本与环境描述；共 74 个测试通过。
+
+### 关于与诊断（2026-12-15）
+
+- `AboutForm`：图标/名称/版本、说明与免责声明、运行环境（系统 / .NET / WPS / 程序目录 / 数据目录）、链接行、状态行、复制诊断/检查更新/关闭。`检查更新…` 通过 `CheckUpdateRequested` 关闭后调主窗口 `OpenUpdateDialog()`，不复用/复制更新逻辑。
+- `AppDiagnostics`：只读 `KWPS.Application` 注册与 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 版本的 `WPS` 状态；不创建 WPS COM、不枚举打印机；诊断文本不含文档内容/文件名/打印机列表。
+- 产品名统一 `AppInfo.DisplayName`（文印助手）；单实例提示已从旧名改为 `AppInfo.DisplayName`。
+- 验证：真实窗口截图、复制诊断（剪贴板内容）、检查更新关闭 About 后底部显示“已是最新版本 1.4.1”；`docs/screenshot-about.png`。
 
 设计约束：
 

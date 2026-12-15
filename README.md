@@ -63,6 +63,7 @@
 | 清空列表 | 右上“清空列表”，即时生效 |
 | 清空打印队列 | 右下“清空打印队列”，取消该打印机全部排队作业 |
 | 查看日志 | 右下“日志目录”，文件位于 `%LOCALAPPDATA%\DocxPrint\logs` |
+| 查看版本/诊断 | 右下“关于”：版本、运行环境（Windows / .NET / WPS）、程序与数据目录；可复制诊断信息、打开发布页/问题反馈/许可、检查更新 |
 | 修改参数 | 右下“设置”，可调整队列超时、卡死判定、日志保留与更新策略 |
 
 **状态说明**：待打印 → 打印中 → 完成 / 失败 / 已取消。
@@ -209,6 +210,11 @@ attrib -R "C:\路径\DocxPrint.exe"
 
 - 问题与建议请提交至 [Issues](https://github.com/n9isw274rt/docx-batch-print/issues)，
   Bug 模板要求附上日志，便于定位 WPS 版本、驱动与权限相关问题
+- 反馈前可打开右下「关于」→「复制诊断信息」，把版本、系统、.NET/WPS、程序与数据目录一并贴进 Issue；诊断信息不包含文档内容、文件名或打印机列表
+- 「关于」里也可直接打开发布页、问题反馈、开源许可、日志目录，或点击「检查更新…」（关闭关于框后走主界面统一的更新流程）
+
+![关于](docs/screenshot-about.png)
+
 - 参与开发请参阅 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[CONTRIBUTING.md](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md)
 
 ## 已知限制

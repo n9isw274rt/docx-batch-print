@@ -575,7 +575,12 @@ public sealed class MainForm : Form
         bottomRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         _btnAbout = NewButton("关于");
-        _btnAbout.Click += (_, _) => { using var dlg = new AboutForm(); dlg.ShowDialog(this); };
+        _btnAbout.Click += (_, _) =>
+        {
+            using var dlg = new AboutForm();
+            dlg.ShowDialog(this);
+            if (dlg.CheckUpdateRequested) OpenUpdateDialog();
+        };
 
         // 始终可见，兼作手动“检查更新”的入口
         _lblUpdateStatus = new Label

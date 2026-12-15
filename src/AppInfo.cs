@@ -12,6 +12,7 @@ public static class AppInfo
     public static string RepoUrl => $"https://github.com/{RepoOwner}/{RepoName}";
     public static string ReleasesUrl => RepoUrl + "/releases";
     public static string IssuesUrl => RepoUrl + "/issues";
+    public static string LicenseUrl => RepoUrl + "/blob/main/LICENSE";
 
     public static Version Version =>
         typeof(AppInfo).Assembly.GetName().Version ?? new Version(1, 0, 0, 0);
