@@ -76,7 +76,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 队列级打印模式：日常整份 / 封面内容分打（默认日常）。设计见 `docs/design/cover-content-print.md`，要点：
 
-- UI：顶部「打印模式」下拉三选一（日常 / 封面内容分打 / 封皮按页分打），各自展开参数行；共享同一队列；`AppSettings` 保存 `CoverCopies` / `ContentCopies` 及 `PrintMode`。
+- UI：顶部「打印设置」组里「打印方式」单选三选一（日常 / 封面内容分打 / 封皮按页分打），参数和提示固定在同一行/下一行；共享同一队列；`AppSettings` 保存 `CoverCopies` / `ContentCopies` 及 `PrintMode`。
 - **模式记忆**：`AppSettings.PrintMode`（默认 0 日常）在启动时恢复（`Math.Clamp(0,2)`）；切换模式时立即保存（异常退出不丢），`SaveSettings` 也保存；启动日志记录当前模式；旧配置无字段时回落日常。`AppSettingsTests` 覆盖默认值/JSON 往返/旧配置回落。
 - 规则：`PrintPlanBuilder`（`src/PrintPlan.cs`，纯逻辑）把 `PrintRule.Cover(P,N)` 编译成 `PrintSegment[]`：
   `P > N` → `[第1页 × (P-N), 全部 × N]`；`P == N` → `[全部 × N]`；`P < N`、1 页文档 `P > N` 报错。
@@ -87,7 +87,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 封皮按页分打（多页封皮）
 
-顶部「打印模式」第三项，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。设计见 `docs/design/page-grouped-cover.md`。
+「打印设置」里的第三种打印方式，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。设计见 `docs/design/page-grouped-cover.md`。
 
 - 规则：前 K 页封皮，每页各打 P 份并按页分组；第 K+1～L 页内容整份打 N 份；不要求 `P >= N`，要求 `1 <= K < L`；单面。
 - 计划：`PrintSegment` 带 `Collate`，新模式固定两段：
@@ -149,7 +149,10 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ### 打印机状态显示（2026-12-15）
 
-- 顶部「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。为 880 宽度把打印机下拉最小宽 130、模式 140、份数 56；已验证 880 下 `设备：就绪` 完整显示且刷新/模式/按钮不移动。
+- 顶部设备行「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。打印机下拉吃掉剩余宽度；已验证 880 下 `设备：就绪` 完整显示且按钮不移动。
+- **2026-12-15 紧凑布局重做**：设备行（打印机/状态/刷新 + 开始打印/停止）→ 固定高度「打印设置」（模式单选 + 参数同行、提示下一行，切换不改变高度）→ 列表工具条（文件列表 + 添加文件… + 清空列表）→ 列表/日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。「日志目录」「清空打印队列」收进更多。模式单选 `_rbModeDaily/_rbModeCover/_rbModePage`，`SelectedModeIndex`/`ModeName`，`ApplyModeUi` 只切参数面板和提示；已删 `_cboMode/_coverRow/_pageCoverRow/_copiesSpacer`。打印中 `_lblProgress` 显示 `i/N · 正在打印：短文件名`（`ShortName` 12 字）。
+- **整窗文件拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及全部子控件挂 `OnDragEnter/DragLeave/DragDrop`；`DragAcceptFiles(Handle,true)` + `WM_DROPFILES` 兜底内嵌子窗口；行拖拽排序只允许 `sender == _list`，且 `DragEnter`/`DragDrop` 校验；`AddPaths` 去重。空状态提示改为“拖到窗口任意位置”。外部拖放源实测：日志区、参数数字框、设置按钮均可添加；拖到已有文件/下拉去重。
+- 验证：1000/880 宽下日常/旧封面/新封面布局截图；模式切换后列表顶部位置不变；杀进程重启模式/参数恢复；priPrinter 5 页文档封皮按页分打完成 14 页；`AppSettingsTests` 模式记忆；共 89 个测试通过。
 - `PrinterEntry.SpoolerStatusText` 映射 `PRINTER_INFO_2.Status`；`PrinterStatusProbe.ProbeAsync` 刷新后台状态 + 仅对当前选中、在线、TCP/IP 打印机做 PJL 只读探测（9100，`@PJL INFO STATUS` + `PAGECOUNT`；连接 1.2s / 读 0.7s）；`TryResolvePjlHost` 从标准 TCP/IP 端口注册表取 HostName（如 `192.168.1.27_1` → `192.168.1.27`）；虚拟（priPrinter/PORTPROMPT）和离线不探测。
 - 短状态优先级：离线/后台异常位 > PJL 面板映射 > 后台打印中/处理中 > 未知；虚拟→`虚拟`。Tooltip 含后台状态、设备/面板原文、在线、累计页数、探测方式/时间与“看不到其他电脑作业”的提示。
 - 刷新：启动/选中/刷新/点击标签触发（显示“检测中…”）+ 10 秒定时器（`showProgress:false` 静默刷新，避免每 10 秒闪一下）；本机打印期间 `_running` 跳过探测并显示 `设备：打印中`，finally 里静默重新探测；`_statusSeq`/`_statusCts` 丢弃过期结果。旧结果/旧选择不能覆盖新状态。

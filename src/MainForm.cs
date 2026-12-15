@@ -12,17 +12,19 @@ public sealed class MainForm : Form
 
     private ComboBox _cboPrinter = null!;
     private NumericUpDown _numCopies = null!;
-    private Label _lblCopies = null!;
-    private Panel _copiesSpacer = null!;
-    private ComboBox _cboMode = null!;
-    private TableLayoutPanel _coverRow = null!;
+    private RadioButton _rbModeDaily = null!;
+    private RadioButton _rbModeCover = null!;
+    private RadioButton _rbModePage = null!;
+    private FlowLayoutPanel _dailyParams = null!;
+    private FlowLayoutPanel _coverParams = null!;
+    private FlowLayoutPanel _pageParams = null!;
+    private Label _lblModeHint = null!;
+    private ToolTip? _modeHintTip;
     private NumericUpDown _numCoverCopies = null!;
     private NumericUpDown _numContentCopies = null!;
-    private TableLayoutPanel _pageCoverRow = null!;
     private NumericUpDown _numPageCoverPages = null!;
     private NumericUpDown _numPageCoverCopies = null!;
     private NumericUpDown _numPageContentCopies = null!;
-    private Label _lblPageCoverHint = null!;
     private PrintRule? _runRule;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
@@ -30,13 +32,12 @@ public sealed class MainForm : Form
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnClear = null!;
+    private Button _btnAdd = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
     private Button _btnAbout = null!;
     private Button _btnSettings = null!;
-    private Button _btnLogDir = null!;
     private Label _lblUpdateStatus = null!;
-    private Button _btnPurge = null!;
     private Button _btnRefresh = null!;
     private RichTextBox _log = null!;
     private Label _logHeader = null!;
@@ -81,7 +82,7 @@ public sealed class MainForm : Form
         {
             CleanupOldLogs();
             Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
-            Log($"打印模式：{_cboMode.Text}。");
+            Log($"打印模式：{ModeName}。");
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);
             _ = CheckForUpdatesAsync();
@@ -104,54 +105,60 @@ public sealed class MainForm : Form
         AllowDrop = true;
         BackColor = SystemColors.Control;
 
-        // ---------- 顶部：第一排（打印机/模式/份数 + 操作按钮），下面两排是两种封面模式的参数行 ----------
+        // ---------- 顶部：设备与主操作 / 固定高度的打印设置 ----------
         var top = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 3,
-            Padding = new Padding(6, 6, 6, 4),
+            ColumnCount = 1,
+            RowCount = 2,
+            Padding = new Padding(8, 6, 8, 4),
             Margin = new Padding(0),
+            BackColor = SystemColors.Control,
         };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 左列内部再用一个表格：只有打印机下拉是"百分比"，窗口变窄时它先收缩，其余控件不换行
-        var leftGrid = new TableLayoutPanel
+        // 第一行：设备 + 主操作。打印机下拉吃掉剩余宽度，窄窗口也不再截断打印机名。
+        var deviceRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 8,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0, 0, 0, 4),
+        };
+        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        deviceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        deviceRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var deviceCluster = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 4,
             RowCount = 1,
             Margin = new Padding(0),
         };
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 打印机
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f)); // 下拉（吃掉剩余）
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 设备状态
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 刷新
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 打印模式
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 份数
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 数字
-        leftGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // 日常份数占位（封面模式撑住宽度）
-        leftGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        deviceCluster.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 第一排所有控件都以行高中线为基准垂直居中：标签/下拉/数字框/按钮不靠上下 Margin 硬凑，
-        // 而是交给 TableLayoutPanel 按 Anchor（只锚左右、不锚上下）自动居中，换字体或缩放后也在同一条中线上。
         var lblPrinter = NewLabel("打印机");
         lblPrinter.Anchor = AnchorStyles.Left;
-        lblPrinter.Margin = new Padding(0, 0, 6, 0);
+        lblPrinter.Margin = new Padding(0, 0, 8, 0);
 
         _cboPrinter = new ComboBox
         {
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             DropDownStyle = ComboBoxStyle.DropDownList,
-            MinimumSize = new Size(Sc(130), 0),
+            MinimumSize = new Size(Sc(150), 0),
             Margin = new Padding(0, 0, 10, 0),
         };
         _cboPrinter.SelectedIndexChanged += (_, _) =>
@@ -160,8 +167,8 @@ public sealed class MainForm : Form
             _ = RefreshSelectedStatusAsync();
         };
 
-        // 设备状态：固定在「刷新」左边、固定宽度右对齐（文字变化不会挤动刷新/模式等控件）；
-        // 超长省略，悬停看完整信息；点击可重新探测。内容来自后台状态 + TCP/IP 打印机的 PJL 查询。
+        // 设备状态：固定在「刷新」左边、固定宽度右对齐（文字变化不会挤动控件）；
+        // 超长省略，悬停看完整信息；点击可重新探测。
         _lblDeviceStatus = new Label
         {
             Anchor = AnchorStyles.Right,
@@ -173,7 +180,7 @@ public sealed class MainForm : Form
             Text = "设备：—",
             ForeColor = SystemColors.GrayText,
             Cursor = Cursors.Hand,
-            Margin = new Padding(0, 0, 6, 0),
+            Margin = new Padding(0, 0, 8, 0),
             AccessibleName = "打印机状态",
         };
         _lblDeviceStatus.Click += (_, _) => _ = RefreshSelectedStatusAsync();
@@ -182,25 +189,148 @@ public sealed class MainForm : Form
 
         _btnRefresh = NewButton("刷新");
         _btnRefresh.Anchor = AnchorStyles.Left;
-        _btnRefresh.Margin = new Padding(0, 0, 14, 0);
+        _btnRefresh.Margin = new Padding(0, 0, 0, 0);
         _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
 
-        _cboMode = new ComboBox
+        deviceCluster.Controls.Add(lblPrinter, 0, 0);
+        deviceCluster.Controls.Add(_cboPrinter, 1, 0);
+        deviceCluster.Controls.Add(_lblDeviceStatus, 2, 0);
+        deviceCluster.Controls.Add(_btnRefresh, 3, 0);
+
+        var actionFlow = new FlowLayoutPanel
         {
-            Anchor = AnchorStyles.Left,
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = Sc(140),
-            Margin = new Padding(0, 0, 12, 0),
-            AccessibleName = "打印模式",
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(12, 0, 0, 0),
         };
-        _cboMode.Items.AddRange(new object[] { "日常打印", "封面/内容分打", "封皮按页分打" });
-        // 记住上次选择的打印模式；首次运行或配置损坏时回到日常打印
-        _cboMode.SelectedIndex = Math.Clamp(_cfg.PrintMode, 0, 2);
 
-        _lblCopies = NewLabel("份数");
-        _lblCopies.Anchor = AnchorStyles.Left;
-        _lblCopies.Margin = new Padding(0, 0, 6, 0);
+        _btnStart = NewButton("开始打印");
+        _btnStart.Font = new Font(_btnStart.Font, FontStyle.Bold);
+        _btnStart.Padding = new Padding(14, 2, 14, 2);
+        _btnStart.Margin = new Padding(0, 0, 8, 0);
+        _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
 
+        _btnStop = NewButton("停止", enabled: false);
+        _btnStop.Margin = new Padding(0);
+        _btnStop.Click += (_, _) =>
+        {
+            _cts?.Cancel();
+            _btnStop.Enabled = false;
+            Log("已请求停止：当前这份送完后不再送新的。");
+        };
+
+        actionFlow.Controls.Add(_btnStart);
+        actionFlow.Controls.Add(_btnStop);
+        deviceRow.Controls.Add(deviceCluster, 0, 0);
+        deviceRow.Controls.Add(actionFlow, 1, 0);
+        top.Controls.Add(deviceRow, 0, 0);
+
+        // 第二段：固定高度的「打印设置」——模式单选 + 参数行 + 提示行。
+        // 三段始终存在，切换模式只切换参数面板/提示文字，窗口高度和列表位置不变。
+        var settingsBox = new GroupBox
+        {
+            Text = "打印设置",
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Padding = new Padding(8, 4, 8, 6),
+            Margin = new Padding(0),
+        };
+        var settingsGrid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 4,
+            RowCount = 2,
+            Margin = new Padding(0),
+        };
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        settingsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(32)));
+        settingsGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(20)));
+
+        var lblMode = NewLabel("打印方式");
+        lblMode.Anchor = AnchorStyles.Left;
+        lblMode.ForeColor = SystemColors.GrayText;
+        lblMode.Margin = new Padding(0, 5, 8, 3);
+
+        var initialMode = Math.Clamp(_cfg.PrintMode, 0, 2);
+        _rbModeDaily = new RadioButton
+        {
+            Text = "日常打印",
+            AutoSize = true,
+            Checked = initialMode == 0,
+            Margin = new Padding(0, 2, 10, 0),
+            AccessibleName = "打印模式：日常打印",
+        };
+        _rbModeCover = new RadioButton
+        {
+            Text = "封面/内容分打",
+            AutoSize = true,
+            Checked = initialMode == 1,
+            Margin = new Padding(0, 2, 10, 0),
+            AccessibleName = "打印模式：封面/内容分打",
+        };
+        _rbModePage = new RadioButton
+        {
+            Text = "封皮按页分打",
+            AutoSize = true,
+            Checked = initialMode == 2,
+            Margin = new Padding(0, 2, 0, 0),
+            AccessibleName = "打印模式：封皮按页分打",
+        };
+        _rbModeDaily.CheckedChanged += OnModeRadioChanged;
+        _rbModeCover.CheckedChanged += OnModeRadioChanged;
+        _rbModePage.CheckedChanged += OnModeRadioChanged;
+
+        var modeFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0),
+        };
+        modeFlow.Controls.Add(_rbModeDaily);
+        modeFlow.Controls.Add(_rbModeCover);
+        modeFlow.Controls.Add(_rbModePage);
+
+        var lblParams = NewLabel("参数");
+        lblParams.Anchor = AnchorStyles.Left;
+        lblParams.ForeColor = SystemColors.GrayText;
+        lblParams.Margin = new Padding(0, 5, 6, 3);
+
+        FlowLayoutPanel ParamFlow(params Control[] controls)
+        {
+            var flow = new FlowLayoutPanel
+            {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Location = new Point(0, 2),
+                Margin = new Padding(0),
+            };
+            flow.Controls.AddRange(controls);
+            return flow;
+        }
+        Label ParamLabel(string text, int right = 4) => new()
+        {
+            Text = text,
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, right, 0),
+        };
+        Label UnitLabel(string text, int right = 10) => ParamLabel(text, right);
+
+        // 日常参数
         _numCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
@@ -209,67 +339,17 @@ public sealed class MainForm : Form
             Maximum = 999,
             Increment = 1,
             Value = Math.Clamp(_cfg.Copies, 1, 999),
-            Margin = new Padding(0),
+            Margin = new Padding(0, 0, 6, 0),
         };
         _numCopies.MouseWheel += OnCopiesWheel;
+        _numCopies.AccessibleName = "份数";
+        _dailyParams = ParamFlow(ParamLabel("份数"), _numCopies, UnitLabel("份", 0));
 
-        // 封面模式会隐藏「份数」；用一个等宽占位撑住这一格，打印机下拉才不会变宽，
-        // 模式下拉/刷新按钮的位置也就不会在切换模式时跳动。
-        var copiesWidth = _lblCopies.PreferredSize.Width + _lblCopies.Margin.Horizontal
-                          + _numCopies.Width + _numCopies.Margin.Horizontal;
-        _copiesSpacer = new Panel
-        {
-            Width = copiesWidth,
-            Height = 1,
-            Margin = new Padding(0),
-            Visible = false,
-        };
-
-        leftGrid.Controls.Add(lblPrinter, 0, 0);
-        leftGrid.Controls.Add(_cboPrinter, 1, 0);
-        leftGrid.Controls.Add(_lblDeviceStatus, 2, 0);
-        leftGrid.Controls.Add(_btnRefresh, 3, 0);
-        leftGrid.Controls.Add(_cboMode, 4, 0);
-        leftGrid.Controls.Add(_lblCopies, 5, 0);
-        leftGrid.Controls.Add(_numCopies, 6, 0);
-        leftGrid.Controls.Add(_copiesSpacer, 7, 0);
-
-        var rightFlow = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = new Padding(10, 0, 0, 0),
-            Anchor = AnchorStyles.Right,
-        };
-
-        _btnStart = NewButton("开始打印");
-        _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
-
-        _btnStop = NewButton("停止", enabled: false);
-        _btnStop.Click += (_, _) =>
-        {
-            _cts?.Cancel();
-            _btnStop.Enabled = false;
-            Log("已请求停止：当前这份送完后不再送新的。");
-        };
-
-        _btnClear = NewButton("清空列表");
-        _btnClear.Click += (_, _) => ClearList();
-
-
-        rightFlow.Controls.Add(_btnStart);
-        rightFlow.Controls.Add(_btnStop);
-        rightFlow.Controls.Add(_btnClear);
-
-        top.Controls.Add(leftGrid, 0, 0);
-        top.Controls.Add(rightFlow, 1, 0);
-
-        // 封面/内容分打参数行：只在勾选模式后显示，日常模式下整行隐藏（窗口高度不变）
+        // 旧封面参数
         _numCoverCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -277,11 +357,11 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 6, 0),
         };
         _numCoverCopies.MouseWheel += OnCopiesWheel;
-
+        _numCoverCopies.AccessibleName = "封皮份数";
         _numContentCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -289,60 +369,16 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 6, 0),
         };
         _numContentCopies.MouseWheel += OnCopiesWheel;
+        _numContentCopies.AccessibleName = "内容份数";
+        _coverParams = ParamFlow(
+            ParamLabel("封皮"), _numCoverCopies, UnitLabel("份"),
+            ParamLabel("内容"), _numContentCopies, UnitLabel("份", 0));
 
-        _coverRow = new TableLayoutPanel
-        {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 7,
-            RowCount = 1,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 0, 0),
-            Visible = false,
-        };
-        for (var i = 0; i < 7; i++) _coverRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _coverRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-        var lblCover = NewLabel("封皮");
-        lblCover.Anchor = AnchorStyles.Left;
-        lblCover.Margin = new Padding(0, 0, 6, 0);
-
-        var lblCoverUnit = NewLabel("份");
-        lblCoverUnit.Anchor = AnchorStyles.Left;
-        lblCoverUnit.Margin = new Padding(0, 0, 14, 0);
-
-        var lblContent = NewLabel("内容");
-        lblContent.Anchor = AnchorStyles.Left;
-        lblContent.Margin = new Padding(0, 0, 6, 0);
-
-        var lblContentUnit = NewLabel("份");
-        lblContentUnit.Anchor = AnchorStyles.Left;
-        lblContentUnit.Margin = new Padding(0, 0, 6, 0);
-
-        var lblCoverHint = new Label
-        {
-            Text = "第 1 页按封皮，其余按内容；请使用单面打印",
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            ForeColor = SystemColors.GrayText,
-            Margin = new Padding(12, 0, 0, 0),
-        };
-
-        _coverRow.Controls.Add(lblCover, 0, 0);
-        _coverRow.Controls.Add(_numCoverCopies, 1, 0);
-        _coverRow.Controls.Add(lblCoverUnit, 2, 0);
-        _coverRow.Controls.Add(lblContent, 3, 0);
-        _coverRow.Controls.Add(_numContentCopies, 4, 0);
-        _coverRow.Controls.Add(lblContentUnit, 5, 0);
-        _coverRow.Controls.Add(lblCoverHint, 6, 0);
-        top.Controls.Add(_coverRow, 0, 1);
-        top.SetColumnSpan(_coverRow, 2);
-
-        // 新“封皮按页分打”参数行：前 K 页封皮，每页各打 P 份（按页分组），其余内容打 N 份
+        // 新封面参数
         _numPageCoverPages = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -350,12 +386,12 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 6, 0),
         };
         _numPageCoverPages.MouseWheel += OnCopiesWheel;
-        _numPageCoverPages.ValueChanged += (_, _) => UpdatePageCoverHint();
-
+        _numPageCoverPages.AccessibleName = "封皮页数";
+        _numPageCoverPages.ValueChanged += (_, _) => UpdateModeHint();
         _numPageCoverCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -363,11 +399,11 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 6, 0),
         };
         _numPageCoverCopies.MouseWheel += OnCopiesWheel;
-
+        _numPageCoverCopies.AccessibleName = "封皮每页份数";
         _numPageContentCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(64),
+            Width = Sc(56),
             Minimum = 1,
             Maximum = 999,
             Increment = 1,
@@ -375,72 +411,45 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 0, 6, 0),
         };
         _numPageContentCopies.MouseWheel += OnCopiesWheel;
+        _numPageContentCopies.AccessibleName = "内容份数";
+        _pageParams = ParamFlow(
+            ParamLabel("封皮页数"), _numPageCoverPages, UnitLabel("页"),
+            ParamLabel("封皮每页"), _numPageCoverCopies, UnitLabel("份"),
+            ParamLabel("内容"), _numPageContentCopies, UnitLabel("份", 0));
 
-        _pageCoverRow = new TableLayoutPanel
+        var paramHost = new Panel
         {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 10,
-            RowCount = 1,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 0, 0),
-            Visible = false,
+            Dock = DockStyle.Fill,
+            Height = Sc(28),
+            Margin = new Padding(0),
         };
-        for (var i = 0; i < 10; i++) _pageCoverRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        _pageCoverRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        paramHost.Controls.Add(_dailyParams);
+        paramHost.Controls.Add(_coverParams);
+        paramHost.Controls.Add(_pageParams);
+        _dailyParams.Visible = initialMode == 0;
+        _coverParams.Visible = initialMode == 1;
+        _pageParams.Visible = initialMode == 2;
 
-        var lblPageCoverPages = NewLabel("封皮页数");
-        lblPageCoverPages.Anchor = AnchorStyles.Left;
-        lblPageCoverPages.Margin = new Padding(0, 0, 6, 0);
-
-        var lblPageUnit = NewLabel("页");
-        lblPageUnit.Anchor = AnchorStyles.Left;
-        lblPageUnit.Margin = new Padding(0, 0, 14, 0);
-
-        var lblPageCoverCopies = NewLabel("封皮每页");
-        lblPageCoverCopies.Anchor = AnchorStyles.Left;
-        lblPageCoverCopies.Margin = new Padding(0, 0, 6, 0);
-
-        var lblPageCoverUnit = NewLabel("份");
-        lblPageCoverUnit.Anchor = AnchorStyles.Left;
-        lblPageCoverUnit.Margin = new Padding(0, 0, 14, 0);
-
-        var lblPageContent = NewLabel("内容");
-        lblPageContent.Anchor = AnchorStyles.Left;
-        lblPageContent.Margin = new Padding(0, 0, 6, 0);
-
-        var lblPageContentUnit = NewLabel("份");
-        lblPageContentUnit.Anchor = AnchorStyles.Left;
-        lblPageContentUnit.Margin = new Padding(0, 0, 6, 0);
-
-        _lblPageCoverHint = new Label
+        _lblModeHint = new Label
         {
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Height = Sc(18),
+            TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(12, 0, 0, 0),
+            Margin = new Padding(0, 1, 0, 0),
         };
+        _modeHintTip = new ToolTip();
 
-        _pageCoverRow.Controls.Add(lblPageCoverPages, 0, 0);
-        _pageCoverRow.Controls.Add(_numPageCoverPages, 1, 0);
-        _pageCoverRow.Controls.Add(lblPageUnit, 2, 0);
-        _pageCoverRow.Controls.Add(lblPageCoverCopies, 3, 0);
-        _pageCoverRow.Controls.Add(_numPageCoverCopies, 4, 0);
-        _pageCoverRow.Controls.Add(lblPageCoverUnit, 5, 0);
-        _pageCoverRow.Controls.Add(lblPageContent, 6, 0);
-        _pageCoverRow.Controls.Add(_numPageContentCopies, 7, 0);
-        _pageCoverRow.Controls.Add(lblPageContentUnit, 8, 0);
-        _pageCoverRow.Controls.Add(_lblPageCoverHint, 9, 0);
-        top.Controls.Add(_pageCoverRow, 0, 2);
-        top.SetColumnSpan(_pageCoverRow, 2);
-
-        _cboMode.SelectedIndexChanged += (_, _) =>
-        {
-            ApplyModeUi(log: true);
-            // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
-            _cfg.PrintMode = _cboMode.SelectedIndex;
-            _cfg.Save();
-        };
+        settingsGrid.Controls.Add(lblMode, 0, 0);
+        settingsGrid.Controls.Add(modeFlow, 1, 0);
+        settingsGrid.Controls.Add(lblParams, 2, 0);
+        settingsGrid.Controls.Add(paramHost, 3, 0);
+        settingsGrid.Controls.Add(_lblModeHint, 0, 1);
+        settingsGrid.SetColumnSpan(_lblModeHint, 4);
+        settingsBox.Controls.Add(settingsGrid);
+        top.Controls.Add(settingsBox, 0, 1);
 
         // ---------- 文件列表 ----------
         _list = new ListView
@@ -469,9 +478,6 @@ public sealed class MainForm : Form
             try { BeginInvoke(new Action(() => { if (!IsDisposed && IsHandleCreated) LayoutColumns(); })); }
             catch (InvalidOperationException) { }
         };
-        _list.DragEnter += OnDragEnter;
-        _list.DragLeave += (_, _) => ResetDropHighlight();
-        _list.DragDrop += OnDragDrop;
         _list.ItemDrag += OnItemDrag;
         _list.ColumnClick += OnColumnClick;
         _list.KeyDown += (_, e) => { if (e.KeyCode == Keys.Delete) RemoveSelected(); };
@@ -486,19 +492,61 @@ public sealed class MainForm : Form
         // 位置由 PositionEmptyHint() 按表头实际高度算，见 LayoutColumns()。
         _lblEmpty = new Label
         {
-            Text = "把 docx 文件 / 文件夹拖到这里\r\n\r\n（也可以双击这里选择文件）",
+            Text = "把 docx 文件 / 文件夹拖到窗口任意位置\r\n\r\n（也可以双击这里选择文件）",
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.Gray,
             BackColor = Color.White,
             AllowDrop = true,
         };
         _lblEmpty.DoubleClick += (_, _) => AddFilesDialog();
-        _lblEmpty.DragEnter += OnDragEnter;
-        _lblEmpty.DragLeave += (_, _) => ResetDropHighlight();
-        _lblEmpty.DragDrop += OnDragDrop;
 
-        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 6, 6, 0), BackColor = SystemColors.Control };
+        // 列表自己的工具条：文件操作归文件区，不再和「开始打印」挤在顶栏
+        var listBar = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+            Padding = new Padding(0, 0, 0, 2),
+            BackColor = SystemColors.Control,
+        };
+        listBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        listBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        listBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblListTitle = new Label
+        {
+            Text = "文件列表",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(2, 4, 0, 0),
+        };
+
+        var listActions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0),
+        };
+        _btnAdd = NewButton("添加文件…");
+        _btnAdd.Margin = new Padding(0, 0, 8, 0);
+        _btnAdd.Click += (_, _) => AddFilesDialog();
+        _btnClear = NewButton("清空列表");
+        _btnClear.Margin = new Padding(0);
+        _btnClear.Click += (_, _) => ClearList();
+        listActions.Controls.Add(_btnAdd);
+        listActions.Controls.Add(_btnClear);
+        listBar.Controls.Add(lblListTitle, 0, 0);
+        listBar.Controls.Add(listActions, 1, 0);
+
+        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 6, 0), BackColor = SystemColors.Control };
         listHost.Controls.Add(_list);
+        listHost.Controls.Add(listBar);
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
 
@@ -604,7 +652,7 @@ public sealed class MainForm : Form
         bottomLeft.Controls.Add(_bar, 0, 0);
         bottomLeft.Controls.Add(_lblProgress, 1, 0);
 
-        // 更新状态 / 关于 / 设置 / 日志目录 / 清空打印队列：同一条垂直中线。
+        // 更新状态 / 关于 / 设置 / 更多：同一条垂直中线。
         // 更新状态固定在「关于」左边并预留固定宽度：文字变化时只在自己的区域里省略/提示，
         // 不会推动「关于」及其它按钮（否则 关于 会随“正在下载/已就绪”长短来回跳）。
         var bottomRight = new TableLayoutPanel
@@ -612,11 +660,11 @@ public sealed class MainForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Anchor = AnchorStyles.Right,
-            ColumnCount = 5,
+            ColumnCount = 4,
             RowCount = 1,
             Margin = new Padding(8, 0, 0, 0),
         };
-        for (var i = 0; i < 5; i++) bottomRight.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (var i = 0; i < 4; i++) bottomRight.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottomRight.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         // 始终可见，兼作手动“检查更新”的入口；固定宽度保证右侧按钮不跳动
@@ -667,18 +715,25 @@ public sealed class MainForm : Form
         _btnSettings = NewButton("设置");
         _btnSettings.Click += (_, _) => OpenSettings();
 
-        _btnLogDir = NewButton("日志目录");
-        _btnLogDir.Click += (_, _) => OpenLogDirectory();
+        // 低频/危险操作收进「更多」，底部不再铺一排按钮
+        var moreMenu = new ContextMenuStrip();
+        moreMenu.Items.Add("日志目录", null, (_, _) => OpenLogDirectory());
+        moreMenu.Items.Add(new ToolStripSeparator());
+        moreMenu.Items.Add("清空打印队列", null, (_, _) => PurgeQueue());
+        moreMenu.Opening += (_, _) =>
+        {
+            foreach (ToolStripItem item in moreMenu.Items)
+                if (item.Text == "清空打印队列") item.Enabled = !_running;
+        };
 
-        _btnPurge = NewButton("清空打印队列");
-        _btnPurge.Click += (_, _) => PurgeQueue();
-        _btnPurge.Margin = new Padding(0);
+        var btnMore = NewButton("更多 ▾");
+        btnMore.Margin = new Padding(0);
+        btnMore.Click += (_, _) => moreMenu.Show(btnMore, new Point(0, btnMore.Height));
 
         bottomRight.Controls.Add(_lblUpdateStatus, 0, 0);
         bottomRight.Controls.Add(_btnAbout, 1, 0);
         bottomRight.Controls.Add(_btnSettings, 2, 0);
-        bottomRight.Controls.Add(_btnLogDir, 3, 0);
-        bottomRight.Controls.Add(_btnPurge, 4, 0);
+        bottomRight.Controls.Add(btnMore, 3, 0);
 
         bottom.Controls.Add(bottomLeft, 0, 0);
         bottom.Controls.Add(bottomRight, 1, 0);
@@ -690,43 +745,75 @@ public sealed class MainForm : Form
 
         BuildContextMenu();
 
-        UpdatePageCoverHint();
         ApplyModeUi(log: false);
         UpdateCounters();
         FormClosing += OnFormClosing;
         KeyDown += OnShortcut;
 
+        // 整个窗口都能接文件：给每个子控件挂同一套拖放处理（列表/空状态/日志/按钮/参数框均可）
+        EnableWholeWindowDrop(this);
+
         ResumeLayout(true);
     }
 
-    /// <summary>切换日常/封面模式时，只切换顶部参数区，不清空列表、不改状态。</summary>
+    private void EnableWholeWindowDrop(Control control)
+    {
+        control.AllowDrop = true;
+        control.DragEnter += OnDragEnter;
+        control.DragLeave += (_, _) => ResetDropHighlight();
+        control.DragDrop += OnDragDrop;
+        foreach (Control child in control.Controls) EnableWholeWindowDrop(child);
+    }
+
+    /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打。</summary>
+    private int SelectedModeIndex => _rbModePage.Checked ? 2 : _rbModeCover.Checked ? 1 : 0;
+
+    private string ModeName => SelectedModeIndex switch
+    {
+        1 => "封面/内容分打",
+        2 => "封皮按页分打",
+        _ => "日常打印",
+    };
+
+    private void OnModeRadioChanged(object? sender, EventArgs e)
+    {
+        if (sender is RadioButton { Checked: false }) return;
+
+        ApplyModeUi(log: true);
+        // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
+        _cfg.PrintMode = SelectedModeIndex;
+        _cfg.Save();
+    }
+
+    /// <summary>切换模式时只切换参数面板和提示；三段始终占位，顶部高度不变，列表不跳动。</summary>
     private void ApplyModeUi(bool log)
     {
-        var mode = _cboMode.SelectedIndex;
-        var daily = mode <= 0;
-        var oldCover = mode == 1;
-        var pageCover = mode == 2;
-
-        _lblCopies.Visible = daily;
-        _numCopies.Visible = daily;
-        _copiesSpacer.Visible = !daily;
-        _coverRow.Visible = oldCover;
-        _pageCoverRow.Visible = pageCover;
+        var mode = SelectedModeIndex;
+        _dailyParams.Visible = mode == 0;
+        _coverParams.Visible = mode == 1;
+        _pageParams.Visible = mode == 2;
+        UpdateModeHint();
 
         if (!log || _log is null) return;
-        if (oldCover)
+        if (mode == 1)
             Log($"切换为封面/内容分打：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
-        else if (pageCover)
+        else if (mode == 2)
             Log($"切换为封皮按页分打：前 {(int)_numPageCoverPages.Value} 页封皮，每页 {(int)_numPageCoverCopies.Value} 份，内容 {(int)_numPageContentCopies.Value} 份。");
         else
             Log("切换为日常打印。");
     }
 
-    private void UpdatePageCoverHint()
+    private void UpdateModeHint()
     {
-        if (_lblPageCoverHint is null) return;
-        _lblPageCoverHint.Text =
-            $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印";
+        if (_lblModeHint is null) return;
+        var text = SelectedModeIndex switch
+        {
+            1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
+            2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
+            _ => "整份文档按当前份数打印。",
+        };
+        _lblModeHint.Text = text;
+        _modeHintTip?.SetToolTip(_lblModeHint, text);
     }
 
     private Button NewButton(string text, bool enabled = true) => new()
@@ -773,7 +860,7 @@ public sealed class MainForm : Form
             TextRenderer.MeasureText(text, _list.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + padding;
 
         var pages = Math.Max(Sc(38), new[] { "页数", "9999" }.Max(Measure));
-        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "完成", "失败", "已取消" }.Max(Measure));
+        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "正在送印…", "完成", "失败", "已取消" }.Max(Measure));
         var elapsed = Math.Max(Sc(48), new[] { "耗时", "999.9s" }.Max(Measure));
 
         var name = Math.Max(Sc(120), total - pages - status - elapsed - Sc(6));
@@ -1071,10 +1158,10 @@ public sealed class MainForm : Form
 
     private void OnDragEnter(object? sender, DragEventArgs e)
     {
-        // 列表内部拖动行：只接受移动
+        // 列表内部拖动行：只接受在列表上移动
         if (e.Data?.GetDataPresent(RowDragFormat) == true)
         {
-            e.Effect = _running ? DragDropEffects.None : DragDropEffects.Move;
+            e.Effect = (_running || !ReferenceEquals(sender, _list)) ? DragDropEffects.None : DragDropEffects.Move;
             return;
         }
 
@@ -1099,7 +1186,7 @@ public sealed class MainForm : Form
 
         if (e.Data?.GetDataPresent(RowDragFormat) == true)
         {
-            if (!_running) ReorderFromDrop(e);
+            if (!_running && ReferenceEquals(sender, _list)) ReorderFromDrop(e);
             return;
         }
 
@@ -1202,6 +1289,51 @@ public sealed class MainForm : Form
     }
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     private static extern int StrCmpLogicalW(string x, string y);
+
+    // 原生文件拖放兜底：即使拖到某些内嵌子窗口（下拉框/数字框等）上，也由顶层窗口接收
+    private const int WM_DROPFILES = 0x0233;
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, System.Text.StringBuilder? lpszFile, uint cch);
+    [DllImport("shell32.dll")]
+    private static extern void DragFinish(IntPtr hDrop);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { DragAcceptFiles(Handle, true); } catch { }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_DROPFILES)
+        {
+            try
+            {
+                var hDrop = m.WParam;
+                var count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                var paths = new List<string>();
+                for (uint i = 0; i < count; i++)
+                {
+                    var len = DragQueryFile(hDrop, i, null, 0);
+                    var sb = new System.Text.StringBuilder((int)len + 1);
+                    if (DragQueryFile(hDrop, i, sb, (uint)sb.Capacity) > 0) paths.Add(sb.ToString());
+                }
+                DragFinish(hDrop);
+                ResetDropHighlight();
+                if (paths.Count > 0)
+                {
+                    if (_running) Log("打印中，先停止再添加文件。");
+                    else AddPaths(paths);
+                }
+            }
+            catch { }
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+    }
 
     private void AddFilesDialog()
     {
@@ -1744,16 +1876,18 @@ public sealed class MainForm : Form
         _btnStart.Enabled = !running;
         _btnStop.Enabled = running;
         _btnClear.Enabled = !running;
+        _btnAdd.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
-        _cboMode.Enabled = !running;
+        _rbModeDaily.Enabled = !running;
+        _rbModeCover.Enabled = !running;
+        _rbModePage.Enabled = !running;
         _numCoverCopies.Enabled = !running;
         _numContentCopies.Enabled = !running;
         _numPageCoverPages.Enabled = !running;
         _numPageCoverCopies.Enabled = !running;
         _numPageContentCopies.Enabled = !running;
         _btnRefresh.Enabled = !running;
-        _btnPurge.Enabled = !running;
 
         if (running)
         {
@@ -1779,7 +1913,7 @@ public sealed class MainForm : Form
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
 
         PrintRule? rule = null;
-        var mode = _cboMode.SelectedIndex;
+        var mode = SelectedModeIndex;
         if (mode == 1)
         {
             var cover = (int)_numCoverCopies.Value;
@@ -1885,6 +2019,9 @@ public sealed class MainForm : Form
         _ = StartPrintingAsync(_list.SelectedItems.Cast<ListViewItem>().ToList());
     }
 
+    private static string ShortName(string name, int max = 12) =>
+        name.Length <= max ? name : name[..(max - 1)] + "…";
+
     private void OnJobUpdate(JobUpdate u)
     {
         if (u.Index < 0 || u.Index >= _list.Items.Count) return;
@@ -1894,6 +2031,8 @@ public sealed class MainForm : Form
 
         if (u.PageCount > 0) item.SubItems[1].Text = u.PageCount.ToString();
         if (u.Elapsed > TimeSpan.Zero) item.SubItems[3].Text = $"{u.Elapsed.TotalSeconds:F1}s";
+        if (u.State == JobState.Printing)
+            _lblProgress.Text = $"{Math.Min(_runTotal, _runDone + 1)} / {_runTotal} · 正在打印：{ShortName(Path.GetFileName(path))}";
 
         switch (u.State)
         {
@@ -2047,7 +2186,7 @@ public sealed class MainForm : Form
     private void SaveSettings()
     {
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
-        _cfg.PrintMode = _cboMode.SelectedIndex;
+        _cfg.PrintMode = SelectedModeIndex;
         _cfg.Copies = (int)_numCopies.Value;
         _cfg.CoverCopies = (int)_numCoverCopies.Value;
         _cfg.ContentCopies = (int)_numContentCopies.Value;
@@ -2088,6 +2227,8 @@ public sealed class MainForm : Form
             _statusCts = null;
             _deviceTip?.Dispose();
             _deviceTip = null;
+            _modeHintTip?.Dispose();
+            _modeHintTip = null;
         }
         base.Dispose(disposing);
     }
