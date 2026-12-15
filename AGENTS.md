@@ -15,7 +15,7 @@ Windows 桌面小工具（WinForms / .NET 8），把一批 `.docx` 串行送进�
 # 构建（必须零警告）
 dotnet build src/DocxPrint.csproj -c Release
 
-# 发布单文件（约 260 KB，框架依赖）
+# 发布单文件（约 300 KB，框架依赖）
 dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false `
   -p:PublishSingleFile=true -o out
 
@@ -29,12 +29,12 @@ git add -A; git commit -m "fix: ..."
 # git push origin main
 
 # 发版：得到明确发版指令后，改版本号 + 写 CHANGELOG + 写 release notes
-# → 提交 → 打 tag → 推送 main 与 tag
-git commit -am "release: 文印助手 1.1.2"
-git tag v1.1.2
+# → 提交 → 打 tag → 推送 main 与 tag（X.Y.Z 换成实际版本）
+git commit -am "release: 文印助手 X.Y.Z"
+git tag vX.Y.Z
 # git push origin main --tags
-gh release edit v1.1.2 --repo n9isw274rt/docx-batch-print `
-  --notes-file docs/release-notes/v1.1.2.md --title "v1.1.2 — 摘要" --latest
+gh release edit vX.Y.Z --repo n9isw274rt/docx-batch-print `
+  --notes-file docs/release-notes/vX.Y.Z.md --title "vX.Y.Z — 摘要" --latest
 ```
 
 ## 目录与职责
@@ -43,16 +43,18 @@ gh release edit v1.1.2 --repo n9isw274rt/docx-batch-print `
 src/                  全部代码（无第三方依赖）
   Program.cs          入口：--selftest、--apply-update、单实例互斥、DPI
   MainForm.cs         主界面 + 更新流程 + 设置/关于对话框调用
-  PrintPlan.cs        打印规则与分段计划（日常/封面内容分打）
+  PrintPlan.cs        打印规则与分段计划（日常整份 / 封面内容分打 / 封皮按页分打）
   PrintEngine.cs      STA 打印引擎、分段送印、卡死看门狗
-  Spooler.cs          winspool P/Invoke（枚举打印机、读队列、清空队列）
+  Spooler.cs          winspool P/Invoke（枚举打印机、读队列、清空队列、后台状态位）
+  PrinterStatus.cs    打印机状态探测（PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析）
   UpdateService.cs    版本检查、下载、SHA256 校验
   UpdateInstaller.cs  就地更新（Prepare/Apply/临时目录清理）
+  ReleaseNotesFormatter.cs  更新说明 Markdown → RichTextBox 轻量排版
   SettingsForm.cs / UpdateForm.cs / AboutForm.cs
   AppDiagnostics.cs   关于/诊断信息：系统、.NET、WPS（只读注册表）、目录、复制文本
   AppInfo.cs          名称、版本、仓库地址（改名只改这里）
   AppSettings.cs      配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
-docs/                 DEVELOPMENT（开发）、design/（功能设计草案）、release-notes/（每版说明）、screenshot.png
+docs/                 DEVELOPMENT（开发）、design/（功能设计记录）、release-notes/（每版说明）、screenshot*.png
 .github/              issue 模板、PR 模板、workflows
 tools/make-icon.ps1   生成 src/app.ico
 ```
@@ -82,7 +84,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - **刷新策略**：启动/选中/「刷新」（F5）/点击标签触发（显示“检测中…”）；定时器 10 秒**静默**刷新（`showProgress:false`，不闪“检测中…”）；本机 `_running` 期间取消探测、显示 `设备：打印中`，不往 9100 发查询；打印结束 finally 里静默重新探测。`_statusSeq` + `_statusCts` 防旧结果覆盖新选择；不要去查全部打印机。
 - **偶发修复**：打印 finally 里原来会 `_updateTimer.Stop()/Dispose()`，导致自动更新复查永久停掉；已移除（更新定时器只在 `Dispose` 释放，Tick 本身用 `_running` 守卫）。
 - **额外信息**：不支持 SNMP/WMI（本机 HP SNMP 161 无响应；WMI 只到粗粒度）。PJL 查询走 9100 打印通道，本机实测只读 INFO 不增加页数，但别人打印时轮询的影响未逐一验证；间隔 10 秒、只在空闲时查询。`正在打印` 状态未在真实他人打印时实测（映射有单测）。
-- **测试/文档**：`PrinterStatusTests`（PJL 解析/面板映射/后台状态位/虚拟端口解析）共 12 个；测试总数 86。文档 `README` 打印机状态；截图重截（含 `设备：就绪`）。
+- **测试/文档**：`PrinterStatusTests`（PJL 解析/面板映射/后台状态位/虚拟端口解析）共 12 个；写该节时测试总数 86，加模式记忆测试后现共 89。文档 `README` 打印机状态；截图重截（含 `设备：就绪`）。
 
 ## 关于/诊断/命名约定（2026-12-15）
 
@@ -163,7 +165,7 @@ tools/make-icon.ps1   生成 src/app.ico
 
 主界面的几条约定（改之前先看，别改回去）：
 
-- 第一排（打印机/刷新/份数/操作按钮）和底排控件都放在 `TableLayoutPanel` 里，靠 `Anchor`（只锚左右、不锚上下）由布局自动垂直居中；不要用 `Margin.Top` 硬凑，换字体/DPI 后中线会歪。
+- 设备行（打印机/设备状态/刷新 + 开始打印/停止）和底排控件都放在 `TableLayoutPanel` 里，靠 `Anchor`（只锚左右、不锚上下）由布局自动垂直居中；不要用 `Margin.Top` 硬凑，换字体/DPI 后中线会歪。份数/封皮参数现在在「打印设置」组内，不在设备行。
 - **主界面布局（2026-12-15 紧凑重做 → 去掉列表工具条）**：打印机行（打印机下拉 + 设备状态 + 刷新；右侧加粗「开始打印」+「停止」）→ 固定高度「打印设置」组（第 1 行：打印方式单选 + 参数；第 2 行：提示；行高固定，切换模式顶部高度不变）→ **直接是文件列表**（不再有「文件列表 / 添加文件… / 清空列表」那一行工具条）→ 日志 → 底部（进度/当前文件 + 更新状态 + 关于 + 设置 + 更多）。添加文件靠整窗拖放 / `Ctrl+O` / 双击空列表 / 右键「添加文件…」；清空列表在右键菜单（`_list` 与 `_lblEmpty` 共用同一个 `ContextMenuStrip`，空列表也能右键）；`_btnAdd`/`_btnClear` 已删除。不要再把工具条加回来或把模式/份数塞回打印机行；不要用 `_copiesSpacer`/隐藏行（已删除），模式切换不得改变列表位置。
 - **整窗拖放**：`EnableWholeWindowDrop(this)` 递归给 Form 及所有子控件挂 `OnDragEnter/DragLeave/DragDrop`；原生 `DragAcceptFiles` + `WM_DROPFILES` 作为内嵌子窗口的兜底。行拖拽排序只在 `sender == _list` 时允许/处理；文件拖放任意控件都调用 `AddPaths`（`_map` 去重）。已用外部拖放源实测拖到日志区、参数数字框、设置按钮均成功；空列表提示改为“拖到窗口任意位置”。不要只给列表/空状态挂拖放。
 - **模式切换/印刷测试**：紧凑布局下用 radio 点击、杀进程重启验证模式记忆和参数行；用 priPrinter 实测 5 页文档封皮按页分打完成 14 页；打印中底部显示 `1 / 1 · 正在打印：文件名`，完成后恢复计数。去掉工具条后重测：空列表右键、列表右键清空（2 个文件）、1000/880 布局并重截 `docs/screenshot*.png`（1.4.2 标题，原型）。

@@ -12,7 +12,7 @@ body:
     attributes:
       label: 程序版本
       description: 窗口标题里那个版本号，或"关于"对话框里的
-      placeholder: 1.0.0
+      placeholder: 例如 1.4.2
     validations:
       required: true
 

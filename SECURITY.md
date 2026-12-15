@@ -14,5 +14,5 @@
 - 程序**未做数字签名**；下载后的完整性依赖 Release 中提供的 `SHA256SUMS.txt` 与 GitHub 渠道本身
 - 自动更新会下载并执行新版本 exe；下载后已做 SHA256 校验，但校验清单与安装包来自同一渠道，无法防御发布方账号被攻破
 - 程序不联网（除 GitHub Releases 版本检查与更新下载），不收集或上报任何数据
-- 不使用第三方 NuGet 包
+- 程序本身不使用第三方 NuGet 包（测试项目仅用 xUnit）
 - 配置文件与日志位于 `%LOCALAPPDATA%\DocxPrint`

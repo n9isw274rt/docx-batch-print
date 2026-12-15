@@ -8,7 +8,7 @@
 src/
 ├─ Program.cs      入口：单实例互斥、DPI 设置、全局异常处理、--selftest 与更新器模式
 ├─ MainForm.cs     界面（纯代码构建，无 designer 文件）
-├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打（纯逻辑，可单测）
+├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打、封皮按页分打（纯逻辑，可单测）
 ├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、分段送印、卡死看门狗
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列；后台状态位映射
 ├─ PrinterStatus.cs 打印机状态探测：PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析
@@ -96,7 +96,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **WPS 第 12 参 Collate**：`Range=1..3, Copies=4` 默认按套 `123 123 123 123`，传 `Collate=false` 才是 `1111 2222 3333`（Phase 0 用 Microsoft Print to PDF 验证）。引擎 `PrintOut` 必须传第 12 参；不要改回只传 11 参。
 - 队列实测：封皮作业 TotalPages=K、内容作业 TotalPages=L-K，顺序正确；真机物理顺序待验证（Xerox 离线）。
 - 部分失败：封皮已送出/内容未送出时提示“封皮已送出，内容未送出”。
-- 测试：`PrintPlanTests` 增加新模式的订单/页数/边界/`Collate`/P<N 用例；共 70 个测试通过（1.3.1 时为 58 个）。
+- 测试：`PrintPlanTests` 增加新模式的订单/页数/边界/`Collate`/P<N 用例；当时共 70 个测试通过（1.3.1 时为 58 个；现共 89 个）。
 
 ## 共享打印机与打印队列
 
@@ -157,7 +157,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 短状态优先级：离线/后台异常位 > PJL 面板映射 > 后台打印中/处理中 > 未知；虚拟→`虚拟`。Tooltip 含后台状态、设备/面板原文、在线、累计页数、探测方式/时间与“看不到其他电脑作业”的提示。
 - 刷新：启动/选中/刷新/点击标签触发（显示“检测中…”）+ 10 秒定时器（`showProgress:false` 静默刷新，避免每 10 秒闪一下）；本机打印期间 `_running` 跳过探测并显示 `设备：打印中`，finally 里静默重新探测；`_statusSeq`/`_statusCts` 丢弃过期结果。旧结果/旧选择不能覆盖新状态。
 - 顺带修复：打印 finally 曾把 `_updateTimer` Stop/Dispose，导致自动更新复查永久停止；已移除，更新定时器只在 Dispose 释放。
-- 验证：HP 在线 → `设备：就绪`（tooltip 累计页数 53514、面板“就绪”）；离线 Xerox → `设备：离线`；priPrinter → `设备：虚拟`；880/1000 截图。`PrinterStatusTests` 12 个；测试总数 86。`正在打印` 未在真实他人打印时验证（映射有单测）。
+- 验证：HP 在线 → `设备：就绪`（tooltip 累计页数 53514、面板“就绪”）；离线 Xerox → `设备：离线`；priPrinter → `设备：虚拟`；880/1000 截图。`PrinterStatusTests` 12 个；写该节时测试总数 86（加模式记忆测试后现共 89）。`正在打印` 未在真实他人打印时验证（映射有单测）。
 
 ### 设置（2026-12-15 重做）
 
@@ -172,7 +172,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - `AboutForm`：图标/名称/版本、说明与免责声明、运行环境（系统 / .NET / WPS / 程序目录 / 数据目录）、链接行、状态行、复制诊断/检查更新/关闭。`检查更新…` 通过 `CheckUpdateRequested` 关闭后调主窗口 `OpenUpdateDialog()`，不复用/复制更新逻辑。
 - `AppDiagnostics`：只读 `KWPS.Application` 注册与 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 版本的 `WPS` 状态；不创建 WPS COM、不枚举打印机；诊断文本不含文档内容/文件名/打印机列表。
 - 产品名统一 `AppInfo.DisplayName`（文印助手）；单实例提示已从旧名改为 `AppInfo.DisplayName`。
-- 验证：真实窗口截图、复制诊断（剪贴板内容）、检查更新关闭 About 后底部显示“已是最新版本 1.4.1”；`docs/screenshot-about.png`。
+- 验证：真实窗口截图、复制诊断（剪贴板内容）、检查更新关闭 About 后底部显示“已是最新版本”；`docs/screenshot-about.png`。
 
 设计约束：
 
@@ -208,7 +208,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），以及 `PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验。共 70 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）与自包含体积判断，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。共 89 个测试通过。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 
