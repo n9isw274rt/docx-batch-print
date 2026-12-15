@@ -23,7 +23,7 @@
 
 ## 下载与安装
 
-从 [Releases](https://github.com/n9isw274rt/docx-batch-print/releases/latest) 下载 `DocxPrint-vX.Y.Z-win-x64.exe`（约 300 KB，框架依赖单文件）。
+从 [Releases](https://github.com/n9isw274rt/docx-batch-print/releases/latest) 下载 `DocxPrint-v<版本>-win-x64.exe`（如 `DocxPrint-v1.4.4-win-x64.exe`；微小修复版为 `DocxPrint-v1.4.4.1-win-x64.exe`，约 300 KB，框架依赖单文件）。
 
 GitHub 访问不畅时，可从 [Gitee 镜像](https://gitee.com/kjhg345tr/docx-batch-print/releases) 下载同一版本的发布包与 `SHA256SUMS.txt`；应用内的更新下载也会在 GitHub 失败时自动改用这个镜像。
 

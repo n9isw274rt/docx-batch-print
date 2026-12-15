@@ -158,6 +158,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 两条路径都验证了“安装要确认”：点击更新入口后、点「立即更新并重启」前 exe 仍为 `1.4.3.0`；安装后 `FileVersion 1.4.4.0`、大小 338,547、SHA256 与 GitHub v1.4.4 发布包一致，新窗口标题 `文印助手 1.4.4`。
 - 未验证：真正 1.4.3 客户端（不含备用源）在 GitHub 下载不通时的自动升级——需手动从 Gitee 下载 1.4.4；Gitee 镜像同时不可用时的回退失败提示。
 
+### 四位版本号（微小修复，2026-12-15）
+
+- `.NET` 的 `-p:Version=1.4.4.1` 构建/发布 0 警告，`AssemblyVersion`/`FileVersion` 均为 1.4.4.1；CI 同样以 `-p:Version=<去掉 v 的 tag>` 传入，`v*` 触发规则不受影响。
+- `AppInfo.FormatVersion`：`Revision > 0` 显示四位（1.4.4.1），否则显示三位（1.4.4）；不要改回 `ToString(3)`（会把 1.4.4.1 显示成 1.4.4）。实测 1.4.4.1 构建：窗口标题 `文印助手 1.4.4.1`、底部 `已是最新版本 1.4.4.1`、关于 `版本 1.4.4.1`、`FileVersion 1.4.4.1`。
+- `UpdateService.ParseVersion` 支持四位 tag，并按 `Version` 四段比较；单测覆盖 `1.4.4.0 → 1.4.4.1`、`1.4.4.1 → 1.4.4.2 / 1.4.4.10`、`1.4.4.1 → 1.4.5`，以及旧包/当前包不降级。`GiteeMirrorUrl` 四位 tag 用例通过。
+- 未实测：真正发布一个四位 tag 的 CI 资产、Gitee 镜像 Release 与自动升级链路（目前 1.4.4 及以前都是三位 tag）；发版流程文档已支持 `vX.Y.Z.N`。
+
 ### 打印机状态显示（2026-12-15）
 
 - 顶部设备行「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。打印机下拉吃掉剩余宽度；已验证 880 下 `设备：就绪` 完整显示且按钮不移动。
@@ -219,7 +226,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布流程
 
@@ -227,7 +234,7 @@ dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 
 1. 改 `src/DocxPrint.csproj` 的 `<Version>`
 2. 在 `CHANGELOG.md` 顶部写条目
-3. 新建 `docs/release-notes/vX.Y.Z.md`
+3. 新建 `docs/release-notes/vX.Y.Z.md`（微小修复可用四位版本 `vX.Y.Z.N`，文件名与 tag 一致；规则见 CONTRIBUTING）
 4. 提交（`release: 文印助手 X.Y.Z`）→ 打 tag `vX.Y.Z`
 5. 仅在用户明确同意发版后：`git push origin main --tags`（同时推送 main 与 tag）
 6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`

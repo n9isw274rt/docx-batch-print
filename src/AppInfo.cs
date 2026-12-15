@@ -22,5 +22,16 @@ public static class AppInfo
     public static Version Version =>
         typeof(AppInfo).Assembly.GetName().Version ?? new Version(1, 0, 0, 0);
 
-    public static string VersionText => Version.ToString(3);
+    public static string VersionText => FormatVersion(Version);
+
+    /// <summary>
+    /// 常规版本显示三段（1.4.4）；微小修复用第四位且非 0 时显示四段（1.4.4.1）。
+    /// 不要改回 ToString(3)：四位修复版的标题/关于/更新弹窗会丢掉第四位。
+    /// </summary>
+    public static string FormatVersion(Version version)
+    {
+        if (version.Build < 0) return version.ToString(2);
+        if (version.Revision > 0) return version.ToString(4);
+        return version.ToString(3);
+    }
 }

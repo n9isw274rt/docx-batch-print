@@ -1,6 +1,6 @@
 # 更新日志
 
-格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，常规版本遵循语义化版本；仅微小 bug 修复使用第四位（如 `1.4.4.1`），见 `CONTRIBUTING.md`。
 
 ## [1.4.4] - 2026-12-15
 

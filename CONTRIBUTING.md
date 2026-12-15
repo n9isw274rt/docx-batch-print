@@ -20,8 +20,8 @@
 ## 版本与发布
 
 - **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release
-- SemVer：`vX.Y.Z`，tag 只从 `main` 打
-- 发版三件套缺一不可：`<Version>`（csproj）、`CHANGELOG.md` 条目、`docs/release-notes/vX.Y.Z.md`
+- 版本号：常规遵循 SemVer `vX.Y.Z`，tag 只从 `main` 打。仅微小 bug 修复可用第四位 `vX.Y.Z.N`（如 `v1.4.4.1`）：不改功能、不改配置/数据格式，通常只修一个点；仍走同一套发版三件套和 tag。`vX.Y.Z` 按 `X.Y.Z.0` 参与更新比较（`1.4.4.1` 高于 `1.4.4`，`1.4.5` 高于 `1.4.4.1`），不要为同一内容同时打三位和四位 tag
+- 发版三件套缺一不可：`<Version>`（csproj）、`CHANGELOG.md` 条目、`docs/release-notes/vX.Y.Z.md`（四位版本对应 `vX.Y.Z.N.md`）
 - 发版步骤：改 `<Version>` → 写 CHANGELOG + release notes → 提交 `release: 文印助手 X.Y.Z` → 打 tag `vX.Y.Z` → 推送 `main` 与 tag → CI 出资产 → 用 `gh release edit` 写入正式说明：
 
   ```powershell

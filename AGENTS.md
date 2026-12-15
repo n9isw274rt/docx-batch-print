@@ -104,6 +104,7 @@ tools/make-icon.ps1   生成 src/app.ico
 - 底部入口是状态 + 弹窗入口：`检查更新` / `已是最新版本 X` / `发现新版本 vX，点此查看` / `正在下载 vX… N%` / `新版本 vX 已就绪，点此查看` / `vX 下载失败，点此重试` / `vX 校验失败，点此重试`。自动下载进度要显示百分比；已就绪时点击必须打开弹窗，不能直接安装。
 - **跳过语义**：`跳过此版本` 只抑制自动提醒；用户主动点「检查更新」（状态入口/右键）时忽略 `SkippedVersion`，仍可看到该版本（手动看到后清除跳过记录，避免“稍后”后自动检查又把它当跳过）。跳过/稍后/安装结果要同步清理 `_pendingZip`、`_pendingUpdate`、底部状态和临时目录；下载途中跳过时要保证下载完成不会把状态改回“已就绪”。
 - `UpdateService.CheckAsync(CancellationToken)` 不做跳过过滤，`SkippedVersion` 由 `MainForm` 判断；不要改回“手动检查也永远看不到已跳过版本”。
+- **版本号显示与比较**：`AppInfo.VersionText` 走 `AppInfo.FormatVersion`：第四位（Revision）> 0 时显示四位（如 `1.4.4.1`），否则显示三位（`1.4.4`）；**不要改回 `Version.ToString(3)`**，否则四位修复版在标题栏/关于/更新弹窗里会丢掉第四位。`UpdateService.ParseVersion` 已支持四位 tag（`v1.4.4.1`），比较时 `1.4.4` 视作 `1.4.4.0`；四位版本仅用于微小 bug 修复，规则见 CONTRIBUTING。用 `-p:Version=1.4.4.1` 构建已验证 0 警告、`FileVersion 1.4.4.1`；CI 的 `-p:Version=$version` 同样适用。
 - **更新弹窗（`UpdateForm`）**：抬头显示新版本、当前版本→新版本、更新包大小；更新说明用 `ReleaseNotesFormatter` 排版（标题/列表/引用/代码块/粗体/行内代码/链接，不引第三方 Markdown 库）；按钮 `立即更新并重启` / `稍后` / `跳过此版本` + `打开发布页`。
   - 已自动下载（传入 `preDownloadedPath` 且文件存在）：状态“已下载并校验”，点击直接准备并重启，不再下载；
   - 未下载：点击后显示下载/校验进度再准备重启；关闭窗口/取消会清理临时目录；
