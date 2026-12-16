@@ -17,25 +17,54 @@
 - 分支用 `feat/xxx` / `fix/xxx` 可选（本地/临时），最终都直接进 `main`
 - 改完先构建，确保 `dotnet build src/DocxPrint.csproj -c Release` 零警告（CI 用 `-warnaserror`），并跑 `dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release`
 
-## 版本与发布
+## 版本号与两套发版流程
 
-- **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release
-- 版本号：常规遵循 SemVer `vX.Y.Z`，tag 只从 `main` 打。仅微小 bug 修复可用第四位 `vX.Y.Z.N`（如 `v1.4.4.1`）：不改功能、不改配置/数据格式，通常只修一个点；仍走同一套发版三件套和 tag。`vX.Y.Z` 按 `X.Y.Z.0` 参与更新比较（`1.4.4.1` 高于 `1.4.4`，`1.4.5` 高于 `1.4.4.1`），不要为同一内容同时打三位和四位 tag
-- 发版三件套缺一不可：`<Version>`（csproj）、`CHANGELOG.md` 条目、`docs/release-notes/vX.Y.Z.md`（四位版本对应 `vX.Y.Z.N.md`）
-- 发版步骤：改 `<Version>` → 写 CHANGELOG + release notes → 提交 `release: 文印助手 X.Y.Z` → 打 tag `vX.Y.Z` → 推送 `main` 与 tag → CI 出资产 → 用 `gh release edit` 写入正式说明：
+- **发布必须得到用户/维护者明确确认**；未确认时只本地 commit，不 `git tag`、不 push、不创建 Release。
+- **确认后统一用 `tools\release.ps1` 发版**，不再手工写 release notes，也不再每版手改 AGENTS / DEVELOPMENT / 截图。
+- 版本号：常规遵循 SemVer `vX.Y.Z`，tag 只从 `main` 打。仅微小 bug 修复可用第四位 `vX.Y.Z.N`（如 `v1.4.4.4`）：不改功能、不改配置/数据格式，通常只修一个点。`vX.Y.Z` 按 `X.Y.Z.0` 参与更新比较（`1.4.4.1` 高于 `1.4.4`，`1.4.5` 高于 `1.4.4.1`），不要为同一内容同时打三位和四位 tag。
+- **发版前唯一要手写的用户文档**：`CHANGELOG.md` 的 `[Unreleased]` 段（面向用户的 `### 修复 / 新增 / 变更`）。轻量修复也可以不写文件，直接用 `-Note "一句话说明"` 让脚本生成 `[Unreleased]` 修复条目。
 
-  ```powershell
-  git commit -am "release: 文印助手 X.Y.Z"
-  git tag vX.Y.Z
-  git push origin main --tags        # 仅在明确确认发版后
-  gh release edit vX.Y.Z --repo n9isw274rt/docx-batch-print `
-    --notes-file docs/release-notes/vX.Y.Z.md --title "vX.Y.Z — 摘要" --latest
-  ```
+### 轻量流程（`-Mode light`，日常微小修复）
 
-- tag 触发 `.github/workflows/release.yml`，只产出框架依赖单文件 exe 和 `SHA256SUMS.txt`；发布后用 `gh release edit` 写正式说明，不要依赖自动生成的 Full Changelog
-- **Gitee 下载镜像（默认更新下载源，1.4.4.1 起）**：发布后用 `pwsh tools\mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile <本机凭据文件>`（或设置 `GITEE_TOKEN`）把 GitHub 的资产与 `SHA256SUMS.txt` 原样镜像到公开仓库 `kjhg345tr/docx-batch-print` 的 Release；脚本会回读并校验 SHA256。客户端默认从 Gitee 下载更新包、失败才回退 GitHub（更新检查仍走 GitHub API），所以**发布后必须先完成镜像再验证升级**；资产文件名必须与 GitHub 一致，Gitee token 不写入仓库，也不要打印到日志/提交说明。
-- 从 1.4.0 起不再发布自带运行时的 `selfcontained` 版本（1.3.1 为最后一个）；发布时不要新增带运行时资产
-- CHANGELOG 与 release notes 面向用户：不写内部 bug/打磨、测试数、验证过程、截图更新或“文档同步”；验证过程与验收记录集中放 `docs/DEVELOPMENT.md`
+适用：只修一个点、第四位版本、不改功能/界面/数据格式。
+
+```powershell
+pwsh tools\release.ps1 -Mode light -Bump revision -Note "修复了……" -TokenFile <本机 Gitee 凭据文件> -Yes
+```
+
+脚本自动完成：`dotnet build -warnaserror` + `dotnet test` → 升第四位版本 → `CHANGELOG.md` 收口为 `[新版本] - 日期` → 从 CHANGELOG 自动生成 `docs/release-notes/vX.Y.Z.N.md` → 提交 `release: 文印助手 X.Y.Z.N` → 打 tag、推送 main 与 tag → 等 GitHub Actions release → 读资产大小/SHA256 → 镜像 Gitee（下载、上传、回读校验）→ 写 GitHub Release 标题/说明并设 Latest。**不跑旧版实际升级验证，不改 README/AGENTS/DEVELOPMENT/截图**。
+
+### 完整流程（`-Mode full`，新功能 / 界面 / 行为变化 / 需要发布验证的修复）
+
+1. 先把代码与需要手写的文档一起提交：README（用法/限制变化）、截图、AGENTS（只有硬约束变化才改）、DEVELOPMENT（实现与无法自动化的手工验证）；用户可见变化写进 `CHANGELOG.md [Unreleased]`。
+2. 运行：
+
+   ```powershell
+   pwsh tools\release.ps1 -Mode full -Bump minor -TokenFile <本机 Gitee 凭据文件> -Yes
+   ```
+
+3. 除轻量步骤外，脚本还会调用 `tools\verify-upgrade.ps1`：自动下载上一正式版安装包 → 等它通过内置更新升级到新 tag → 弹窗截图 → 确认安装（点之前仍须是旧版）→ 校验新 exe 大小/SHA256、关于页版本 → 最小化/最大化/缩放/拖动日志分隔条/关闭保存 `LogHeight` 的压力测试。成功后自动把一条验证记录追加到 `docs/DEVELOPMENT.md` 的“自动发布验证记录”区、更新 `docs/screenshot-update.png`，提交 `docs: 记录 vX 发布验证` 并推送。
+4. 无法自动化的特性验证（真实打印、WPS、打印机状态等）仍需按 `docs/DEVELOPMENT.md` 手工做并写清结论；脚本只自动覆盖升级与分栏通用检查。
+5. 完整模式要求上一版在 Gitee 镜像可下载；若没有（很老的版本或应急）可传 `-NoVerify` 跳过自动升级验证，由维护者手工补。
+
+### 通用参数与保护
+
+| 参数 | 作用 |
+|---|---|
+| `-Yes` | 真正执行；**不传只预览**（不改文件、不提交/推送） |
+| `-PrepareOnly` | 只生成 `csproj` 版本、`CHANGELOG.md` 收口、`docs/release-notes/vX.md` 供检查；不 commit/push（检查后自行还原） |
+| `-Bump revision\|patch\|minor\|major` | 版本递增；light 默认/仅允许 `revision`，full 默认 `patch` |
+| `-Version X.Y.Z[.N]` | 显式指定版本 |
+| `-Note "..."` | 没有 `[Unreleased]` 时生成一条 `-Section`（默认“修复”）变更；已有 `[Unreleased]` 时不要再用 |
+| `-Title "..."` | Release 标题摘要；默认取第一条用户变化的纯文本 |
+| `-TokenFile <path>` / `GITEE_TOKEN` | Gitee 凭据来源；**不写入仓库、不打印** |
+| `-NoVerify` | 完整模式跳过实际升级验证（应急） |
+
+- 脚本前置检查：当前在 `main`、工作区干净（`-Yes` 时）、版本高于当前、有可发布变更、`gh` 已登录、token 可用；完整模式还会检查上一版在 Gitee 可下载；构建/测试在改文件前执行，失败即中止。
+- tag 触发 `.github/workflows/release.yml`，只产出框架依赖单文件 exe 和 `SHA256SUMS.txt`；不要新增自带运行时资产（1.4.0 起不发布 `selfcontained`，1.3.1 为最后一个）。
+- **Gitee 下载镜像**：公开仓库 `kjhg345tr/docx-batch-print`，是 1.4.4.1 起的默认更新下载源（失败回退 GitHub；更新检查仍只走 GitHub API）。发布时 `tools\mirror-gitee.ps1` 把 GitHub 资产与 `SHA256SUMS.txt` 原样镜像并回读校验；token 不入库/不打印。
+- CHANGELOG 与 release notes 只写用户可见变化，不写测试数、验证过程/截图更新/“文档同步”；release notes 由脚本从 CHANGELOG 生成，除修文案外不要手改已生成文件。
+- 历史 `docs/release-notes/` 保留；新版本不再手写。
 
 ## 代码约定
 
@@ -44,18 +73,23 @@
 - WPS 的 COM 调用统一在 `PrintEngine` 的 STA 线程内完成；UI 线程不碰 COM、不做阻塞操作
 - 打印相关改动附上 `--selftest` 运行结果
 - 用户可见的行为变化要同步 CHANGELOG；使用方式变化要同步 README
-- CHANGELOG / 更新记录只写用户可见变化：不写未发版前的内部 bug/打磨、测试数、验证过程或截图更新；未发版的中间迭代合并后发版前统一整理。内部验证放 `docs/DEVELOPMENT.md` / 提交说明
-- 文档里不写死测试数量（以 `dotnet test` / CI 输出为准）；原型阶段不逐轮同步截图和文档
+- CHANGELOG / 更新记录只写用户可见变化：不写未发版前的内部 bug/打磨、测试数、验证过程或截图更新；未发版的中间迭代合并后发版前统一整理
+- 文档里不写死测试数量（以 `dotnet test` / CI 输出为准）
 
-## 文档分工（避免重复维护）
+## 文档分工与自动化（只维护一处）
 
-- `README.md`：面向使用者的功能、操作、兼容与限制
-- `CONTRIBUTING.md`：**流程唯一来源**——提交、分支、发布、资产、代码与文档约定；其他文档引用它，不重复整套流程
-- `AGENTS.md`：交接用的硬性约束、已验证/未验证结论、已知缺口；流程规则链接到本文，详细实现/验收记录链接到 DEVELOPMENT
-- `docs/DEVELOPMENT.md`：实现细节、线程/完成判定、**验证记录与验收清单**
-- `CHANGELOG.md`：按版本的用户可见变化总账；release notes 是面向用户的单版说明，二者都不放验证日志、测试数和内部打磨
-- `docs/design/`：历史设计记录（顶部标注；规则仍有效，当前 UI 以 README/AGENTS/代码为准）
+- **手动只维护**：代码 + `CHANGELOG.md [Unreleased]`（用户可见变化）；只在确实变化时更新 `README.md`（用法/限制）、`AGENTS.md`（硬约束）、`docs/DEVELOPMENT.md`（实现/手工验证）与截图。**不为每版写 releases notes，也不为每版改 AGENTS/DEVELOPMENT**。
+- **脚本自动生成/追加**：
+  - `tools\release.ps1`：版本号（csproj）、CHANGELOG 收口、`docs/release-notes/vX.md` 生成、提交/tag/推送、CI 等待、Gitee 镜像、GitHub Release 说明；完整模式再追加 `docs/DEVELOPMENT.md` 自动验证记录并更新 `docs/screenshot-update.png`。
+  - `tools\mirror-gitee.ps1`：Gitee 镜像与回读校验。
+  - `tools\verify-upgrade.ps1`：上一版→新版本的实际升级验证（可单独重跑）。
+- `README.md`：面向使用者；不放内部/流程内容。
+- `AGENTS.md`：交接硬约束与“别踩的坑”；流程看本文，详细实现/验证看 DEVELOPMENT。
+- `docs/DEVELOPMENT.md`：实现、验收记录；末尾“自动发布验证记录”由脚本追加，不要手改标记区。
+- `CHANGELOG.md`：按版本的用户可见变化总账；release notes 从它生成，二者都不放验证日志、测试数和内部打磨。
+- `docs/design/`：历史设计记录（顶部标注；规则仍有效，当前 UI 以 README/AGENTS/代码为准）。
 
 ## 目录约定
 
-- `src/` 代码；`docs/` 文档（开发说明、每版 release notes、历史设计记录、截图）；`.github/` 工作流与 Issue 模板（不设 PR 模板）；`tools/` 仅放项目自身需要的脚本（`make-icon.ps1`、`mirror-gitee.ps1`）
+- `src/` 代码；`docs/` 文档（开发说明、每版 release notes、历史设计记录、截图）；`.github/` 工作流与 Issue 模板（不设 PR 模板）
+- `tools/` 仅放项目自身需要的脚本：`make-icon.ps1`、`mirror-gitee.ps1`、`release.ps1`、`verify-upgrade.ps1`

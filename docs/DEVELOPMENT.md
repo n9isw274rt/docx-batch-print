@@ -242,20 +242,16 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
-## 发布流程
+## 发布自动化
 
-> **默认只在本地 commit，不自动 push。发版必须得到用户明确确认**；未确认时不要 `git tag`、不要 `git push`、不要创建 Release。
+> 流程（含轻量/完整两套、参数、版本号与文档分工）唯一来源是 [CONTRIBUTING.md](../CONTRIBUTING.md)。默认只本地 commit；发版必须得到用户明确确认后再加 `-Yes`。
 
-1. 改 `src/DocxPrint.csproj` 的 `<Version>`
-2. 在 `CHANGELOG.md` 顶部写条目
-3. 新建 `docs/release-notes/vX.Y.Z.md`（微小修复可用四位版本 `vX.Y.Z.N`，文件名与 tag 一致；规则见 CONTRIBUTING）
-4. 提交（`release: 文印助手 X.Y.Z`）→ 打 tag `vX.Y.Z`
-5. 仅在用户明确同意发版后：`git push origin main --tags`（同时推送 main 与 tag）
-6. CI 自动出 `DocxPrint-vX.Y.Z-win-x64.exe` 与 `SHA256SUMS.txt`
-7. 用 `gh release edit vX.Y.Z --notes-file docs/release-notes/vX.Y.Z.md --latest` 写入正式说明
-8. 镜像更新包到 Gitee 备用源：`pwsh tools\mirror-gitee.ps1 -Tag vX.Y.Z -TokenFile <本机凭据文件>`（token 也可放 `GITEE_TOKEN`）；确认脚本回读校验通过、Gitee Release 的 exe/zip 与 `SHA256SUMS.txt` 和 GitHub 同名同哈希
+- `tools/release.ps1`：**light**（微小修复，第四位）自动完成 build/test → 版本/CHANGELOG 收口 → 从 CHANGELOG 生成 `docs/release-notes/vX.md` → commit/tag/push → 等 CI → 读资产哈希 → `mirror-gitee.ps1` 镜像 → `gh release edit --latest`。**full** 额外调用 `tools/verify-upgrade.ps1` 做上一正式版→新版本的实际升级（Gitee 默认下载、弹窗截图、确认后安装、SHA256/关于版本、最小化/最大化/缩放/拖动分隔条、`LogHeight` 合法），成功后自动把验证记录追加到本文末尾“自动发布验证记录”标记区、替换 `docs/screenshot-update.png` 并提交推送。
+- 手动只需：代码 + `CHANGELOG.md [Unreleased]`（或轻量用 `-Note`）；确有变化才改 README/AGENTS/本文的手工验证。**不再手写 release notes，也不逐版手改验证记录/截图**。`-PrepareOnly` 只生成文件供检查，不提交；不带 `-Yes` 只预览。
+- 完整模式的可自动化范围：升级链路 + 分栏通用压力；真实打印/WPS/打印机相关的特性验证仍需按上文手工做并写进本文（脚本不会替你做）。
+- 应急手工兜底：按 `tools/release.ps1` 内相同顺序（build/test → 版本+CHANGELOG → 生成 notes → commit/tag/push → CI → mirror-gitee → gh release edit）；原则不变：先 CI 资产，再 Gitee 镜像，再验升级。
 
 从 1.4.0 起每次发布只提供框架依赖单文件；不再附带带运行时版本（1.3.1 为最后一个）。接手说明见根目录 `AGENTS.md`。
 
