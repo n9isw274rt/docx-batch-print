@@ -158,7 +158,8 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 两条路径都验证了“安装要确认”：点击更新入口后、点「立即更新并重启」前 exe 仍为 `1.4.3.0`；安装后 `FileVersion 1.4.4.0`、大小 338,547、SHA256 与 GitHub v1.4.4 发布包一致，新窗口标题 `文印助手 1.4.4`。
 - **1.4.4.1（Gitee 默认）验证**：用 1.4.4.1 代码临时构建并标记为 1.4.4 → 检查到 v1.4.4.1 → 默认走 Gitee：开始下载到“已就绪”约 2 秒（无 GitHub 回退日志）→ 弹窗 1.4.4 → 1.4.4.1（约 330 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.0 → 安装后 `FileVersion 1.4.4.1`、338,551 bytes、SHA256 `4878E7AF359DD350D12218214A3FE965DA5432D89FD90906B352D6CF8C706F02`（与 GitHub CI 资产一致）；标题/关于/“已是最新版本”均显示 1.4.4.1。`tools/mirror-gitee.ps1` 对四位 tag `v1.4.4.1` 首次创建/上传/回读校验成功。
 - **实际 v1.4.4 → v1.4.4.1**：从 Gitee 取 v1.4.4 正式包（SHA256 `7D5385…`）运行，约 41 秒后已就绪（本次 GitHub CDN 可直连但约 25 秒，未出现回退日志），确认后安装为 1.4.4.1（同哈希 `4878E7…`）。上一正式版可正常收到四位版本更新。
-- **1.4.4.2（修复分栏崩溃 + Gitee 默认）**：v1.4.4.1 正式包（从 Gitee 取得，338,551 bytes，SHA256 `4878E7…`）→ 检查到 v1.4.4.2 → 默认 Gitee 下载（无 GitHub 回退日志；开始下载到已就绪约 5.8 秒）→ 弹窗 1.4.4.1 → 1.4.4.2（约 331 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.1 → 安装后 `FileVersion 1.4.4.2`、339,063 bytes、SHA256 `30A940776E1951451D0DE711CD48DAFEF4C610E1A0095819002C5099D5AC1499`（与 GitHub CI 资产一致）；标题/关于/“已是最新版本”均显示 1.4.4.2。`tools/mirror-gitee.ps1` 对 `v1.4.4.2` 首次创建/上传/回读校验成功。
+- **1.4.4.2（修复分栏崩溃 + Gitee 默认）**：v1.4.4.1 正式包（从 Gitee 取得，338,551 bytes，SHA256 `4878E7…`）→ 检查到 v1.4.4.2 → 默认 Gitee 下载（无 GitHub 回退日志；开始下载到已就绪约 5.8 秒）→ 弹窗 1.4.4.1 → 1.4.4.2（约 331 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.1 → 安装后 `FileVersion 1.4.4.2`、339,063 bytes、SHA256 `30A940776E1951451D0DE711CD48DAFEF4C610E1A0095819002C5099D5AC1499`（与 GitHub CI 资产一致）；标题/关于/“已是最新版本”均显示 1.4.4.2。`tools/mirror-gitee.ps1` 对 `v1.4.4.2` 首次创建/上传/回读校验成功。**但对方 Win11 确认 1.4.4.2 仍会出现 SplitterDistance 报错**（见下节，改为移除 SplitContainer）。
+- **1.4.4.3（自绘分栏 + Gitee 默认）**：v1.4.4.2 正式包（339,063 bytes，SHA256 `30A94077…`）→ 检查到 v1.4.4.3 → 默认 Gitee 下载（无 GitHub 回退日志；开始下载到已就绪约 5.1 秒）→ 弹窗 1.4.4.2 → 1.4.4.3（约 332 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.2 → 安装后 `FileVersion 1.4.4.3`、340,087 bytes、SHA256 `90522A6633C044BF595F70A48FA41EF4C8FEF0436B1D934D287988DF499DB0B4`（与 GitHub CI 资产一致）；关于/“已是最新版本”显示 1.4.4.3。对已安装的 1.4.4.3 发布包做最小化/还原、最大化/还原、880×520/1000×700/1200×900/700×400/200×100、拖动日志分隔条 +30px（150→180）、正常关闭：无错误框，保存的 `LogHeight` 合法（180）。`tools/mirror-gitee.ps1` 对 `v1.4.4.3` 首次创建/上传/回读校验成功。
 - 未验证：1.4.4.1 默认 Gitee 失败后回退 GitHub 的成功路径（本机 Gitee 一直可用）；真正 1.4.3 客户端（不含备用源）在 GitHub 下载不通时的自动升级——需手动从 Gitee 下载新版；Gitee 镜像同时不可用时的回退失败提示。
 
 ### 四位版本号（微小修复，2026-12-15）
@@ -172,13 +173,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 - 现象：错误框“程序遇到未处理的错误：SplitterDistance 必须在 Panel1MinSize 和 Width - Panel2MinSize 之间。”
 - 第一次修复（1.4.4.2）：`SafeSplitContainer : SplitContainer` 包 `OnLayout`/`OnKeyUp` 并跳过 `extent < Panel2MinSize + SplitterWidth`，期望兜住 WinForms 内部 `ResizeSplitContainer → ApplySplitterDistance → SplitterDistance` 的 `InvalidOperationException`。**对方 Win11 确认 1.4.4.2 仍复现**；本机 Win10 100% 缩放、最小化/最大化/缩放/拖分隔条均未复现，日志也无对应 `[崩溃]` 堆栈。说明继续在 `SplitContainer` 上包 `OnLayout` 仍有未覆盖的 WinForms 内部布局/DPI 路径。
-- 最终方案（已本地实现，待发 1.4.4.3）：**移除 WinForms `SplitContainer`**，不再使用 `SplitterDistance`，从根上消除该异常源。
+- 最终方案（**1.4.4.3 已发布**）：**移除 WinForms `SplitContainer`**，不再使用 `SplitterDistance`，从根上消除该异常源。
   - `_splitGrid`：`TableLayoutPanel` 3 行（列表 `Percent 100`、分隔条 `Absolute Sc(6)`、日志 `Absolute` 高度），`Dock=Fill`，保留原来的 3px 外边距与 `#E1E5EA` 分隔条颜色。
   - `_splitBar`：普通 `Panel` 分隔条，`Cursor=SizeNS`、`AccessibleName=日志分隔条`；`MouseDown` 记 `Cursor.Position.Y` 与起始 `_logHeight`，`MouseMove` 用屏幕坐标差值改高度（`Capture`），`MouseUp`/`MouseCaptureChanged` 结束拖动。
   - `_logHeight`：当前日志区高度（像素），只由 `SplitLayoutMath.TryClampLogHeight(available, wanted, LogMinHeight=Sc(86), ListMinHeight=Sc(60), out height)` 产生；`available = _splitGrid.Height - SplitterBarHeight(Sc(6))`。空间不足以同时放下最小列表+最小日志时返回 false、保持原布局；`wanted <= 0` 默认一半。`ApplySavedLogHeight`（Shown 后恢复 `_cfg.LogHeight`）、`NormalizeLogHeight`（`_splitGrid.SizeChanged`）、`ApplyLogHeight`（拖动）都走它。
   - `SaveSettings` 只写 `TryClampLogHeight(...)` 夹取后的 `_logHeight`（当前尺寸放不下时保留上一次合法值），不可能再写出负数。
   - 已删除 `src/SafeSplitContainer.cs`、`SafeSplitContainerTests.cs`；`SplitLayoutMathTests` 覆盖夹取边界（含 `available=145/146` 最小边界、150% 缩放数值）与负值/超范围遍历。`InternalsVisibleTo DocxPrint.Tests` 仅用于 `SplitLayoutMath`。
-- 验证（本机 Win10 100%）：`dotnet build -warnaserror` 0 警告；`dotnet test` 全部通过；实际启动 1000×700 截图，列表/日志/分隔条位置与原布局一致；UIA 定位「日志分隔条」向上拖 50px，关闭后 `LogHeight` 由 150 → 200 并持久化；再启动做最小化/还原、最大化/还原、880×520/1000×700/1200×900/700×400/200×100，再正常关闭后 `LogHeight` 仍为合法 200（不再是负数）、无错误框。未验证：对方 Win11 机器上的真实环境（需 1.4.4.3 发布后由对方复测）。
+- 验证（本机 Win10 100%）：`dotnet build -warnaserror` 0 警告；`dotnet test` 123 项全部通过；实际启动 1000×700 截图，列表/日志/分隔条位置与原布局一致；UIA 定位「日志分隔条」向上拖 50px，关闭后 `LogHeight` 由 150 → 200 并持久化；再启动做最小化/还原、最大化/还原、880×520/1000×700/1200×900/700×400/200×100，再正常关闭后 `LogHeight` 仍为合法 200（不再是负数）、无错误框。1.4.4.3 发布包实测见上「Gitee 备用下载验证」。**未验证：对方 Win11 机器上的真实环境（需对方升级 1.4.4.3 后复测）。**
 
 ### 打印机状态显示（2026-12-15）
 
