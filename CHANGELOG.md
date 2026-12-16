@@ -2,11 +2,11 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，常规版本遵循语义化版本；仅微小 bug 修复使用第四位（如 `1.4.4.1`），见 `CONTRIBUTING.md`。
 
-## [Unreleased]
+## [1.4.4.3] - 2026-12-16
 
 ### 修复
 
-- 修复 Win11 下窗口最小化或尺寸变化时仍可能出现的 `SplitterDistance` 越界报错：列表/日志分栏改用自绘分隔条，不再使用 WinForms `SplitContainer`
+- 修复窗口最小化或尺寸变化时偶发的 `SplitterDistance` 越界报错（1.4.4.2 的修补在部分 Win11 机器上仍会出现；本版列表/日志分栏改用自绘分隔条，不再使用 WinForms `SplitContainer`）
 
 ## [1.4.4.2] - 2026-12-16
 
