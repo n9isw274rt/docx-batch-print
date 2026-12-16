@@ -2220,7 +2220,14 @@ public sealed class MainForm : Form
         }
 
         if (!_split.Panel2Collapsed && _split.Height > 0)
-            _cfg.LogHeight = _split.Height - _split.SplitterDistance - _split.SplitterWidth;
+        {
+            // 窗口被异常压到很小时 SafeSplitContainer 会跳过布局，SplitterDistance 可能还是旧值；
+            // 这里夹到当前合法范围，避免把负的 LogHeight 写进配置。
+            var logHeight = _split.Height - _split.SplitterDistance - _split.SplitterWidth;
+            var min = _split.Panel2MinSize;
+            var max = _split.Height - _split.Panel1MinSize - _split.SplitterWidth;
+            _cfg.LogHeight = max >= min ? Math.Clamp(logHeight, min, max) : Math.Max(0, _cfg.LogHeight);
+        }
 
         _cfg.Save();
     }
