@@ -158,6 +158,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 两条路径都验证了“安装要确认”：点击更新入口后、点「立即更新并重启」前 exe 仍为 `1.4.3.0`；安装后 `FileVersion 1.4.4.0`、大小 338,547、SHA256 与 GitHub v1.4.4 发布包一致，新窗口标题 `文印助手 1.4.4`。
 - **1.4.4.1（Gitee 默认）验证**：用 1.4.4.1 代码临时构建并标记为 1.4.4 → 检查到 v1.4.4.1 → 默认走 Gitee：开始下载到“已就绪”约 2 秒（无 GitHub 回退日志）→ 弹窗 1.4.4 → 1.4.4.1（约 330 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.0 → 安装后 `FileVersion 1.4.4.1`、338,551 bytes、SHA256 `4878E7AF359DD350D12218214A3FE965DA5432D89FD90906B352D6CF8C706F02`（与 GitHub CI 资产一致）；标题/关于/“已是最新版本”均显示 1.4.4.1。`tools/mirror-gitee.ps1` 对四位 tag `v1.4.4.1` 首次创建/上传/回读校验成功。
 - **实际 v1.4.4 → v1.4.4.1**：从 Gitee 取 v1.4.4 正式包（SHA256 `7D5385…`）运行，约 41 秒后已就绪（本次 GitHub CDN 可直连但约 25 秒，未出现回退日志），确认后安装为 1.4.4.1（同哈希 `4878E7…`）。上一正式版可正常收到四位版本更新。
+- **1.4.4.2（修复分栏崩溃 + Gitee 默认）**：v1.4.4.1 正式包（从 Gitee 取得，338,551 bytes，SHA256 `4878E7…`）→ 检查到 v1.4.4.2 → 默认 Gitee 下载（无 GitHub 回退日志；开始下载到已就绪约 5.8 秒）→ 弹窗 1.4.4.1 → 1.4.4.2（约 331 KB，已下载并校验）→ 点安装前 exe 仍为 1.4.4.1 → 安装后 `FileVersion 1.4.4.2`、339,063 bytes、SHA256 `30A940776E1951451D0DE711CD48DAFEF4C610E1A0095819002C5099D5AC1499`（与 GitHub CI 资产一致）；标题/关于/“已是最新版本”均显示 1.4.4.2。`tools/mirror-gitee.ps1` 对 `v1.4.4.2` 首次创建/上传/回读校验成功。
 - 未验证：1.4.4.1 默认 Gitee 失败后回退 GitHub 的成功路径（本机 Gitee 一直可用）；真正 1.4.3 客户端（不含备用源）在 GitHub 下载不通时的自动升级——需手动从 Gitee 下载新版；Gitee 镜像同时不可用时的回退失败提示。
 
 ### 四位版本号（微小修复，2026-12-15）
@@ -172,7 +173,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 现象：错误框“程序遇到未处理的错误：SplitterDistance 必须在 Panel1MinSize 和 Width - Panel2MinSize 之间。”
 - 代码层根因：WinForms `SplitContainer.SplitterDistance` setter 在水平分割时按 `Height - Panel2MinSize - SplitterWidth` 夹取，夹取后 `< 0` 会抛 `InvalidOperationException(SR.SplitterDistanceNotAllowed)`；`OnLayout → ResizeSplitContainer → ApplySplitterDistance`（以及 `OnKeyUp`）会直接调用它。也就是说容器在分割方向可用尺寸小于 `Panel2MinSize + SplitterWidth`（本应用 86 + 6 = 92）或布局/重绘时机异常时就会从控件内部抛出。该异常不经过 `ApplySavedSplitter` 的 try/catch，直接到全局错误框。旧配置（`LogHeight`/窗口尺寸）不必然触发，但旧数据目录已整体备份重置到 `%LOCALAPPDATA%\DocxPrint.bak-*`；本机在最小化/还原、最大化/还原、多档窗口尺寸、拖动分隔条下均未复现原始错误框，日志中也没有 `SplitterDistance` 崩溃栈，故按源码行为做防御性修复。
 - 修复：`SafeSplitContainer : SplitContainer`（`src/SafeSplitContainer.cs`）：`OnLayout` 在 `(Vertical ? Width : Height) < Panel2MinSize + SplitterWidth` 时跳过内部重排；捕获 `InvalidOperationException` / `ArgumentException` / `ExternalException` 并 `ResumeLayout` 恢复两个面板；`OnKeyUp` 同样捕获这三类异常。`_split` 改用 `SafeSplitContainer`；`ApplySavedSplitter` 额外捕获 `ArgumentException`（防其他运行时的 `ArgumentOutOfRangeException`）。
-- 验证：新增 `SafeSplitContainerTests.OnLayout_TooSmallForPanels_DoesNotThrow`：STA 线程构造 `Height=100`、反射把 `_panel2MinSize` 设为 200（100 < 206）的非法状态，直接调用 `OnLayout` 不抛；`dotnet test` 全部通过。改后再次实测：正常启动、最小化/还原、最大化/还原、880×520/1000×700/880×548/1200×900、程序化缩小到 700×400/600×300/400×200/200×100、拖动分隔条到多档位置，进程均存活、无错误框。未验证：原始报错机器/配置下的真实复现（本机未复现）；如果仍出现，需要该次 `[崩溃]` 日志或错误框截图。
+- 验证：新增 `SafeSplitContainerTests.OnLayout_TooSmallForPanels_DoesNotThrow`：STA 线程构造 `Height=100`、反射把 `_panel2MinSize` 设为 200（100 < 206）的非法状态，直接调用 `OnLayout` 不抛；`dotnet test` 全部通过。改后再次实测：正常启动、最小化/还原、最大化/还原、880×520/1000×700/880×548/1200×900、程序化缩小到 700×400/600×300/400×200/200×100、拖动分隔条到多档位置，进程均存活、无错误框。包含该修复的 **1.4.4.2** 已发布并验证 v1.4.4.1 → v1.4.4.2 自动升级成功。未验证：原始报错机器/配置下的真实复现（本机未复现）；如果仍出现，需要该次 `[崩溃]` 日志或错误框截图。
 
 ### 打印机状态显示（2026-12-15）
 
