@@ -171,10 +171,14 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 ### 窗口分栏崩溃修复（2026-12-16）
 
 - 现象：错误框“程序遇到未处理的错误：SplitterDistance 必须在 Panel1MinSize 和 Width - Panel2MinSize 之间。”
-- 代码层根因：WinForms `SplitContainer.SplitterDistance` setter 在水平分割时按 `Height - Panel2MinSize - SplitterWidth` 夹取，夹取后 `< 0` 会抛 `InvalidOperationException(SR.SplitterDistanceNotAllowed)`；`OnLayout → ResizeSplitContainer → ApplySplitterDistance`（以及 `OnKeyUp`）会直接调用它。也就是说容器在分割方向可用尺寸小于 `Panel2MinSize + SplitterWidth`（本应用 86 + 6 = 92）或布局/重绘时机异常时就会从控件内部抛出。该异常不经过 `ApplySavedSplitter` 的 try/catch，直接到全局错误框。旧配置（`LogHeight`/窗口尺寸）不必然触发，但旧数据目录已整体备份重置到 `%LOCALAPPDATA%\DocxPrint.bak-*`；本机在最小化/还原、最大化/还原、多档窗口尺寸、拖动分隔条下均未复现原始错误框，日志中也没有 `SplitterDistance` 崩溃栈，故按源码行为做防御性修复。
-- 修复：`SafeSplitContainer : SplitContainer`（`src/SafeSplitContainer.cs`）：`OnLayout` 在 `(Vertical ? Width : Height) < Panel2MinSize + SplitterWidth` 时跳过内部重排；捕获 `InvalidOperationException` / `ArgumentException` / `ExternalException` 并 `ResumeLayout` 恢复两个面板；`OnKeyUp` 同样捕获这三类异常。`_split` 改用 `SafeSplitContainer`；`ApplySavedSplitter` 额外捕获 `ArgumentException`（防其他运行时的 `ArgumentOutOfRangeException`）。
-- 验证：新增 `SafeSplitContainerTests.OnLayout_TooSmallForPanels_DoesNotThrow`：STA 线程构造 `Height=100`、反射把 `_panel2MinSize` 设为 200（100 < 206）的非法状态，直接调用 `OnLayout` 不抛；`dotnet test` 全部通过。改后再次实测：正常启动、最小化/还原、最大化/还原、880×520/1000×700/880×548/1200×900、程序化缩小到 700×400/600×300/400×200/200×100、拖动分隔条到多档位置，进程均存活、无错误框。包含该修复的 **1.4.4.2** 已发布并验证 v1.4.4.1 → v1.4.4.2 自动升级成功。未验证：原始报错机器/配置下的真实复现（本机未复现）；如果仍出现，需要该次 `[崩溃]` 日志或错误框截图。
-- 压力测试还暴露：窗口被程序化压到 200×100（低于正常最小尺寸）后关闭/保存时，`SaveSettings` 用旧的 `SplitterDistance` 算出过 `LogHeight = -225`。已把保存值夹到当前合法范围 `[Panel2MinSize, Height - Panel1MinSize - SplitterWidth]`，算不出合法范围时保留旧值或 0（下次启动按一半高度）；当前用户配置已恢复为 `LogHeight = 94`。该夹取在 1.4.4.2 发布后补入本地提交，不随 1.4.4.2 发布（正常窗口尺寸不会触发负值，旧负值也会被 `ApplySavedSplitter` 忽略）。
+- 第一次修复（1.4.4.2）：`SafeSplitContainer : SplitContainer` 包 `OnLayout`/`OnKeyUp` 并跳过 `extent < Panel2MinSize + SplitterWidth`，期望兜住 WinForms 内部 `ResizeSplitContainer → ApplySplitterDistance → SplitterDistance` 的 `InvalidOperationException`。**对方 Win11 确认 1.4.4.2 仍复现**；本机 Win10 100% 缩放、最小化/最大化/缩放/拖分隔条均未复现，日志也无对应 `[崩溃]` 堆栈。说明继续在 `SplitContainer` 上包 `OnLayout` 仍有未覆盖的 WinForms 内部布局/DPI 路径。
+- 最终方案（已本地实现，待发 1.4.4.3）：**移除 WinForms `SplitContainer`**，不再使用 `SplitterDistance`，从根上消除该异常源。
+  - `_splitGrid`：`TableLayoutPanel` 3 行（列表 `Percent 100`、分隔条 `Absolute Sc(6)`、日志 `Absolute` 高度），`Dock=Fill`，保留原来的 3px 外边距与 `#E1E5EA` 分隔条颜色。
+  - `_splitBar`：普通 `Panel` 分隔条，`Cursor=SizeNS`、`AccessibleName=日志分隔条`；`MouseDown` 记 `Cursor.Position.Y` 与起始 `_logHeight`，`MouseMove` 用屏幕坐标差值改高度（`Capture`），`MouseUp`/`MouseCaptureChanged` 结束拖动。
+  - `_logHeight`：当前日志区高度（像素），只由 `SplitLayoutMath.TryClampLogHeight(available, wanted, LogMinHeight=Sc(86), ListMinHeight=Sc(60), out height)` 产生；`available = _splitGrid.Height - SplitterBarHeight(Sc(6))`。空间不足以同时放下最小列表+最小日志时返回 false、保持原布局；`wanted <= 0` 默认一半。`ApplySavedLogHeight`（Shown 后恢复 `_cfg.LogHeight`）、`NormalizeLogHeight`（`_splitGrid.SizeChanged`）、`ApplyLogHeight`（拖动）都走它。
+  - `SaveSettings` 只写 `TryClampLogHeight(...)` 夹取后的 `_logHeight`（当前尺寸放不下时保留上一次合法值），不可能再写出负数。
+  - 已删除 `src/SafeSplitContainer.cs`、`SafeSplitContainerTests.cs`；`SplitLayoutMathTests` 覆盖夹取边界（含 `available=145/146` 最小边界、150% 缩放数值）与负值/超范围遍历。`InternalsVisibleTo DocxPrint.Tests` 仅用于 `SplitLayoutMath`。
+- 验证（本机 Win10 100%）：`dotnet build -warnaserror` 0 警告；`dotnet test` 全部通过；实际启动 1000×700 截图，列表/日志/分隔条位置与原布局一致；UIA 定位「日志分隔条」向上拖 50px，关闭后 `LogHeight` 由 150 → 200 并持久化；再启动做最小化/还原、最大化/还原、880×520/1000×700/1200×900/700×400/200×100，再正常关闭后 `LogHeight` 仍为合法 200（不再是负数）、无错误框。未验证：对方 Win11 机器上的真实环境（需 1.4.4.3 发布后由对方复测）。
 
 ### 打印机状态显示（2026-12-15）
 

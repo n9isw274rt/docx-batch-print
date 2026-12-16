@@ -28,7 +28,12 @@ public sealed class MainForm : Form
     private PrintRule? _runRule;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
-    private SplitContainer _split = null!;
+    private TableLayoutPanel _splitGrid = null!;
+    private Panel _splitBar = null!;
+    private int _logHeight;              // 日志区当前高度（像素，始终夹在合法范围内）
+    private bool _draggingSplit;
+    private int _dragStartY;
+    private int _dragStartLogHeight;
     private Button _btnStart = null!;
     private Button _btnStop = null!;
     private Button _btnAdd = null!;
@@ -459,7 +464,7 @@ public sealed class MainForm : Form
 
         // 文件区不再单独占一行工具条：添加靠拖放 / Ctrl+O / 双击空列表 / 右键；
         // 清空列表收进右键菜单，把纵向空间全部留给文件列表。
-        var listHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0), BackColor = SystemColors.Control };
+        var listHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0), BackColor = SystemColors.Control };
         listHost.Controls.Add(_list);
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
@@ -503,22 +508,51 @@ public sealed class MainForm : Form
         logPanel.Controls.Add(_log);
         logPanel.Controls.Add(_logHeader);
 
-        var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 6), BackColor = SystemColors.Control };
+        var logHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0, 0, 0, 6), BackColor = SystemColors.Control };
         logHost.Controls.Add(logPanel);
 
-        _split = new SafeSplitContainer
+        // 列表 / 日志两行 + 一条可拖动的分隔条。不用 WinForms SplitContainer：
+        // 它在尺寸过渡/高 DPI 下会从内部布局抛 SplitterDistance 越界异常，且无法可靠兜住。
+        // 这里高度完全由 SplitLayoutMath 夹取，只有普通行高赋值，不存在会抛异常的属性。
+        _splitGrid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            Orientation = Orientation.Horizontal,
-            SplitterWidth = Sc(6),
-            Panel1MinSize = Sc(60),
-            Panel2MinSize = Sc(86),
+            ColumnCount = 1,
+            RowCount = 3,
+            Padding = new Padding(0),
             BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),   // 分隔条看得见，才知道能拖
         };
-        _split.Panel1.Controls.Add(listHost);
-        _split.Panel1.BackColor = SystemColors.Control;
-        _split.Panel2.Controls.Add(logHost);
-        _split.Panel2.BackColor = SystemColors.Control;
+        _splitGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _splitGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));                 // 文件列表
+        _splitGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(6)));               // 分隔条
+        _splitGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(86)));              // 日志（稍后恢复保存值）
+        _splitBar = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),
+            Cursor = Cursors.SizeNS,
+            TabStop = false,
+            AccessibleName = "日志分隔条",
+        };
+        _splitGrid.Controls.Add(listHost, 0, 0);
+        _splitGrid.Controls.Add(_splitBar, 0, 1);
+        _splitGrid.Controls.Add(logHost, 0, 2);
+        _splitGrid.SizeChanged += (_, _) => NormalizeLogHeight();
+        _splitBar.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Left) return;
+            _draggingSplit = true;
+            _dragStartY = Cursor.Position.Y;
+            _dragStartLogHeight = _logHeight;
+            _splitBar.Capture = true;
+        };
+        _splitBar.MouseMove += (_, _) =>
+        {
+            if (_draggingSplit) ApplyLogHeight(_dragStartLogHeight - (Cursor.Position.Y - _dragStartY));
+        };
+        _splitBar.MouseUp += (_, _) => EndSplitDrag();
+        _splitBar.MouseCaptureChanged += (_, _) => { if (!_splitBar.Capture) _draggingSplit = false; };
 
         // ---------- 右侧操作栏：开始/停止 + 添加/清空 + 关于/设置/更多 ----------
         // 只占列表/日志右侧一列；顶部设备行和打印设置保持整宽，底部只留进度和更新状态。
@@ -718,7 +752,7 @@ public sealed class MainForm : Form
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(128)));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-        body.Controls.Add(_split, 0, 0);
+        body.Controls.Add(_splitGrid, 0, 0);
         body.Controls.Add(rail, 1, 0);
 
         // 先加 Fill，再加 Top/Bottom：WinForms 按反向 z-order 停靠，Fill 最后取剩余空间
@@ -2120,8 +2154,7 @@ public sealed class MainForm : Form
 
         if (_cfg.Maximized) WindowState = FormWindowState.Maximized;
 
-        // 日志标题行/列宽在 Load 同步；SplitterDistance 推迟到窗口显示后再恢复：
-        // 在 Load 里设 SplitterDistance 可能让 SplitContainer 的 GDI+ 重绘失败（偶发启动报错）。
+        // 日志标题行/列宽在 Load 同步；日志区高度等窗口显示、布局稳定后再恢复。
         Load += (_, _) =>
         {
             // 日志标题行与列表原生表头等高（主题/DPI 不同时以实际表头为准）
@@ -2129,35 +2162,36 @@ public sealed class MainForm : Form
             if (_logHeader.Height != headerHeight) _logHeader.Height = headerHeight;
             LayoutColumns();
         };
-        Shown += (_, _) => BeginInvoke(new Action(ApplySavedSplitter));
+        Shown += (_, _) => BeginInvoke(new Action(ApplySavedLogHeight));
     }
 
-    private void ApplySavedSplitter()
+    private int SplitterBarHeight => Sc(6);
+    private int LogMinHeight => Sc(86);
+    private int ListMinHeight => Sc(60);
+
+    /// <summary>恢复保存的日志区高度；0/负数按可用高度的一半。窗口太小时先不动，等尺寸恢复再夹取。</summary>
+    private void ApplySavedLogHeight()
     {
-        if (IsDisposed || _split.IsDisposed || _split.Height <= 0) return;
-        var max = _split.Height - _split.Panel2MinSize - _split.SplitterWidth;
-        if (max <= _split.Panel1MinSize) return;
-        var wanted = _cfg.LogHeight > 0
-            ? _split.Height - _cfg.LogHeight - _split.SplitterWidth
-            : _split.Height / 2;
-        var target = Math.Clamp(wanted, _split.Panel1MinSize, max);
-        if (_split.SplitterDistance == target) return;
-        try
-        {
-            _split.SplitterDistance = target;
-        }
-        catch (ExternalException)
-        {
-            // GDI+ 在布局/显示边界偶发重绘失败；分栏保留默认位置，不影响使用
-        }
-        catch (InvalidOperationException)
-        {
-            // 控件尺寸尚未就绪时同样跳过，避免启动被异常打断
-        }
-        catch (ArgumentException)
-        {
-            // SplitterDistance 超范围（ArgumentOutOfRangeException 等）时同样跳过
-        }
+        if (IsDisposed || _splitGrid.IsDisposed || _splitGrid.Height <= 0) return;
+        ApplyLogHeight(_cfg.LogHeight > 0 ? _cfg.LogHeight : 0);
+    }
+
+    /// <summary>窗口尺寸变化时重新夹取当前日志高度，保证列表/日志都不低于最小高度。</summary>
+    private void NormalizeLogHeight() => ApplyLogHeight(_logHeight);
+
+    private void ApplyLogHeight(int wanted)
+    {
+        if (IsDisposed || _splitGrid.IsDisposed || _splitGrid.Height <= 0) return;
+        var available = _splitGrid.Height - SplitterBarHeight;
+        if (!SplitLayoutMath.TryClampLogHeight(available, wanted, LogMinHeight, ListMinHeight, out var height)) return;
+        _logHeight = height;
+        if ((int)_splitGrid.RowStyles[2].Height != height) _splitGrid.RowStyles[2].Height = height;
+    }
+
+    private void EndSplitDrag()
+    {
+        _draggingSplit = false;
+        if (_splitBar.Capture) _splitBar.Capture = false;
     }
 
     private async void OnFormClosing(object? sender, FormClosingEventArgs e)
@@ -2219,15 +2253,12 @@ public sealed class MainForm : Form
             _cfg.Y = Location.Y;
         }
 
-        if (!_split.Panel2Collapsed && _split.Height > 0)
-        {
-            // 窗口被异常压到很小时 SafeSplitContainer 会跳过布局，SplitterDistance 可能还是旧值；
-            // 这里夹到当前合法范围，避免把负的 LogHeight 写进配置。
-            var logHeight = _split.Height - _split.SplitterDistance - _split.SplitterWidth;
-            var min = _split.Panel2MinSize;
-            var max = _split.Height - _split.Panel1MinSize - _split.SplitterWidth;
-            _cfg.LogHeight = max >= min ? Math.Clamp(logHeight, min, max) : Math.Max(0, _cfg.LogHeight);
-        }
+        // 只写夹取过的合法高度；窗口被压得极小时保留上一次的合法值，绝不写负数。
+        if (SplitLayoutMath.TryClampLogHeight(_splitGrid.Height - SplitterBarHeight, _logHeight,
+                LogMinHeight, ListMinHeight, out var saveLogHeight))
+            _cfg.LogHeight = saveLogHeight;
+        else if (_logHeight > 0)
+            _cfg.LogHeight = _logHeight;
 
         _cfg.Save();
     }
