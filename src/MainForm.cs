@@ -60,6 +60,10 @@ public sealed class MainForm : Form
     private ToolTip? _updateTip;
     private System.Windows.Forms.Timer _updateTimer = null!;
     private Label _lblDeviceStatus = null!;
+    private Label _lblReadiness = null!;
+    private Label _lblSupplies = null!;
+    private Label _lblTrays = null!;
+    private Label _lblAlerts = null!;
     private ToolTip? _deviceTip;
     private System.Windows.Forms.Timer _statusTimer = null!;
     private CancellationTokenSource? _statusCts;
@@ -117,7 +121,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
             RowCount = 2,
-            Padding = new Padding(8, 6, 8, 4),
+            Padding = new Padding(8, 3, 8, 2),
             Margin = new Padding(0),
             BackColor = SystemColors.Control,
         };
@@ -133,7 +137,7 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 4,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 4),
+            Margin = new Padding(0, 0, 0, 2),
         };
         deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         deviceCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -158,34 +162,101 @@ public sealed class MainForm : Form
             _ = RefreshSelectedStatusAsync();
         };
 
-        // 设备状态：固定在「刷新」左边、固定宽度右对齐（文字变化不会挤动控件）；
-        // 超长省略，悬停看完整信息；点击可重新探测。
-        _lblDeviceStatus = new Label
-        {
-            Anchor = AnchorStyles.Right,
-            AutoSize = false,
-            Width = Sc(90),
-            Height = Sc(24),
-            TextAlign = ContentAlignment.MiddleRight,
-            AutoEllipsis = true,
-            Text = "设备：—",
-            ForeColor = SystemColors.GrayText,
-            Cursor = Cursors.Hand,
-            Margin = new Padding(0, 0, 8, 0),
-            AccessibleName = "打印机状态",
-        };
-        _lblDeviceStatus.Click += (_, _) => _ = RefreshSelectedStatusAsync();
-        _deviceTip = new ToolTip();
-        _deviceTip.SetToolTip(_lblDeviceStatus, "正在获取打印机状态…");
-
         _btnRefresh = NewButton("刷新");
         _btnRefresh.Anchor = AnchorStyles.Left;
         _btnRefresh.Margin = new Padding(0, 0, 0, 0);
         _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
 
+        // 状态区全部靠右（打印机下拉右侧、刷新按钮左侧），两行小字高度 34px：
+        //   行1：● 能打 / ● 不能打 / ● 未知   设备：就绪   告警：纸盒4缺纸
+        //   行2：耗材：……   纸盒：……
+        // 「能不能打」是独立结论（Readiness），不再和单个纸盒缺纸混在一起；完整明细在悬停提示。
+        var statusFont = new Font(Font.FontFamily, Math.Max(7.5f, Font.Size - 0.75f));
+        var statusCluster = new TableLayoutPanel
+        {
+            Anchor = AnchorStyles.Right,
+            AutoSize = false,
+            Size = new Size(Sc(404), Sc(34)),
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 0, Sc(8), 0),
+            BackColor = SystemColors.Control,
+        };
+        statusCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+
+        var statusTop = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            ColumnCount = 3,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(64)));
+        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(88)));
+        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        statusTop.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+
+        _lblReadiness = new Label
+        {
+            Text = "● —",
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font(statusFont, FontStyle.Bold),
+            ForeColor = SystemColors.GrayText,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0),
+            AccessibleName = "能否打印",
+        };
+        _lblReadiness.Click += (_, _) => _ = RefreshSelectedStatusAsync();
+        _lblDeviceStatus = new Label
+        {
+            Text = "设备：—",
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Font = statusFont,
+            ForeColor = SystemColors.GrayText,
+            Cursor = Cursors.Hand,
+            Margin = new Padding(0),
+            AccessibleName = "打印机状态",
+        };
+        _lblDeviceStatus.Click += (_, _) => _ = RefreshSelectedStatusAsync();
+        _lblAlerts = NewStatusSlot("告警：—", "告警状态", statusFont, new Padding(0));
+        statusTop.Controls.Add(_lblReadiness, 0, 0);
+        statusTop.Controls.Add(_lblDeviceStatus, 1, 0);
+        statusTop.Controls.Add(_lblAlerts, 2, 0);
+
+        var statusBottom = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+        };
+        statusBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(166)));
+        statusBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        statusBottom.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+        _lblSupplies = NewStatusSlot("耗材：—", "耗材状态", statusFont, new Padding(0, 0, Sc(6), 0));
+        _lblTrays = NewStatusSlot("纸盒：—", "纸盒状态", statusFont, new Padding(0));
+        statusBottom.Controls.Add(_lblSupplies, 0, 0);
+        statusBottom.Controls.Add(_lblTrays, 1, 0);
+
+        statusCluster.Controls.Add(statusTop, 0, 0);
+        statusCluster.Controls.Add(statusBottom, 0, 1);
+        _deviceTip = new ToolTip();
+        foreach (Control slot in new Control[] { _lblReadiness, _lblDeviceStatus, _lblSupplies, _lblTrays, _lblAlerts })
+            _deviceTip.SetToolTip(slot, "正在获取打印机状态…");
+
         deviceCluster.Controls.Add(lblPrinter, 0, 0);
         deviceCluster.Controls.Add(_cboPrinter, 1, 0);
-        deviceCluster.Controls.Add(_lblDeviceStatus, 2, 0);
+        deviceCluster.Controls.Add(statusCluster, 2, 0);
         deviceCluster.Controls.Add(_btnRefresh, 3, 0);
 
         top.Controls.Add(deviceCluster, 0, 0);
@@ -851,6 +922,25 @@ public sealed class MainForm : Form
         Margin = new Padding(0),
     };
 
+    private Label NewStatusSlot(string text, string accessibleName, Font font, Padding margin)
+    {
+        var label = new Label
+        {
+            Text = text,
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true,
+            ForeColor = SystemColors.GrayText,
+            Cursor = Cursors.Hand,
+            Margin = margin,
+            AccessibleName = accessibleName,
+            Font = font,
+        };
+        label.Click += (_, _) => _ = RefreshSelectedStatusAsync();
+        return label;
+    }
+
     /// <summary>份数：滚轮每格只走 1（不吃系统加速），上下箭头同样 1。</summary>
     private void OnCopiesWheel(object? sender, MouseEventArgs e)
     {
@@ -1082,7 +1172,9 @@ public sealed class MainForm : Form
         {
             PostToUi(() =>
             {
-                if (seq == _statusSeq) SetDeviceStatus("—", SystemColors.GrayText, "未选择打印机。");
+                if (seq != _statusSeq) return;
+                SetDeviceStatus("—", SystemColors.GrayText, "未选择打印机。");
+                SetStatusPlaceholders("未选择打印机。");
             });
             return;
         }
@@ -1091,7 +1183,9 @@ public sealed class MainForm : Form
         {
             PostToUi(() =>
             {
-                if (seq == _statusSeq) SetDeviceStatus("打印中", Color.FromArgb(0, 80, 170), "本机正在批量打印；打印结束后会自动刷新设备状态。");
+                if (seq != _statusSeq) return;
+                SetDeviceStatus("打印中", Color.FromArgb(0, 80, 170), "本机正在批量打印；打印结束后会自动刷新设备状态。");
+                SetStatusPlaceholders("本机正在批量打印；打印结束后再刷新耗材/纸盒/告警。");
             });
             return;
         }
@@ -1100,7 +1194,9 @@ public sealed class MainForm : Form
         {
             PostToUi(() =>
             {
-                if (seq == _statusSeq) SetDeviceStatus("检测中…", SystemColors.GrayText, $"正在探测「{printer.Name}」…");
+                if (seq != _statusSeq) return;
+                SetDeviceStatus("检测中…", SystemColors.GrayText, $"正在探测「{printer.Name}」…");
+                SetStatusPlaceholders($"正在探测「{printer.Name}」…");
             });
         }
 
@@ -1111,7 +1207,7 @@ public sealed class MainForm : Form
             PostToUi(() =>
             {
                 if (seq != _statusSeq || Selected?.Name != printer.Name) return;
-                SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
+                ApplyStatusSnapshot(snapshot);
             });
         }
         catch (OperationCanceledException) { }
@@ -1120,7 +1216,10 @@ public sealed class MainForm : Form
             PostToUi(() =>
             {
                 if (seq == _statusSeq && Selected?.Name == printer.Name)
+                {
                     SetDeviceStatus("未知", SystemColors.GrayText, $"设备状态探测失败：{printer.Name}");
+                    SetStatusPlaceholders("设备状态探测失败。");
+                }
             });
         }
     }
@@ -1131,6 +1230,54 @@ public sealed class MainForm : Form
         _lblDeviceStatus.ForeColor = color;
         _deviceTip?.SetToolTip(_lblDeviceStatus, tooltip + "\r\n点击可重新探测");
     }
+
+    private void ApplyStatusSnapshot(PrinterStatusSnapshot snapshot)
+    {
+        SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
+        _lblReadiness.Text = snapshot.ReadinessText;
+        _lblReadiness.ForeColor = ReadinessColor(snapshot.ReadinessLevel);
+        _deviceTip?.SetToolTip(_lblReadiness, snapshot.ReadinessTip + "\r\n点击可重新探测");
+        _lblSupplies.Text = $"耗材：{snapshot.SuppliesText}";
+        _lblSupplies.ForeColor = SlotColor(snapshot.SuppliesLevel);
+        _deviceTip?.SetToolTip(_lblSupplies, snapshot.SuppliesTip + "\r\n点击可重新探测");
+        _lblTrays.Text = $"纸盒：{snapshot.TraysText}";
+        _lblTrays.ForeColor = SlotColor(snapshot.TraysLevel);
+        _deviceTip?.SetToolTip(_lblTrays, snapshot.TraysTip + "\r\n点击可重新探测");
+        _lblAlerts.Text = $"告警：{snapshot.AlertsText}";
+        _lblAlerts.ForeColor = SlotColor(snapshot.AlertLevel);
+        _deviceTip?.SetToolTip(_lblAlerts, snapshot.AlertsTip + "\r\n点击可重新探测");
+    }
+
+    private void SetStatusPlaceholders(string tip)
+    {
+        _lblReadiness.Text = "● —";
+        _lblReadiness.ForeColor = SystemColors.GrayText;
+        _lblSupplies.Text = "耗材：—";
+        _lblTrays.Text = "纸盒：—";
+        _lblAlerts.Text = "告警：—";
+        _lblSupplies.ForeColor = SystemColors.GrayText;
+        _lblTrays.ForeColor = SystemColors.GrayText;
+        _lblAlerts.ForeColor = SystemColors.GrayText;
+        _deviceTip?.SetToolTip(_lblSupplies, tip);
+        _deviceTip?.SetToolTip(_lblTrays, tip);
+        _deviceTip?.SetToolTip(_lblAlerts, tip);
+        _deviceTip?.SetToolTip(_lblReadiness, tip);
+    }
+
+    private static Color SlotColor(int level) => level switch
+    {
+        3 => Color.Firebrick,
+        2 => Color.FromArgb(180, 95, 0),
+        1 => SystemColors.ControlText,
+        _ => SystemColors.GrayText,
+    };
+
+    private static Color ReadinessColor(int level) => level switch
+    {
+        1 => Color.FromArgb(0, 110, 70),
+        2 => Color.Firebrick,
+        _ => SystemColors.GrayText,
+    };
 
     private static Color StatusColor(string shortText) => shortText switch
     {
@@ -1922,6 +2069,7 @@ public sealed class MainForm : Form
             _statusCts?.Cancel();
             _statusSeq++;
             SetDeviceStatus("打印中", Color.FromArgb(0, 80, 170), "本机正在批量打印；打印结束后会自动刷新设备状态。");
+            SetStatusPlaceholders("本机正在批量打印；打印结束后再刷新耗材/纸盒/告警。");
         }
     }
 
@@ -2325,14 +2473,6 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
-
-
-
-
-
-
-
-
 
 
 

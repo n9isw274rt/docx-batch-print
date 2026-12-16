@@ -11,7 +11,8 @@ src/
 ├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打、封皮按页分打（纯逻辑，可单测）
 ├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、分段送印、卡死看门狗
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列；后台状态位映射
-├─ PrinterStatus.cs 打印机状态探测：PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析
+├─ PrinterStatus.cs 打印机状态探测：PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析、串行编排 IPP/SNMP/PJL
+├─ PrinterNetStatus.cs IPP / SNMP Printer MIB 只读探测、状态合成（能打/不能打、耗材、纸盒、告警）
 ├─ UpdateService.cs  版本检查与更新包下载
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
 ├─ SettingsForm.cs   设置对话框：打印与队列 / 日志与配置 / 更新，恢复默认与目录入口
@@ -193,6 +194,29 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 顺带修复：打印 finally 曾把 `_updateTimer` Stop/Dispose，导致自动更新复查永久停止；已移除，更新定时器只在 Dispose 释放。
 - 验证：HP 在线 → `设备：就绪`（tooltip 累计页数 53514、面板“就绪”）；离线 Xerox → `设备：离线`；priPrinter → `设备：虚拟`；880/1000 截图。`PrinterStatusTests` 覆盖映射与解析；`正在打印` 未在真实他人打印时验证（映射有单测）。
 
+### 打印机状态增强：资料室 Xerox 实测（2026-12-16）
+
+**实测对象**：`Xerox GPD PCL6 V5.1009.1.0 资料室`，端口 `192.168.2.200`（Windows 标准 TCP/IP 端口，LPR 515，WMI `PrinterStatus=3/Normal`、`DetectedErrorState=0`、`WorkOffline=False`）。设备实际是 **Xerox VersaLink B7035**（序列号 `5DA491989`，PJL ID 与 IPP model 一致）。
+
+- **Windows 后台**：只给 Normal/就绪，不提供耗材、纸盒、卡纸等细项；旧版 `SpoolerStatusText` 对它就绪，但 PJL 读超时 0.7s 导致最终显示“未知”。
+- **PJL（9100，只读）**：`@PJL INFO STATUS` 返回 `CODE=10023 / DISPLAY="" / ONLINE=TRUE`；`PAGECOUNT=521536`；`ID="Xerox VersaLink B7035"`；`MEMORY` 可查。响应需 **2.6–8s**（含连接，常分段到达），且 `@PJL INFO CONFIG/USTATUS` 无响应。`CODE=10023` 按 PJL 标准是 Busy/Processing，但 Xerox 在 IPP 明确空闲、队列 0 时也报它（同型号/同厂机型普遍），**不能单凭 CODE 判忙**；主状态以 IPP + SNMP 为准，PJL 只作在线/面板/页数/型号补充。
+- **IPP（`POST http://192.168.2.200/ipp`，端口 80/631 都可，2.0 Get-Printer-Attributes）**：`printer-state=3`（空闲），`printer-state-reasons=media-empty-report`，`printer-alert=subunitEmpty`，`printer-alert-description="074-451 Tray 4 is out of paper. Add paper to Tray 4. Printing is degraded; All other Apps are unaffected."`，`printer-is-accepting-jobs=true`，`queued-job-count=0`，model `Xerox VersaLink B7035`。`printer-supply` / `printer-state-message` 不支持；耗材需走 SNMP。
+- **SNMP v2c（UDP 161，community `public`，Printer MIB）**：
+  - 耗材 `43.11.1.1`：`Toner Cartridge`（type 3 toner，unit 7 impressions）`17100/30000=57%`（SN805FD51D3B070000）；`Drum Cartridge`（type 9 opc）`62898/95300=66%`（SN802456873B070000）。
+  - 纸盒 `43.8.2.1`（5 个，type 3 可拔纸盘 / 5 手送）：Tray 1 A4 `375/500=75%`；Tray 2 A3 `375/500=75%`；Tray 3 A4 `430/860=50%`；**Tray 4 A4 `0/860=0%`（status 17 = 不可用+严重告警）**；Bypass A3 `0/90=0%`。纸张 `Plain/Plain Reloaded`，纸盒状态、介质字段与 43.8.2.1 列定义对应。
+  - 告警 `43.18.1.1`（当前 1 条）：index 178，severity `5=warningBinaryChangeEvent`，group `8=input`，groupIndex `4`，code `13=subunitEmpty`，time `7459000` ticks，description 同上（`074-451 Tray 4 is out of paper…Printing is degraded; All other Apps are unaffected.`）。另有 `hrDeviceStatus=3(running)`；`prtMarkerLifeCount=521536` 与 PJL 页数一致。
+  - 实测并行陷阱：同时发 IPP+SNMP 会让 Xerox 网络栈都拖到超时（2.8s 两者 null）；串行先 IPP（~0.2s）再 SNMP（~0.35s）稳定。程序因此串行探测，PJL 只在剩余 ≤1s 时尽力而为（PJL 缺失时 SNMP 已能提供型号/序列号/页数）。
+
+**实现**：
+
+- `PrinterNetStatus.cs`：`IppResponseParser`（属性长度/文本标签/多值原因/alerts）、`IppStatusProbe`（仅 `http://host/ipp`，失败再 `/ipp/print`，总 1.8s）、`SnmpStatusProbe`（最小 BER GET/GETNEXT，snmp 总 3.6s，先 sysDescr 判可达，按列遍历耗材/纸盒/告警并用 suffix 取字段，walk 失败保留部分数据）、`PrinterStatusComposer` 纯函数合成。
+- `PrinterStatus.cs`：`ProbeAsync` 串行 IPP → SNMP → PJL（IPP 为空走 PJL→SNMP；虚拟/离线不探测）；`PrinterStatusSnapshot` 新增 `ReadinessText/Tip/Level` 与 `Supplies/Trays/Alerts` 的文本、Tooltip、颜色等级。
+- **能打/不能打**：`● 能打`（绿，1）需后台就绪/打印中且 IPP state 3/4（或无 IPP 时 PJL 面板就绪/在线）且无阻断；单盒空/低、耗材低≤15%只作为 warning，不降级为主状态。`● 不能打`（红，2）：离线、暂停、后台异常、SNMP severity=3、IPP state=5/不接受作业、无 IPP 的 PJL 面板非就绪、所有主纸盒都空、耗材 0%。`● 未知`（灰，0）：只有后台“就绪”而无 IPP/PJL 可确认；虚拟显示 `● 虚拟`。所有主纸盒空/耗材 0% 由 `BuildAlerts` 补合成严重告警，避免告警表只报单盒空时漏判。
+- **UI**：状态位全部放在设备行右侧、刷新按钮左侧（两行小字，宽 `Sc(404)`、行高 `Sc(17)`×2）：行1 `● 能打`/`● 不能打`/`● 未知`（粗体）+ `设备：…` + `告警：…`；行2 `耗材：…` + `纸盒：…`；每个状态位可点击重探、AutoEllipsis+Tooltip。去掉了中间版本的独立状态行，`MinimumSize` 保持 **880×520**，880 下下拉框仍完整显示默认长打印机名；`设备：缺纸`不再被 SNMP 单盒 warning 覆盖（当前为 `● 能打` + `设备：就绪` + `告警：纸盒4 缺纸` + 黄色纸盒/告警位）。
+- 测试：`tests/DocxPrint.Tests/PrinterNetStatusTests.cs`（当前实测数据、无 PJL、空闲无告警、卡纸严重告警、IPP 处理中/停止/暂停、仅 IPP、仅 PJL HP、虚拟/离线/后台异常、低耗材/低纸量、所有主盒空、PJL 面板卡纸、仅 SNMP 未知、IPP 解析成功/错误状态/垃圾）；`dotnet build -warnaserror` 0 警告，`dotnet test` 全部通过（数量以实际输出为准）。
+
+**验证**：临时控制台直连 `IppStatusProbe`/`SnmpStatusProbe` 实测串行 IPP ~0.24s、SNMP ~0.54s、完整 `ProbeAsync` ≈1.5s（偶发打印机网络栈刚被并行压过时 ~5s，仍能出结果）；实际启动新界面（Win10 100%）在 **880×520** 与 1000×700 下，显示 `● 能打`、`设备：就绪`、`告警：纸盒4 缺纸`、`耗材：碳粉 57% · 感光鼓 66%`、`纸盒：1 75% · 2 75% · 3 50% · 4 空 · 旁路 空`，右栏底部按钮完整可见、默认打印机名完整；未打印任何作业（只读探测）。**未实机触发卡纸/门开/停止/缺粉等故障状态**：其映射与阻断结论由单测覆盖，灯/门等物理状态无法在不干扰打印机的情况下制造；`正在打印` 仍只表示设备忙，不区分来源。
+
 ### 设置（2026-12-15 重做）
 
 - 分组与文案见 README「设置」；数值范围/步长不变（超时 10–3600/10s，卡死 10–3600/10s，日志 0–3650/5 天），滚轮一格一步不变。
@@ -242,7 +266,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`PrinterNetStatus` 的 IPP 解析与状态合成（能打/不能打、耗材/纸盒/告警），`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布自动化
 
@@ -270,4 +294,3 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 - 不做静默自动安装：自动下载可选（默认开），但替换/重启必须由用户在更新弹窗点「立即更新并重启」；先下载到临时目录、由独立进程完成覆盖
 - 不实现打印预览：WPS 自带预览，工具无需重复实现
 - 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题
-

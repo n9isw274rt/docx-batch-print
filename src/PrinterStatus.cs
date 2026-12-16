@@ -60,11 +60,10 @@ public static class PjlStatusParser
         keys.Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase));
 }
 
-public sealed record PrinterStatusSnapshot(string ShortText, string Tooltip);
-
 /// <summary>
-/// 打印机状态探测。Windows 后台状态（winspool）始终可用；TCP/IP 网络打印机再尝试
-/// 通过 9100 端口发只读 PJL INFO 查询设备在线/面板文字/累计页数，失败就退回后台状态。
+/// 打印机状态探测。Windows 后台状态（winspool）始终可用；TCP/IP 网络打印机并行尝试：
+/// IPP（状态/原因/告警，HTTP /ipp）、SNMP Printer MIB（耗材/纸盒/告警/页数）和 PJL
+/// （面板文字/在线/页数）。任一项失败不影响其他来源；全部失败才退回后台状态。
 /// </summary>
 public static class PrinterStatusProbe
 {
@@ -79,52 +78,34 @@ public static class PrinterStatusProbe
         var offline = entry.IsOffline;
         var triedPjl = false;
         PjlStatus? pjl = null;
+        IppStatusInfo? ipp = null;
+        SnmpStatusInfo? snmp = null;
 
         if (!virtualPrinter && !offline && TryResolvePjlHost(entry.Port, out var host))
         {
             triedPjl = true;
-            pjl = await TryProbePjlAsync(host, ct).ConfigureAwait(false);
+            // 串行探测：Xerox 嵌入式网络栈同时处理 IPP+SNMP 会互相拖到超时（实测并行 2.8s 两者皆空，
+            // 串行 IPP ~0.2s + SNMP ~0.35s）。先 IPP 判型：有 IPP 再查 SNMP，最后短暂试 PJL（取面板/页数）。
+            // 没有 IPP 的打印机（如 HP）直接走原来的 PJL 快路径，避免在 SNMP 上白等。
+            ipp = await IppStatusProbe.TryProbeAsync(host, ct).ConfigureAwait(false);
+            if (ipp is not null)
+            {
+                snmp = await SnmpStatusProbe.TryProbeAsync(host, "public", ct).ConfigureAwait(false);
+                using var pjlCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                pjlCts.CancelAfter(snmp is not null ? 1000 : 2500);
+                var pjlTask = TryProbePjlAsync(host, pjlCts.Token);
+                await Task.WhenAny(pjlTask, Task.Delay(snmp is not null ? 1000 : 2500, ct)).ConfigureAwait(false);
+                if (pjlTask.IsCompletedSuccessfully) pjl = pjlTask.Result;
+                pjlCts.Cancel();
+            }
+            else
+            {
+                pjl = await TryProbePjlAsync(host, ct).ConfigureAwait(false);
+                if (pjl is null) snmp = await SnmpStatusProbe.TryProbeAsync(host, "public", ct).ConfigureAwait(false);
+            }
         }
 
-        var shortText = virtualPrinter ? "虚拟"
-            : offline ? "离线"
-            : backend is not ("就绪" or "打印中" or "处理中") ? backend
-            : pjl is not null ? PjlStatusParser.ShortLabel(pjl)
-            : backend is "打印中" or "处理中" ? backend
-            : "未知";
-
-        var lines = new List<string>
-        {
-            $"打印机：{entry.Name}",
-            $"后台状态：{backend}",
-        };
-
-        if (virtualPrinter)
-            lines.Add("设备状态：虚拟/文件打印机，无设备状态");
-        else if (offline)
-            lines.Add("设备状态：离线（未探测设备）");
-        else if (pjl is not null)
-        {
-            var panel = string.IsNullOrWhiteSpace(pjl.Display) ? "—" : pjl.Display;
-            lines.Add($"设备状态：{PjlStatusParser.ShortLabel(pjl)}（面板：{panel}）");
-            if (pjl.Online is bool online) lines.Add($"设备在线：{(online ? "是" : "否")}");
-            if (pjl.PageCount is int pages) lines.Add($"累计页数：{pages}");
-            lines.Add("探测方式：PJL（端口 9100）");
-        }
-        else if (triedPjl)
-            lines.Add("设备状态：未知（PJL 无响应或不支持）");
-        else
-            lines.Add("设备状态：未知（该端口不支持 PJL 探测）");
-
-        lines.Add($"探测时间：{DateTime.Now:HH:mm:ss}");
-        lines.Add(virtualPrinter
-            ? "提示：虚拟/文件打印机没有可探测的设备状态。"
-            : offline
-                ? "提示：打印机当前离线；其他电脑提交的作业无法在本机队列看到。"
-                : pjl is not null
-                    ? "提示：其他电脑提交的作业无法在本机队列看到；设备状态来自打印机面板，可能短暂滞后。"
-                    : "提示：其他电脑提交的作业无法在本机队列看到；设备状态未知（PJL 无响应或该端口不支持）。");
-        return new PrinterStatusSnapshot(shortText, string.Join(Environment.NewLine, lines));
+        return PrinterStatusComposer.Compose(entry.Name, backend, virtualPrinter, offline, triedPjl, pjl, ipp, snmp);
     }
 
     /// <summary>
@@ -164,7 +145,7 @@ public static class PrinterStatusProbe
     private static async Task<PjlStatus?> TryProbePjlAsync(string host, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromMilliseconds(1200));
+        timeout.CancelAfter(TimeSpan.FromMilliseconds(3000));
         try
         {
             using var client = new TcpClient();
@@ -177,13 +158,11 @@ public static class PrinterStatusProbe
 
             var buffer = new byte[4096];
             var sb = new StringBuilder();
-            using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            readCts.CancelAfter(TimeSpan.FromMilliseconds(700));
             try
             {
                 while (true)
                 {
-                    var n = await stream.ReadAsync(buffer, readCts.Token).ConfigureAwait(false);
+                    var n = await stream.ReadAsync(buffer, timeout.Token).ConfigureAwait(false);
                     if (n <= 0) break;
                     sb.Append(Utf8.GetString(buffer, 0, n));
                     var text = sb.ToString();
