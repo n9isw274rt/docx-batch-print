@@ -167,6 +167,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - `UpdateService.ParseVersion` 支持四位 tag，并按 `Version` 四段比较；单测覆盖 `1.4.4.0 → 1.4.4.1`、`1.4.4.1 → 1.4.4.2 / 1.4.4.10`、`1.4.4.1 → 1.4.5`，以及旧包/当前包不降级。`GiteeMirrorUrl` 四位 tag 用例通过。
 - 1.4.4.1 已作为首个四位版本真实发布：CI 产出 `DocxPrint-v1.4.4.1-win-x64.exe`（338,551 bytes；SHA256 `4878E7AF…706F02`），Gitee 四位 tag Release 与 1.4.4 → 1.4.4.1 自动升级均实测通过（见上「Gitee 备用下载验证」）。
 
+### 窗口分栏崩溃修复（2026-12-16）
+
+- 现象：错误框“程序遇到未处理的错误：SplitterDistance 必须在 Panel1MinSize 和 Width - Panel2MinSize 之间。”
+- 代码层根因：WinForms `SplitContainer.SplitterDistance` setter 在水平分割时按 `Height - Panel2MinSize - SplitterWidth` 夹取，夹取后 `< 0` 会抛 `InvalidOperationException(SR.SplitterDistanceNotAllowed)`；`OnLayout → ResizeSplitContainer → ApplySplitterDistance`（以及 `OnKeyUp`）会直接调用它。也就是说容器在分割方向可用尺寸小于 `Panel2MinSize + SplitterWidth`（本应用 86 + 6 = 92）或布局/重绘时机异常时就会从控件内部抛出。该异常不经过 `ApplySavedSplitter` 的 try/catch，直接到全局错误框。旧配置（`LogHeight`/窗口尺寸）不必然触发，但旧数据目录已整体备份重置到 `%LOCALAPPDATA%\DocxPrint.bak-*`；本机在最小化/还原、最大化/还原、多档窗口尺寸、拖动分隔条下均未复现原始错误框，日志中也没有 `SplitterDistance` 崩溃栈，故按源码行为做防御性修复。
+- 修复：`SafeSplitContainer : SplitContainer`（`src/SafeSplitContainer.cs`）：`OnLayout` 在 `(Vertical ? Width : Height) < Panel2MinSize + SplitterWidth` 时跳过内部重排；捕获 `InvalidOperationException` / `ArgumentException` / `ExternalException` 并 `ResumeLayout` 恢复两个面板；`OnKeyUp` 同样捕获这三类异常。`_split` 改用 `SafeSplitContainer`；`ApplySavedSplitter` 额外捕获 `ArgumentException`（防其他运行时的 `ArgumentOutOfRangeException`）。
+- 验证：新增 `SafeSplitContainerTests.OnLayout_TooSmallForPanels_DoesNotThrow`：STA 线程构造 `Height=100`、反射把 `_panel2MinSize` 设为 200（100 < 206）的非法状态，直接调用 `OnLayout` 不抛；`dotnet test` 全部通过。改后再次实测：正常启动、最小化/还原、最大化/还原、880×520/1000×700/880×548/1200×900、程序化缩小到 700×400/600×300/400×200/200×100、拖动分隔条到多档位置，进程均存活、无错误框。未验证：原始报错机器/配置下的真实复现（本机未复现）；如果仍出现，需要该次 `[崩溃]` 日志或错误框截图。
+
 ### 打印机状态显示（2026-12-15）
 
 - 顶部设备行「刷新」左侧 `设备：xxx` 固定宽度 90、右对齐、AutoEllipsis + ToolTip；点击重探。打印机下拉吃掉剩余宽度；已验证 880 下 `设备：就绪` 完整显示且按钮不移动。

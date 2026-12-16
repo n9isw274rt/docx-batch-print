@@ -506,7 +506,7 @@ public sealed class MainForm : Form
         var logHost = new Panel { Dock = DockStyle.Fill, Padding = new Padding(0, 0, 0, 6), BackColor = SystemColors.Control };
         logHost.Controls.Add(logPanel);
 
-        _split = new SplitContainer
+        _split = new SafeSplitContainer
         {
             Dock = DockStyle.Fill,
             Orientation = Orientation.Horizontal,
@@ -2153,6 +2153,10 @@ public sealed class MainForm : Form
         catch (InvalidOperationException)
         {
             // 控件尺寸尚未就绪时同样跳过，避免启动被异常打断
+        }
+        catch (ArgumentException)
+        {
+            // SplitterDistance 超范围（ArgumentOutOfRangeException 等）时同样跳过
         }
     }
 

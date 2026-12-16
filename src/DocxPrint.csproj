@@ -23,7 +23,11 @@
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
     <DebugType>none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup></Project>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DocxPrint.Tests" />
+  </ItemGroup>
+</Project>
 
 
 
