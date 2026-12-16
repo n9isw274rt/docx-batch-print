@@ -65,7 +65,7 @@ public sealed record PrinterStatusSnapshot(
     string AlertsTip = "暂无告警数据",
     int AlertLevel = 0,
     string ReadinessText = "● 未知",
-    string ReadinessTip = "无法确认能否打印。",
+    string ReadinessTip = "无法确认是否可打印。",
     int ReadinessLevel = 0);
 
 /// <summary>IPP 响应解析：只取印刷机状态相关属性，不引入 XML/JSON 依赖。</summary>
@@ -552,7 +552,7 @@ public static class PrinterStatusComposer
                 ReadinessText: "● 虚拟", ReadinessTip: "虚拟/文件打印机不探测实际出纸能力。", ReadinessLevel: 0);
         if (offline)
             return new PrinterStatusSnapshot("离线", Join("打印机：" + printerName, "后台状态：" + backend, "设备状态：离线（未探测设备）", "提示：打印机当前离线；其他电脑提交的作业无法在本机队列看到。"),
-                ReadinessText: "● 不能打", ReadinessTip: "打印机离线，不能打印。", ReadinessLevel: 2);
+                ReadinessText: "● 不可打印", ReadinessTip: "打印机离线，不可打印。", ReadinessLevel: 2);
 
         var supplies = BuildSupplies(snmp);
         var trays = BuildTrays(snmp);
@@ -642,8 +642,8 @@ public static class PrinterStatusComposer
     }
 
     /// <summary>
-    /// “能不能打”的结论单独算，不和设备状态文案混在一起：
-    /// ● 能打（绿，1） / ● 不能打（红，2） / ● 未知（灰，0）。
+    /// “是否可打印”的结论单独算，不和设备状态文案混在一起：
+    /// ● 可打印（绿，1） / ● 不可打印（红，2） / ● 未知（灰，0）。
     /// 阻断项：离线、后台错误/暂停、严重告警（卡纸/开门/缺粉/耗材用尽/出纸满）、IPP 停止或不收新作业、
     /// 无 IPP 时 PJL 面板报错、所有主纸盒都空、耗材为 0。轻度告警（单个纸盒空/纸量低/耗材低）不阻止打印。
     /// </summary>
@@ -651,7 +651,7 @@ public static class PrinterStatusComposer
         string backend, PjlStatus? pjl, IppStatusInfo? ipp, SnmpStatusInfo? snmp, Issue? critical, List<Issue> warnings, string shortText)
     {
         if (backend is not ("就绪" or "打印中" or "处理中"))
-            return ("● 不能打", $"不能打印：Windows 后台状态为「{backend}」。", 2);
+            return ("● 不可打印", $"不可打印：Windows 后台状态为「{backend}」。", 2);
 
         var blockers = new List<string>();
         if (critical is { Short: not null }) blockers.Add(critical.Text);
@@ -664,17 +664,17 @@ public static class PrinterStatusComposer
             else if (panel is not ("就绪" or "在线" or "正在打印" or "处理中" or "预热"))
                 blockers.Add($"设备面板：{panel}");
         }
-        if (blockers.Count > 0) return ("● 不能打", "不能打印：" + string.Join("；", blockers) + "。", 2);
+        if (blockers.Count > 0) return ("● 不可打印", "不可打印：" + string.Join("；", blockers) + "。", 2);
 
         var hasState = backend is "打印中" or "处理中"
             || ipp?.State is 3 or 4
             || (ipp is null && pjl?.Online == true);
         if (!hasState)
-            return ("● 未知", $"无法确认能否打印：未取得 IPP/PJL 状态（后台状态：{backend}）。", 0);
+            return ("● 未知", $"无法确认是否可打印：未取得 IPP/PJL 状态（后台状态：{backend}）。", 0);
 
         var notes = warnings.Select(w => w.Text).Where(t => t.Length > 0).Distinct().ToList();
-        var tip = "当前可以打印。" + (notes.Count > 0 ? "注意：" + string.Join("；", notes) + "（不影响其他纸盒/其他作业时仍可打印）。" : "");
-        return ("● 能打", tip, 1);
+        var tip = "当前可打印。" + (notes.Count > 0 ? "注意：" + string.Join("；", notes) + "（不影响其他纸盒/其他作业时仍可打印）。" : "");
+        return ("● 可打印", tip, 1);
     }
 
     private static string IppStateLabel(int state) => state switch { 3 => "空闲", 4 => "处理中", 5 => "已停止", _ => "未知" };
@@ -753,7 +753,7 @@ public static class PrinterStatusComposer
         }
         if (snmp is not null)
         {
-            // 告警表可能只报单个纸盒空；把所有主纸盒都空、耗材归零提升为阻断级（能打/不能打必须准确）。
+            // 告警表可能只报单个纸盒空；把所有主纸盒都空、耗材归零提升为阻断级（可打印/不可打印必须准确）。
             var mainTrays = snmp.Trays.Where(t => !t.IsBypass && t.MaxCapacity > 0 && t.Percent is not null).ToList();
             if (mainTrays.Count > 0 && mainTrays.All(t => t.Percent == 0) && !issues.Any(i => i.Critical))
                 issues.Add(new Issue("缺纸", "所有主纸盒都缺纸", "SNMP 主纸盒余量均为 0", true));

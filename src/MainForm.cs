@@ -168,23 +168,24 @@ public sealed class MainForm : Form
         _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
 
         // 状态区全部靠右（打印机下拉右侧、刷新按钮左侧），两行小字高度 34px：
-        //   行1：● 能打 / ● 不能打 / ● 未知   设备：就绪   告警：纸盒4缺纸
-        //   行2：耗材：……   纸盒：……
-        // 「能不能打」是独立结论（Readiness），不再和单个纸盒缺纸混在一起；完整明细在悬停提示。
+        //   行1：[● 可打印]   设备：就绪   │   告警：纸盒4 缺纸
+        //   行2：耗材：…                │   纸盒：1 75% · 2 75% · … · 4 空
+        // 左右两列共用同一条分界线（左列 Sc(166)）；可用状态显式做成彩色小标签。
+        // 「是否可打印」是独立结论（Readiness），不再和单个纸盒缺纸混在一起；完整明细在悬停提示。
         var statusFont = new Font(Font.FontFamily, Math.Max(7.5f, Font.Size - 0.75f));
         var statusCluster = new TableLayoutPanel
         {
             Anchor = AnchorStyles.Right,
             AutoSize = false,
-            Size = new Size(Sc(404), Sc(34)),
+            Size = new Size(Sc(404), Sc(36)),
             ColumnCount = 1,
             RowCount = 2,
             Margin = new Padding(0, 0, Sc(8), 0),
             BackColor = SystemColors.Control,
         };
         statusCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
-        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(18)));
+        statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(18)));
 
         var statusTop = new TableLayoutPanel
         {
@@ -194,10 +195,10 @@ public sealed class MainForm : Form
             RowCount = 1,
             Margin = new Padding(0),
         };
-        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(64)));
-        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(88)));
+        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(68)));
+        statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(98)));
         statusTop.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        statusTop.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+        statusTop.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(18)));
 
         _lblReadiness = new Label
         {
@@ -208,9 +209,10 @@ public sealed class MainForm : Form
             TextAlign = ContentAlignment.MiddleLeft,
             Font = new Font(statusFont, FontStyle.Bold),
             ForeColor = SystemColors.GrayText,
+            BackColor = Color.FromArgb(235, 237, 240),
             Cursor = Cursors.Hand,
             Margin = new Padding(0),
-            AccessibleName = "能否打印",
+            AccessibleName = "是否可打印",
         };
         _lblReadiness.Click += (_, _) => _ = RefreshSelectedStatusAsync();
         _lblDeviceStatus = new Label
@@ -242,7 +244,7 @@ public sealed class MainForm : Form
         };
         statusBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(166)));
         statusBottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        statusBottom.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(17)));
+        statusBottom.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(18)));
         _lblSupplies = NewStatusSlot("耗材：—", "耗材状态", statusFont, new Padding(0, 0, Sc(6), 0));
         _lblTrays = NewStatusSlot("纸盒：—", "纸盒状态", statusFont, new Padding(0));
         statusBottom.Controls.Add(_lblSupplies, 0, 0);
@@ -1236,12 +1238,14 @@ public sealed class MainForm : Form
         SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
         _lblReadiness.Text = snapshot.ReadinessText;
         _lblReadiness.ForeColor = ReadinessColor(snapshot.ReadinessLevel);
+        _lblReadiness.BackColor = ReadinessBackColor(snapshot.ReadinessLevel);
         _deviceTip?.SetToolTip(_lblReadiness, snapshot.ReadinessTip + "\r\n点击可重新探测");
         _lblSupplies.Text = $"耗材：{snapshot.SuppliesText}";
         _lblSupplies.ForeColor = SlotColor(snapshot.SuppliesLevel);
         _deviceTip?.SetToolTip(_lblSupplies, snapshot.SuppliesTip + "\r\n点击可重新探测");
         _lblTrays.Text = $"纸盒：{snapshot.TraysText}";
-        _lblTrays.ForeColor = SlotColor(snapshot.TraysLevel);
+        // 单个纸盒空/低不把整行染黄（否则所有数字都像异常）；只在整行级别严重（全空）时标红。
+        _lblTrays.ForeColor = snapshot.TraysLevel >= 3 ? Color.Firebrick : SystemColors.ControlText;
         _deviceTip?.SetToolTip(_lblTrays, snapshot.TraysTip + "\r\n点击可重新探测");
         _lblAlerts.Text = $"告警：{snapshot.AlertsText}";
         _lblAlerts.ForeColor = SlotColor(snapshot.AlertLevel);
@@ -1252,6 +1256,7 @@ public sealed class MainForm : Form
     {
         _lblReadiness.Text = "● —";
         _lblReadiness.ForeColor = SystemColors.GrayText;
+        _lblReadiness.BackColor = Color.FromArgb(235, 237, 240);
         _lblSupplies.Text = "耗材：—";
         _lblTrays.Text = "纸盒：—";
         _lblAlerts.Text = "告警：—";
@@ -1277,6 +1282,13 @@ public sealed class MainForm : Form
         1 => Color.FromArgb(0, 110, 70),
         2 => Color.Firebrick,
         _ => SystemColors.GrayText,
+    };
+
+    private static Color ReadinessBackColor(int level) => level switch
+    {
+        1 => Color.FromArgb(225, 243, 233),
+        2 => Color.FromArgb(253, 233, 230),
+        _ => Color.FromArgb(235, 237, 240),
     };
 
     private static Color StatusColor(string shortText) => shortText switch
@@ -2473,9 +2485,6 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
-
-
-
 
 
 

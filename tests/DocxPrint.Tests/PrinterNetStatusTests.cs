@@ -34,7 +34,7 @@ public class PrinterNetStatusTests
             Pjl(), Ipp(3, "media-empty-report"), Snmp());
 
         Assert.Equal("就绪", s.ShortText);
-        Assert.Equal("● 能打", s.ReadinessText);
+        Assert.Equal("● 可打印", s.ReadinessText);
         Assert.Equal(1, s.ReadinessLevel);
         Assert.Contains("纸盒4 缺纸", s.ReadinessTip);
         Assert.Equal("碳粉 57% · 感光鼓 66%", s.SuppliesText);
@@ -59,7 +59,7 @@ public class PrinterNetStatusTests
             null, Ipp(3, "media-empty-report"), Snmp());
 
         Assert.Equal("就绪", s.ShortText);
-        Assert.Equal("● 能打", s.ReadinessText);
+        Assert.Equal("● 可打印", s.ReadinessText);
         Assert.Equal("纸盒4 缺纸", s.AlertsText);
         Assert.Contains("IPP：空闲", s.Tooltip);
         Assert.Contains("累计页数：521536", s.Tooltip); // SNMP 的 prtMarkerLifeCount 兜底
@@ -74,7 +74,7 @@ public class PrinterNetStatusTests
             Pjl(display: ""), Ipp(3), snmp);
 
         Assert.Equal("就绪", s.ShortText);
-        Assert.Equal("● 能打", s.ReadinessText);
+        Assert.Equal("● 可打印", s.ReadinessText);
         Assert.Equal("无", s.AlertsText);
         Assert.Equal(0, s.AlertLevel);
         Assert.Equal("碳粉 57%", s.SuppliesText);
@@ -88,9 +88,9 @@ public class PrinterNetStatusTests
             null, Ipp(3), Snmp(new[] { jam }));
 
         Assert.Equal("卡纸", s.ShortText);
-        Assert.Equal("● 不能打", s.ReadinessText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
         Assert.Equal(2, s.ReadinessLevel);
-        Assert.Contains("不能打印", s.ReadinessTip);
+        Assert.Contains("不可打印", s.ReadinessTip);
         Assert.Equal(3, s.AlertLevel);
         Assert.Contains("【严重】", s.AlertsTip);
         Assert.Contains("卡纸", s.AlertsText);
@@ -105,7 +105,7 @@ public class PrinterNetStatusTests
         var s = PrinterStatusComposer.Compose("资料室", "就绪", false, false, true, null, Ipp(state), snmp);
 
         Assert.Equal(expected, s.ShortText);
-        Assert.Equal(state == 4 ? "● 能打" : "● 不能打", s.ReadinessText);
+        Assert.Equal(state == 4 ? "● 可打印" : "● 不可打印", s.ReadinessText);
     }
 
     [Fact]
@@ -113,7 +113,7 @@ public class PrinterNetStatusTests
     {
         var s = PrinterStatusComposer.Compose("资料室", "就绪", false, false, false, null, Ipp(5, "paused"), null);
         Assert.Equal("暂停", s.ShortText);
-        Assert.Equal("● 不能打", s.ReadinessText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public class PrinterNetStatusTests
         var s = PrinterStatusComposer.Compose("资料室", "就绪", false, false, false, null, ipp, null);
 
         Assert.Equal("就绪", s.ShortText);
-        Assert.Equal("● 能打", s.ReadinessText);
+        Assert.Equal("● 可打印", s.ReadinessText);
         Assert.Equal("缺纸", s.AlertsText);
         Assert.Equal(2, s.AlertLevel);
         Assert.Equal("—", s.SuppliesText);
@@ -139,7 +139,7 @@ public class PrinterNetStatusTests
             new PjlStatus(true, "就绪", "10001", 53514), null, null);
 
         Assert.Equal("就绪", s.ShortText);
-        Assert.Equal("● 能打", s.ReadinessText);
+        Assert.Equal("● 可打印", s.ReadinessText);
         Assert.Equal("—", s.SuppliesText);
         Assert.Equal("—", s.TraysText);
         Assert.Equal("—", s.AlertsText);
@@ -155,10 +155,10 @@ public class PrinterNetStatusTests
         Assert.Equal("● 虚拟", v.ReadinessText);
         var o = PrinterStatusComposer.Compose("资料室", "离线", false, true, false, null, null, null);
         Assert.Equal("离线", o.ShortText);
-        Assert.Equal("● 不能打", o.ReadinessText);
+        Assert.Equal("● 不可打印", o.ReadinessText);
         var b = PrinterStatusComposer.Compose("资料室", "卡纸", false, false, false, null, Ipp(3), Snmp());
         Assert.Equal("卡纸", b.ShortText);
-        Assert.Equal("● 不能打", b.ReadinessText);
+        Assert.Equal("● 不可打印", b.ReadinessText);
         Assert.Equal("纸盒4 缺纸", b.AlertsText); // 仍显示明细，但主状态沿用后台错误
     }
 
@@ -176,7 +176,7 @@ public class PrinterNetStatusTests
         Assert.Equal(3, s.SuppliesLevel); // 碳粉 ≤5% → 严重
         Assert.Equal(2, s.TraysLevel);    // 纸盒低 → 提醒
         Assert.StartsWith("1 ", s.TraysText);
-        Assert.Equal("● 能打", s.ReadinessText); // 耗材低仍是提醒，不阻断
+        Assert.Equal("● 可打印", s.ReadinessText); // 耗材低仍是提醒，不阻断
     }
 
     [Fact]
@@ -187,7 +187,7 @@ public class PrinterNetStatusTests
         var snmp = new SnmpStatusInfo(new[] { Toner }, empty, new[] { alert }, "Xerox", "", 10);
         var s = PrinterStatusComposer.Compose("资料室", "就绪", false, false, false, null, Ipp(3, "media-empty-report"), snmp);
 
-        Assert.Equal("● 不能打", s.ReadinessText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
         Assert.Equal("缺纸", s.ShortText);
         Assert.Contains("所有主纸盒", s.AlertsText);
         Assert.Equal(3, s.AlertLevel);
@@ -199,7 +199,7 @@ public class PrinterNetStatusTests
         var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
             new PjlStatus(true, "卡纸", "1", null), null, null);
         Assert.Equal("卡纸", s.ShortText);
-        Assert.Equal("● 不能打", s.ReadinessText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
         Assert.Contains("卡纸", s.ReadinessTip);
     }
 
