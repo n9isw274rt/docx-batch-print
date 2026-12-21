@@ -8,7 +8,7 @@
 
 ## 项目与常用命令
 
-Windows WinForms / .NET 8 小工具，把一批 `.docx` 通过 WPS COM（`KWPS.Application`）串行送进指定打印机，不依赖 Word。仓库：https://github.com/n9isw274rt/docx-batch-print
+Windows WinForms / .NET 8 小工具：日常打印把 `.docx` / `.doc`（WPS 文字 `KWPS.Application`）、`.xlsx` / `.xls`（WPS 表格 `KET.Application` 导出临时 PDF）、`.pdf`（默认 PDF-XChange Editor 命令行）串行送进指定打印机；封面/内容分打、封皮按页分打仍只支持 `.docx` / `.doc`。不依赖 Microsoft Word。仓库：https://github.com/n9isw274rt/docx-batch-print
 
 ```powershell
 dotnet build src\DocxPrint.csproj -c Release -warnaserror     # 必须零警告
@@ -29,12 +29,15 @@ pwsh tools\release.ps1 -Mode full  -Bump minor -TokenFile <凭据> -Yes         
 
 ## 打印与队列（不要擅自“改进”）
 
-- **WPS COM 只在 STA 线程**；`PrintEngine` 自建 STA，UI 线程不碰 COM；进度用 `IProgress<T>`。看门狗只杀本轮新建的 `wps.exe`；连用户已有实例时只标记不杀；`WaitDrain` 期间要 `Beat()`。
+- **WPS COM 只在 STA 线程**；`PrintEngine` 自建 STA，UI 线程不碰 COM；进度用 `IProgress<T>`。看门狗只杀本轮新建的 `wps.exe`（Word）或 `et.exe`（表格排版）；连用户已有实例时只标记不杀；`WaitDrain` / `SleepInterval` 期间要 `Beat()`。混合批次只有遇到 Word 才创建 WPS 文字；进入表格/PDF 任务前暂停 Word 主看门狗，结束后恢复。
 - **完成判定**：`PrintOut` 返回 ≠ 打完；用 `EnumJobs` 等本机**整台打印机队列**清空（超时 `TimeoutSec` 兜底）。`完成` = 已交给本机队列，不等于物理出纸；其他电脑直连打印机的作业本机不可见、不可等、不可控。不要宣称能独占/保证整批连续。
-- **串行是正确性要求**：并发会打乱顺序。**停止**只在文件边界生效（只停后续提交，不取消已排队作业）；**清空打印队列**只清本机队列（管理员权限可能清掉他人作业）；这两处行为/文案不加确认、不改。不要加开始前队列确认、job 级追踪、独占/暂停、合并 job。
-- 三种打印方式（`PrintPlan.cs`）：`日常打印`（份数）、`封面/内容分打`（旧：第 1 页封皮、`P>=N`、先补 `P-N` 张再整份 N 份；1 页失败）、`封皮按页分打`（新：前 K 页封皮，每页 P 份按页分组 `1×P…K×P`，再 K+1..L 内容整份 N 份；不要求 `P>=N`，必须 `1<=K<L`）。都是队列级模式，不是每行方案；切换不清列表/顺序/状态；参数各自记忆、`PrintMode` 切换即存。
+- **串行是正确性要求**：并发会打乱顺序。**停止**只停止后续提交，不取消已排队作业；日常设了间隔时在间隔处中断尚未送出的份数/文件（当前已送出的作业仍打印，部分送出行标 Failed 并说明已送出多少份），封面模式仍在文件边界生效；**清空打印队列**只清本机队列（管理员权限可能清掉他人作业）；这两处行为/文案不加确认、不改。不要加开始前队列确认、job 级追踪、独占/暂停、合并 job。
+- 三种打印方式（`PrintPlan.cs`）：`日常打印`（份数 + 可选的间隔秒数与页范围）、`封面/内容分打`（旧：第 1 页封皮、`P>=N`、先补 `P-N` 张再整份 N 份；1 页失败）、`封皮按页分打`（新：前 K 页封皮，每页 P 份按页分组 `1×P…K×P`，再 K+1..L 内容整份 N 份；不要求 `P>=N`，必须 `1<=K<L`）。都是队列级模式，不是每行方案；切换不清列表/顺序/状态；参数各自记忆、`PrintMode` 切换即存。间隔与页范围只属于日常，不显示在封面参数里，也不对封面模式生效。
+- **日常间隔/页范围**：`AppSettings.DailyIntervalSec`（默认 0，0–600，界面 `_numInterval`）与 `DailyPages`（默认空，界面 `_txtPages`）；`PrintOptions.IntervalSec` 由 `MainForm` 仅在日常传入，`Pages` 仅日常传入。`PrintPlanBuilder.ParsePageRanges` 支持 `3` / `2-5` / `1,3,5-7`（兼容全角标点/波浪线，排序去重、合并相邻，留空=`All`，校验 1 起、to≥from、≤总页数）；格式错误在开始前弹框，越界在打开/读取后按文件失败。`IntervalSec>0` 时每份/作业（Word 每个连续页范围 × 每份）单独送印：送印后 `WaitDrain`，再 `SleepInterval`（每 100ms 查 ct，可取消）；间隔为 0 时保持一次送印全部份数（Word/xlsx 的连续单范围；PDF/表格见下）。多份多范围顺序必须是每份内按所选页升序完整重复，不能把所有份数堆在某一范围。
 - **WPS 坑**：`PrintOut` 第 9 个参数 `Pages` 不生效，页码范围用 `Range=3 + From/To`；第 12 个参数 `Collate`：按套 `123 123` 用 true、按页分组 `1111 2222 3333` 必须 false（新模式的封皮段 `Collate=false`、内容段 true，旧模式全 true），不要丢。
-- 分段**连续提交、最后只等一次队列**，段间不等、不查取消；部分送出标 `Failed` 写明已送出段数，**不自动重打整行**。完成日志/tooltip 实际页数：旧 `P + N×(L-1)`、新 `P×K + N×(L-K)`；列表“页数”列仍是逻辑页数。
+- 分段提交规则：封面类/未设间隔的日常分段**连续提交、最后只等一次队列**，段间不等、不查取消；只有设了间隔（`PrintPlan.PaceBetweenSegments=true`）才每段后等队列并 `SleepInterval`。部分送出标 `Failed` 写明已送出份数/段数，**不自动重打整行**。完成日志/tooltip 实际页数：旧 `P + N×(L-1)`、新 `P×K + N×(L-K)`；列表“页数”列仍是逻辑页数。
+- **表格（xlsx/xls）**：`PrintEngine.RunNonWordTask` 先用 `KET.Application` 只读打开（`Workbooks.Open(path,0,true)`，`DisplayAlerts=false`、`AutomationSecurity=3`），`wb.ExportAsFixedFormat(0,tempPdf)` 导出原分页 PDF；临时文件为 `%TEMP%\DocxPrint\<guid>\<原表 stem>.pdf`（队列里显示原名 `.pdf`），`finally` 删除文件和空目录。每次只读打开一个表，导出后 `Close(false)`；仅当是本轮新建的空 ET 实例才 `Quit`，不退出用户已有 ET。ET 看门狗按本轮新增 `et.exe` PID 杀，与 Word 主看门狗分开。表格打印与 PDF 共用 PDF-XChange 打印链路，所以份数/页范围/间隔语义一致；不要退回 `KET.PrintOut`（已实测 ActivePrinter 需 `NeXX` 别名且各打印机不可靠，且 copies/pages 统一处理更难）。xlsx/xls 不能用于封面模式（UI 开始前会拦）。
+- **PDF / PDF-XChange Editor CLI 坑**：`PdfXChangeCli.FindEditorPath()` 先读 `.pdf` 的 UserChoice 默认程序（本机为 `PDFXEdit.exe`，默认 PDF 工具就是它），再查 App Paths 与常见安装目录；找不到就在开始前提示。命令格式 `"/print:default=no;showui=no;printer=\"<打印机名>\";pages=<range> \"<文件>\" [\"<文件>\" ...]"`。**必须带 `default=no;showui=no`**，否则 printer/pages 会被静默忽略且退出码 0、无作业。**带空格/中文的 printer 名必须用 `ProcessStartInfo.Arguments` 传原生带引号字符串**：用 `ArgumentList` 会被转义成 `\"`，PDFXEdit 也退出 0 但**不打印**（已实测 Xerox 中文名/临时英文空格名）；文件路径也要双引号。`pages` 支持逗号多段（`1,3,5-7`），同一文件路径在参数里重复 N 次可在一次调用输出 N 份（已用 priPrinter 实测 3 份×1,3 页=6 页）。设了间隔时：每份一次调用（`pages` 可多段），每次后 `WaitDrain` + 间隔，共 `Copies` 个作业；未设间隔时：一次调用、重复文件路径 `Copies` 次（`jobCount=1`），不要退回每份各启一个 4–5s 的进程。PDFXEdit 约 4.5s 冷启动，脚本别误以为卡住；`RunPdfEditor` 超时 10–60s kill 本轮进程，取消也 kill。`PdfPageCounter` 扫描 `/Type /Page` 并解压 `/Type /ObjStm`+Flate 对象流读取页数；读不出（加密/损坏/特殊结构）就失败，不用 WinRT/第三方渲染库（本机 `Windows.Data.Pdf` 不可激活）。
 - 真实打印机 `Collate=false` 物理顺序、并发插入尚未真机验证；禁止把共享打印机限制从 README 删除。
 
 ## 更新与安装
@@ -50,7 +53,7 @@ pwsh tools\release.ps1 -Mode full  -Bump minor -TokenFile <凭据> -Yes         
 
 - 主界面：顶部设备行（打印机下拉 + 右侧两行状态区 + 刷新；状态区宽 `Sc(404)`：行1 `● 可打印/不可打印/未知`、`设备：…`、`告警：…`，行2 `耗材：…`、`纸盒：…`；小字 8.25pt、两行共 `Sc(34)`，880 下下拉框约 330px 仍显示完整默认打印机名）→ 固定高度「打印设置」（打印方式单选 + 参数同行 + 提示行；切换模式顶部高度不变）→ 主体左列表/日志、右操作栏（列宽 `Sc(128)`、按钮宽 120）→ 底部进度/当前文件 + 更新状态（固定 `Sc(220)` 右对齐）。**状态区必须在设备行右侧，不要另起一行**；否则最小高度会从 880×520 被抬高（用户要求界面尽量扁）。
 - 右栏顺序：`开始打印`（加粗 120×48，顶边与列表顶对齐，Margin top `Sc(2)`）/ `停止`（120×48）→ `添加文件…` / `清空列表`（Win32 标准高约 27）→ 弹性空白 → 分隔线 → `关于` / `设置` / `日志目录` / `清空打印队列`（标准高约 27）。**「更多」已取消**；`_btnAdd/_btnClear/_btnPurge` 打印中禁用，`_btnClear` 空列表禁用。添加文件仍支持整窗拖放/`Ctrl+O`/双击空列表/右键；清空列表保留右键。`MinimumSize` 880×520。
-- 参数数字框与标签/单位同一中线（行标签 Margin top 4、数字框 Margin top 3）；设备行/设置区/底排用 `TableLayoutPanel`+Anchor 居中，不要靠 Margin.Top 硬凑。份数/封皮参数在「打印设置」组内。
+- 参数数字框与标签/单位同一中线（行标签 Margin top 4、数字框 Margin top 3；`_txtPages` Margin top 3）；设备行/设置区/底排用 `TableLayoutPanel`+Anchor 居中，不要靠 Margin.Top 硬凑。日常行参数为 `份数 [份] 间隔 [秒] 页范围 [文本框]`（同一 `_dailyParams` FlowLayout，880×520 已截图验证不挤出；页范围框 placeholder `如 1,3,5-7`，悬停有完整说明）；`_numInterval/_txtPages` 只在日常可见，打印中随 `SetRunningUi` 禁用；`_runDailyNote` 用于完成日志/tooltip 的份数/页范围/间隔说明。封皮参数仍在各自隐藏 FlowLayout。
 - **列表/日志分栏绝对不要用 WinForms `SplitContainer`**：它内部布局/高 DPI 会抛 `SplitterDistance 必须在 Panel1MinSize 和 Width - Panel2MinSize 之间`；1.4.4.2 的 `SafeSplitContainer` 子类仍被 Win11 复现。现为 `_splitGrid`（TableLayoutPanel 3 行：列表 Percent 100 / 分隔条 Absolute `Sc(6)` / 日志 Absolute 高度）+ `_splitBar`（Panel，`Cursor.SizeNS`，`AccessibleName=日志分隔条`，屏幕坐标拖动）+ `_logHeight`。`SplitLayoutMath.TryClampLogHeight(available, wanted, Sc(86), Sc(60))` 夹取；空间不足返回 false 保持原布局；`wanted<=0` 默认一半；`ApplySavedLogHeight`（Shown 后）/`NormalizeLogHeight`（SizeChanged）/`ApplyLogHeight`（拖动）。`SaveSettings` 只写合法 `_logHeight`。不要再引入 `SplitContainer`/`SplitterDistance`。
 - 整窗拖放：`EnableWholeWindowDrop(this)` 递归挂拖放 + `DragAcceptFiles`/`WM_DROPFILES` 兜底；行拖拽排序只在 `sender == _list`；任意控件拖入调 `AddPaths`（去重）。空列表提示只铺表头下方（`PositionEmptyHint` 按实测表头高度），不要 Dock=Fill 盖住表头。日志区同列表观感（1px 边框+白底+同高标题行），不要回 GroupBox。
 - 改 UI 要实际打开窗口截图确认（设置/关于/发现新版本三个对话框 + 主界面），不要只静态审计。
@@ -72,7 +75,8 @@ pwsh tools\release.ps1 -Mode full  -Bump minor -TokenFile <凭据> -Yes         
 
 - 对方 Win11 对 1.4.4.3（移除 SplitContainer）的复测；本机 Win10 100% 已做启动/最小化/最大化/缩放/拖动分隔条压力测试。
 - Gitee 默认下载失败后回退 GitHub 的**成功**路径（本机 Gitee 一直可用；GitHub CDN 时好时坏）；1.4.3 及更早无备用源、GitHub 下载不通时需手动从 Gitee 下载新版。
-- 真实打印机单面物理顺序、`Collate=false` 真机输出、`Copies` 逐份真机行为、并发作业插入；目前 priPrinter/PDF 已验证分段与页数，Xerox 离线。
+- 真实打印机单面物理顺序、`Collate=false` 真机输出、`Copies` 逐份真机行为、并发作业插入；目前 priPrinter/PDF 已验证分段与页数，Xerox 离线。本轮新增功能（间隔、页范围、xlsx/pdf）已用 priPrinter 实测页数与顺序、GUI 实战 3 文件成功；PDFXEdit 带空格/中文打印机名只在离线 Xerox 队列验证到正确排队 1 页（已只移除自己的测试作业），**未在真机出纸**；真机双面/纸盒等驱动设置未验证。
+- PDF/表格的已知边界：表格队列文档名为临时 `原文件名.pdf`；PDF 页数解析器对加密/损坏/特殊压缩结构可能失败；PDF-XChange Editor 之外的默认 PDF 工具不支持（会提示找不到）；加密 PDF 未验证；表格依赖 WPS 表格的 `ExportAsFixedFormat` 与分页，复杂工作簿/图片/图表未做真机逐页打印验证（本机 sample 3 页已验）；未做 PDF 页面级编辑/预览。
 - 更新弹窗“跳过/稍后”的鼠标点击未单独自动化（逻辑走查）；1.4.0 及更早升级走旧更新器。
 - Win7 真机、真实微信目录 E2E 未验证；未签名 SmartScreen/AppLocker 可能拦。
 - 未做：只重打失败项/单行重打（封面部分送出整行重打会重复）、按修改时间等其他列排序、页数预统计、总行独立份数、代码签名。

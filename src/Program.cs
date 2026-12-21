@@ -98,8 +98,7 @@ internal static class Program
 
         var files = Directory.Exists(folder)
             ? Directory.EnumerateFiles(folder, "*.*", SearchOption.TopDirectoryOnly)
-                .Where(f => f.EndsWith(".docx", StringComparison.OrdinalIgnoreCase) ||
-                            f.EndsWith(".doc", StringComparison.OrdinalIgnoreCase))
+                .Where(f => PrintFileKinds.IsSupported(f))
                 .Where(f => !Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal))
                 .OrderBy(f => f, StringComparer.CurrentCulture)
                 .ToList()
@@ -129,6 +128,5 @@ internal static class Program
         }
     }
 }
-
 
 

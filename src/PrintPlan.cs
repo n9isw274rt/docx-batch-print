@@ -50,8 +50,11 @@ public sealed record PageRange(PageRangeKind Kind, int From = 0, int To = 0)
 /// </summary>
 public sealed record PrintSegment(PageRange Pages, int Copies, bool Collate = true);
 
-/// <summary>一个文件本次的完整打印计划。PhysicalPages 仅用于提示实际出纸页数。</summary>
-public sealed record PrintPlan(IReadOnlyList<PrintSegment> Segments, int? PhysicalPages);
+/// <summary>
+/// 一个文件本次的完整打印计划。PhysicalPages 仅用于提示实际出纸页数。
+/// PaceBetweenSegments=true：日常模式设置了间隔，每段是一份/一个作业，送印后要等队列再等待间隔。
+/// </summary>
+public sealed record PrintPlan(IReadOnlyList<PrintSegment> Segments, int? PhysicalPages, bool PaceBetweenSegments = false);
 
 /// <summary>
 /// 把三种打印模式编译成按顺序送印的分段计划。纯逻辑、不依赖 WinForms/WPS，便于单测。
@@ -64,6 +67,15 @@ public static class PrintPlanBuilder
     /// </summary>
     public static PrintPlan? Build(PrintRule? rule, int totalPages, int defaultCopies, string? defaultPages,
         out string? error)
+        => Build(rule, totalPages, defaultCopies, defaultPages, intervalSec: 0, perCopyJobs: false, out error);
+
+    /// <summary>
+    /// 完整重载。intervalSec &gt; 0（仅日常模式）：展开为每份 × 每个连续页范围的独立作业（Copies=1），
+    /// 引擎送印每个作业后等队列清空并等待间隔。perCopyJobs=true（PDF 工具不支持 copies 参数）时即使间隔为 0
+    /// 也按每份一个作业展开；多段不连续页范围同样按“每份内按页顺序”展开，保证多份时的顺序是每份完整重复。
+    /// </summary>
+    public static PrintPlan? Build(PrintRule? rule, int totalPages, int defaultCopies, string? defaultPages,
+        int intervalSec, bool perCopyJobs, out string? error)
     {
         error = null;
         if (rule is { Mode: PrintMode.PageGroupedCover }) return BuildPageGrouped(rule, totalPages, out error);
@@ -74,13 +86,27 @@ public static class PrintPlanBuilder
             error = "份数必须大于 0。";
             return null;
         }
+        if (intervalSec < 0)
+        {
+            error = "间隔秒数不能为负数。";
+            return null;
+        }
 
-        var range = ParsePages(defaultPages, totalPages, out error);
-        if (range is null) return null;
+        var ranges = ParsePageRanges(defaultPages, totalPages, out error);
+        if (ranges is null) return null;
 
-        var segments = new[] { new PrintSegment(range, defaultCopies) };
-        int? physical = range.Kind == PageRangeKind.All && totalPages > 0 ? defaultCopies * totalPages : null;
-        return new PrintPlan(segments, physical);
+        var paced = intervalSec > 0;
+        var expand = paced || perCopyJobs || ranges.Count > 1;
+        int? physical = ranges.Count == 1 && ranges[0].Kind == PageRangeKind.All && totalPages > 0 ? defaultCopies * totalPages : null;
+        if (!expand)
+            return new PrintPlan(new[] { new PrintSegment(ranges[0], defaultCopies) }, physical);
+
+        // 每份内按页码范围顺序送印；多份时完整重复每一份，而不是把所有份数堆在某一个范围上。
+        var segments = new List<PrintSegment>(defaultCopies * ranges.Count);
+        for (var copy = 0; copy < defaultCopies; copy++)
+            foreach (var range in ranges)
+                segments.Add(new PrintSegment(range, 1));
+        return new PrintPlan(segments, physical, paced);
     }
 
     /// <summary>旧“皮内穿插”：第 1 页封皮，P >= N；先加印 P-N 张第 1 页，再整份打 N 份。</summary>
@@ -174,40 +200,73 @@ public static class PrintPlanBuilder
         return new PrintPlan(segments, physical);
     }
 
-    /// <summary>解析现有 --selftest 的页码范围："" / "1" / "2-5"。</summary>
-    private static PageRange? ParsePages(string? pages, int totalPages, out string? error)
+    /// <summary>
+    /// 解析日常模式的指定页：""=全部；支持单页 "3"、连续 "2-5"、逗号组合 "1,3,5-7"（兼容全角逗号/波浪线/破折号与空格）。
+    /// 结果按页码升序、去重并合并重叠/相邻范围。totalPages=0 表示页数未知（只做语法校验）。
+    /// </summary>
+    public static IReadOnlyList<PageRange>? ParsePageRanges(string? pages, int totalPages, out string? error)
     {
         error = null;
-        var text = (pages ?? string.Empty).Trim();
-        if (text.Length == 0) return PageRange.All;
+        var original = (pages ?? string.Empty).Trim();
+        if (original.Length == 0) return new[] { PageRange.All };
 
-        int from;
-        int to;
-        var dash = text.IndexOf('-');
-        if (dash < 0)
+        var normalized = original
+            .Replace('，', ',').Replace('、', ',').Replace('；', ',').Replace(';', ',')
+            .Replace('～', '-').Replace('~', '-').Replace('－', '-').Replace('–', '-').Replace('—', '-').Replace('−', '-')
+            .Replace(" ", string.Empty).Replace("\t", string.Empty).Replace("\u3000", string.Empty);
+
+        var parsed = new List<PageRange>();
+        foreach (var token in normalized.Split(','))
         {
-            if (!int.TryParse(text, out from))
+            if (token.Length == 0)
             {
-                error = $"页码范围格式无效：{text}";
+                error = $"页码范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）";
                 return null;
             }
-            to = from;
-        }
-        else
-        {
-            if (!int.TryParse(text[..dash], out from) || !int.TryParse(text[(dash + 1)..], out to))
+            var dash = token.IndexOf('-');
+            int from, to;
+            if (dash < 0)
             {
-                error = $"页码范围格式无效：{text}";
+                if (!int.TryParse(token, out from)) { error = InvalidRange(original); return null; }
+                to = from;
+            }
+            else
+            {
+                if (token.IndexOf('-', dash + 1) >= 0 ||
+                    !int.TryParse(token[..dash], out from) || !int.TryParse(token[(dash + 1)..], out to))
+                {
+                    error = InvalidRange(original);
+                    return null;
+                }
+            }
+            if (from < 1 || to < from)
+            {
+                error = $"页码范围格式无效：{original}（页码从 1 开始，且 2-5 不能写成 5-2）";
                 return null;
             }
+            if (totalPages > 0 && to > totalPages)
+            {
+                error = $"页码范围超出文档页数（共 {totalPages} 页）：{original}";
+                return null;
+            }
+            parsed.Add(PageRange.Exact(from, to));
         }
 
-        if (from < 1 || to < from || (totalPages > 0 && to > totalPages))
+        // 排序、合并重叠或相邻范围（1,3,5-7 保持三段；1-3,4-5 合并为 1-5）。
+        parsed.Sort((a, b) => a.From != b.From ? a.From.CompareTo(b.From) : a.To.CompareTo(b.To));
+        var merged = new List<PageRange>();
+        foreach (var r in parsed)
         {
-            error = $"页码范围超出文档页数：{text}";
-            return null;
+            if (merged.Count > 0 && r.From <= merged[^1].To + 1)
+            {
+                var last = merged[^1];
+                if (r.To > last.To) merged[^1] = PageRange.Exact(last.From, r.To);
+            }
+            else merged.Add(r);
         }
-
-        return PageRange.Exact(from, to);
+        return merged;
     }
+
+    private static string InvalidRange(string original) =>
+        $"页码范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）";
 }

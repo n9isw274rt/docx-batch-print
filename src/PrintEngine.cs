@@ -16,7 +16,8 @@ public sealed record PrintOptions(
     int Copies,
     string Pages,
     int TimeoutSec,
-    int HangSeconds);
+    int HangSeconds,
+    int IntervalSec = 0);
 
 public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elapsed);
 
@@ -47,36 +48,41 @@ public static class PrintEngine
         var total = Stopwatch.StartNew();
         int ok = 0, failed = 0, skipped = 0, consecutiveFailures = 0;
 
-        if (Type.GetTypeFromProgID("KWPS.Application") is null)
+        var needWord = tasks.Any(t => PrintFileKinds.TryGetKind(t.Path, out var kind) && kind == PrintFileKind.Word);
+        if (needWord && Type.GetTypeFromProgID("KWPS.Application") is null)
             throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
 
         dynamic? app = null;
         var preExistingDocs = 1;
         var ownsInstance = false;
+        var ownedWpsPids = new HashSet<int>();
 
         // 卡死看门狗：WPS 弹模态框时 COM 调用会一直不返回，只能杀掉我们自己的 WPS 让调用抛异常
         using var watchdog = new HangWatchdog(opt.HangSeconds);
         watchdog.Arm(new HashSet<int>(), canKill: false);
 
-        try
+        // 混合批次里只有遇到 Word 文件才启动 WPS 文字；纯表格/PDF 批次不拉起 WPS 文字。
+        void EnsureWordApp()
         {
+            if (app is not null) return;
             var before = SnapshotWpsPids();
             app = CreateApp(out _);
-            var ownedPids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
-
+            ownedWpsPids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
             // 读不到文档数时按“用户正在使用”处理，宁可少杀也不误杀
             try { preExistingDocs = (int)app.Documents.Count; }
             catch { preExistingDocs = 1; }
-
-            ownsInstance = preExistingDocs == 0 && ownedPids.Count > 0;
-
+            ownsInstance = preExistingDocs == 0 && ownedWpsPids.Count > 0;
             if (!TrySetPrinter(app, opt))
                 throw new InvalidOperationException($"无法把 WPS 的打印机切换为「{opt.PrinterName}」。");
+            watchdog.Arm(ownedWpsPids, ownsInstance);
+        }
 
-            watchdog.Arm(ownedPids, ownsInstance);
-
-            foreach (var task in tasks)
+        try
+        {
+            for (var ti = 0; ti < tasks.Count; ti++)
             {
+                var task = tasks[ti];
+                var hasLaterTasks = ti < tasks.Count - 1;
                 if (ct.IsCancellationRequested)
                 {
                     skipped++;
@@ -84,6 +90,40 @@ public static class PrintEngine
                     continue;
                 }
 
+                if (PrintFileKinds.TryGetKind(task.Path, out var fileKind) && fileKind != PrintFileKind.Word)
+                {
+                    var hadWordApp = app is not null;
+                    if (hadWordApp) watchdog.Disarm();
+                    TaskOutcome outcome;
+                    try { outcome = RunNonWordTask(task, fileKind, opt, progress, ct, hasLaterTasks); }
+                    finally
+                    {
+                        if (hadWordApp && app is not null) watchdog.Arm(ownedWpsPids, ownsInstance);
+                    }
+                    switch (outcome.State)
+                    {
+                        case JobState.Done:
+                            ok++;
+                            consecutiveFailures = 0;
+                            progress.Report(new JobUpdate(task.Index, JobState.Done, outcome.Pages, outcome.Elapsed, outcome.Message));
+                            break;
+                        case JobState.Failed:
+                            failed++;
+                            consecutiveFailures++;
+                            progress.Report(new JobUpdate(task.Index, JobState.Failed, outcome.Pages, outcome.Elapsed, outcome.Message));
+                            Thread.Sleep(500);
+                            if (consecutiveFailures >= 3)
+                                throw new InvalidOperationException("连续 3 份失败，已中止。请检查 WPS/PDF 工具是否正常、文件是否损坏。");
+                            break;
+                        default:
+                            skipped++;
+                            progress.Report(new JobUpdate(task.Index, JobState.Skipped, outcome.Pages, outcome.Elapsed, "已取消"));
+                            break;
+                    }
+                    continue;
+                }
+
+                EnsureWordApp();
                 var sw = Stopwatch.StartNew();
                 var pages = 0;
                 string? error = null;
@@ -134,6 +174,7 @@ public static class PrintEngine
 
                     app = restarted.App;
                     preExistingDocs = 0;          // 重启后的实例是我们自己的
+                    ownedWpsPids = restarted.Pids;
                     watchdog.Arm(restarted.Pids, canKill: restarted.Pids.Count > 0);
                     if (!TrySetPrinter(app, opt))
                         throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
@@ -175,7 +216,7 @@ public static class PrintEngine
                 }
 
                 // 2) 解析打印计划。校验失败属于规则/文档问题，不算 WPS 故障，不触发连续失败中止。
-                var plan = PrintPlanBuilder.Build(task.Rule, pages, opt.Copies, opt.Pages, out var planError);
+                var plan = PrintPlanBuilder.Build(task.Rule, pages, opt.Copies, opt.Pages, opt.IntervalSec, perCopyJobs: false, out var planError);
                 if (plan is null)
                 {
                     CloseDoc();
@@ -194,8 +235,12 @@ public static class PrintEngine
                     continue;
                 }
 
-                // 3) 按计划顺序连续提交所有段；段间不等待、不检查取消（已开始的这份要送完）
+                // 3) 按计划顺序提交所有段。
+                //    封面类：段间不等待、不检查取消（已开始的这份要送完）。
+                //    日常且设置了间隔（PaceBetweenSegments）：每段是一份/一个作业，送印后先等队列，再等待指定秒数。
                 var submitted = 0;
+                var drainTimedOut = false;
+                var paced = plan.PaceBetweenSegments;
                 for (var s = 0; s < plan.Segments.Count; s++)
                 {
                     var segment = plan.Segments[s];
@@ -238,6 +283,22 @@ public static class PrintEngine
 
                     if (!sent) break;
                     submitted++;
+
+                    if (paced)
+                    {
+                        var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                        if (!drainedThis)
+                        {
+                            drainTimedOut = true;
+                            if (s < plan.Segments.Count - 1) break;
+                        }
+                        if (s < plan.Segments.Count - 1 || hasLaterTasks)
+                        {
+                            progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                                $"间隔等待 {opt.IntervalSec}s…"));
+                            if (!SleepInterval(opt.IntervalSec, ct, watchdog)) break;
+                        }
+                    }
                 }
 
                 CloseDoc();
@@ -249,8 +310,8 @@ public static class PrintEngine
                     continue;
                 }
 
-                // 已送出的段仍需等队列排空，保持与下一行串行
-                var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                // 已送出的段仍需等队列排空，保持与下一行串行；设了间隔时每段后面已经等过队列。
+                var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
 
                 if (submitted == plan.Segments.Count)
                 {
@@ -265,9 +326,15 @@ public static class PrintEngine
                     failed++;
                     consecutiveFailures++;
                     var pageGrouped = task.Rule is { Mode: PrintMode.PageGroupedCover };
-                    var detail = plan.Segments.Count == 2 && submitted == 1
-                        ? (pageGrouped ? "封皮已送出，内容未送出" : "封面已送出，整份未送出")
-                        : $"已送出 {submitted}/{plan.Segments.Count} 段，后续未送";
+                    string detail;
+                    if (paced)
+                        detail = ct.IsCancellationRequested
+                            ? $"已送出 {submitted}/{plan.Segments.Count} 份，后续已按「停止」取消（请手动补打剩余份数）"
+                            : $"已送出 {submitted}/{plan.Segments.Count} 份，后续未送";
+                    else
+                        detail = plan.Segments.Count == 2 && submitted == 1
+                            ? (pageGrouped ? "封皮已送出，内容未送出" : "封面已送出，整份未送出")
+                            : $"已送出 {submitted}/{plan.Segments.Count} 段，后续未送";
                     if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                     if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
                     detail += "（请检查打印机/队列后手动补打）";
@@ -286,6 +353,257 @@ public static class PrintEngine
         }
 
         return new PrintSummary(ok, failed, skipped, total.Elapsed);
+    }
+
+    private sealed record TaskOutcome(JobState State, int Pages, TimeSpan Elapsed, string? Message);
+
+    /// <summary>
+    /// 表格（xlsx/xls）→ WPS 表格排版导出临时 PDF → PDF-XChange Editor 打印；
+    /// PDF → 直接由 PDF-XChange Editor 打印。设了间隔时每份单独调用；没设间隔时一次调用用多段 pages + 重复文件路径输出所有份。
+    /// </summary>
+    private static TaskOutcome RunNonWordTask(PrintTask task, PrintFileKind kind, PrintOptions opt,
+        IProgress<JobUpdate> progress, CancellationToken ct, bool hasLaterTasks)
+    {
+        var sw = Stopwatch.StartNew();
+        string? tempPdf = null;
+        var pdfPath = task.Path;
+        var pages = 0;
+        string? error = null;
+        using var idleWatchdog = new HangWatchdog(opt.HangSeconds);
+        idleWatchdog.Arm(new HashSet<int>(), canKill: false);
+        try
+        {
+            if (ct.IsCancellationRequested) return new TaskOutcome(JobState.Skipped, 0, sw.Elapsed, "已取消");
+            if (task.Rule is { SplitCover: true })
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "封面/内容分打和封皮按页分打目前只支持 docx 文档。");
+
+            progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, TimeSpan.Zero, "正在送印…"));
+            if (kind == PrintFileKind.Spreadsheet)
+            {
+                // 临时 PDF 用原表格文件名（放唯一子目录）：打印机/队列里显示的文档名是 sample.pdf 而不是随机 GUID。
+                var tempDir = Path.Combine(Path.GetTempPath(), "DocxPrint", Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempDir);
+                var stem = Path.GetFileNameWithoutExtension(task.Path);
+                if (stem.Length > 80) stem = stem[..80];
+                tempPdf = Path.Combine(tempDir, stem + ".pdf");
+                progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, sw.Elapsed, "正在排版表格…"));
+                if (!ExportSpreadsheetToPdf(task.Path, tempPdf, opt, ct, out error))
+                {
+                    if (ct.IsCancellationRequested) return new TaskOutcome(JobState.Skipped, 0, sw.Elapsed, "已取消");
+                    return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, error ?? "表格排版失败");
+                }
+                pdfPath = tempPdf;
+            }
+
+            if (!PdfPageCounter.TryGetPageCount(pdfPath, out pages, out var pageError))
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, pageError ?? "无法读取 PDF 页数");
+
+            if (opt.Copies < 1) return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "份数必须大于 0。");
+            var ranges = PrintPlanBuilder.ParsePageRanges(opt.Pages, pages, out var rangeError);
+            if (ranges is null)
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, rangeError ?? "页码范围无效");
+
+            var editor = PdfXChangeCli.FindEditorPath();
+            if (editor is null)
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "没有找到默认 PDF 工具 PDF-XChange Editor，无法打印 PDF/表格。");
+
+            progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
+            var paced = opt.IntervalSec > 0;
+            // 设了间隔：每份一次调用（pages 可带多段），等队列清空 + 间隔再送下一份。
+            // 没设间隔：一次调用用 pages 多段 + 重复文件路径参数输出所有份，避免每份都等 PDF 工具冷启动。
+            var jobCount = paced ? opt.Copies : 1;
+            var copiesPerJob = paced ? 1 : opt.Copies;
+            var submitted = 0;   // 已送出的作业数；不设间隔时 1 个作业包含所有份
+            var drainTimedOut = false;
+            for (var s = 0; s < jobCount; s++)
+            {
+                if (ct.IsCancellationRequested) break;
+                var sent = false;
+                for (var attempt = 1; attempt <= 2 && !sent; attempt++)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                        attempt == 1 ? "正在送印…" : "重试一次…"));
+                    var (ok, message, canceled) = RunPdfEditor(editor, pdfPath, opt, ranges, pages, copiesPerJob, ct, idleWatchdog);
+                    if (canceled) { error = "已取消"; break; }
+                    if (ok) sent = true;
+                    else error = message;
+                }
+                if (!sent) break;
+                submitted++;
+
+                if (paced)
+                {
+                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog);
+                    if (!drainedThis)
+                    {
+                        drainTimedOut = true;
+                        if (s < jobCount - 1) break;
+                    }
+                    if (s < jobCount - 1 || hasLaterTasks)
+                    {
+                        progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                            $"间隔等待 {opt.IntervalSec}s…"));
+                        if (!SleepInterval(opt.IntervalSec, ct, idleWatchdog)) break;
+                    }
+                }
+            }
+
+            if (submitted == 0)
+                return ct.IsCancellationRequested
+                    ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
+                    : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
+
+            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog);
+            if (submitted == jobCount)
+                return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
+                    drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
+
+            var detail = ct.IsCancellationRequested
+                ? $"已送出 {submitted}/{jobCount} 份，后续已按「停止」取消（请手动补打剩余份数）"
+                : $"已送出 {submitted}/{jobCount} 份，后续未送";
+            if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+            if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
+            detail += "（请检查打印机/队列后手动补打）";
+            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, detail);
+        }
+        catch (Exception ex)
+        {
+            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, ex.Message);
+        }
+        finally
+        {
+            if (tempPdf is not null)
+            {
+                try { File.Delete(tempPdf); } catch { }
+                try
+                {
+                    var dir = Path.GetDirectoryName(tempPdf);
+                    if (!string.IsNullOrEmpty(dir)) Directory.Delete(dir, recursive: false);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static (bool Ok, string? Error, bool Canceled) RunPdfEditor(string editorPath, string pdfPath, PrintOptions opt,
+        IReadOnlyList<PageRange> ranges, int pages, int copies, CancellationToken ct, HangWatchdog watchdog)
+    {
+        try
+        {
+            var psi = PdfXChangeCli.BuildStartInfo(editorPath, pdfPath, opt.PrinterName, pages, ranges, copies);
+            using var proc = new Process { StartInfo = psi };
+            if (!proc.Start()) return (false, "无法启动 PDF-XChange Editor。", false);
+            var timeoutMs = Math.Clamp(opt.TimeoutSec, 10, 60) * 1000;
+            var sw = Stopwatch.StartNew();
+            while (!proc.WaitForExit(100))
+            {
+                watchdog.Beat();
+                if (ct.IsCancellationRequested)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    return (false, "已取消", true);
+                }
+                if (sw.ElapsedMilliseconds > timeoutMs)
+                {
+                    try { proc.Kill(entireProcessTree: true); } catch { }
+                    return (false, $"PDF 工具超过 {timeoutMs / 1000}s 未完成打印。", false);
+                }
+            }
+            watchdog.Beat();
+            return proc.ExitCode == 0 ? (true, null, false) : (false, $"PDF 工具退出码 {proc.ExitCode}。", false);
+        }
+        catch (Exception ex)
+        {
+            return (false, "启动 PDF 打印失败：" + ex.Message, false);
+        }
+    }
+
+    /// <summary>
+    /// 表格打印第一步：用 WPS 表格（KET.Application）只读打开 xlsx/xls，ExportAsFixedFormat 导出临时 PDF。
+    /// 只启动本轮新建的 et.exe 并交给看门狗；用户已有的表格进程不会杀/不会退。
+    /// </summary>
+    private static bool ExportSpreadsheetToPdf(string xlsxPath, string outputPdf, PrintOptions opt, CancellationToken ct, out string? error)
+    {
+        error = null;
+        if (ct.IsCancellationRequested) { error = "已取消"; return false; }
+        var prog = Type.GetTypeFromProgID("KET.Application");
+        if (prog is null)
+        {
+            error = "没有找到 WPS 表格（KET.Application），无法打印表格。";
+            return false;
+        }
+        var before = SnapshotProcessPids("et");
+        dynamic? et = null;
+        dynamic? wb = null;
+        var owns = false;
+        using var wd = new HangWatchdog(opt.HangSeconds);
+        wd.Arm(new HashSet<int>(), canKill: false);
+        try
+        {
+            et = Activator.CreateInstance(prog)!;
+            try { et.Visible = false; } catch { }
+            try { et.DisplayAlerts = false; } catch { }
+            try { et.ScreenUpdating = false; } catch { }
+            try { et.AutomationSecurity = 3; } catch { } // msoAutomationSecurityForceDisable
+            var pids = SnapshotProcessPids("et").Where(id => !before.Contains(id)).ToHashSet();
+            int preExisting;
+            try { preExisting = (int)et.Workbooks.Count; } catch { preExisting = 1; }
+            owns = preExisting == 0 && pids.Count > 0;
+            wd.Arm(pids, canKill: pids.Count > 0);
+            wd.Beat();
+            try { File.Delete(outputPdf); } catch { }
+            wb = et.Workbooks.Open(xlsxPath, 0, true); // UpdateLinks=0, ReadOnly=true
+            wd.Beat();
+            wb.ExportAsFixedFormat(0, outputPdf);
+            wd.Beat();
+            var ok = File.Exists(outputPdf) && new FileInfo(outputPdf).Length > 0;
+            if (!ok) error = "WPS 表格导出分页 PDF 失败（没有生成文件）。";
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            error = wd.Fired
+                ? $"WPS 表格处理超过 {opt.HangSeconds}s 无响应，已强制终止。"
+                : "表格排版失败：" + ex.Message;
+            return false;
+        }
+        finally
+        {
+            wd.Disarm();
+            try { if (wb is not null) wb.Close(false); } catch { }
+            try { if (wb is not null) Marshal.FinalReleaseComObject((object)wb); } catch { }
+            try { if (owns && et is not null) et.Quit(); } catch { }
+            try { if (et is not null) Marshal.FinalReleaseComObject((object)et); } catch { }
+        }
+    }
+
+    private static bool SleepInterval(int seconds, CancellationToken ct, HangWatchdog watchdog)
+    {
+        if (seconds <= 0) return !ct.IsCancellationRequested;
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed.TotalSeconds < seconds)
+        {
+            watchdog.Beat();
+            if (ct.IsCancellationRequested) return false;
+            if (ct.WaitHandle.WaitOne(100)) return false;
+        }
+        return !ct.IsCancellationRequested;
+    }
+
+    private static HashSet<int> SnapshotProcessPids(string name)
+    {
+        var set = new HashSet<int>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName(name))
+            {
+                try { set.Add(p.Id); } catch { }
+                finally { p.Dispose(); }
+            }
+        }
+        catch { }
+        return set;
     }
 
     /// <summary>把抽象页码范围映射成 WPS PrintOut 的 Range / From / To。</summary>

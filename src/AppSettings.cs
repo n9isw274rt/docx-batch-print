@@ -12,6 +12,12 @@ public sealed class AppSettings
     /// <summary>日常整份打印的份数（顶部「份数」）。</summary>
     public int Copies { get; set; } = 1;
 
+    /// <summary>日常模式：每份/每个作业之间的等待秒数（0=不等待）。仅日常打印生效。</summary>
+    public int DailyIntervalSec { get; set; }
+
+    /// <summary>日常模式只打印指定页：如 "3"、"2-5"、"1,3,5-7"；空=整份。仅日常打印生效。</summary>
+    public string DailyPages { get; set; } = string.Empty;
+
     /// <summary>旧「封面/内容分打」模式：封皮份数（默认 4；第 1 页封皮，皮内穿插）。</summary>
     public int CoverCopies { get; set; } = 4;
 
@@ -85,7 +91,6 @@ public sealed class AppSettings
         catch { }
     }
 }
-
 
 
 

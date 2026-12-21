@@ -12,6 +12,8 @@ public sealed class MainForm : Form
 
     private ComboBox _cboPrinter = null!;
     private NumericUpDown _numCopies = null!;
+    private NumericUpDown _numInterval = null!;
+    private TextBox _txtPages = null!;
     private RadioButton _rbModeDaily = null!;
     private RadioButton _rbModeCover = null!;
     private RadioButton _rbModePage = null!;
@@ -26,6 +28,7 @@ public sealed class MainForm : Form
     private NumericUpDown _numPageCoverCopies = null!;
     private NumericUpDown _numPageContentCopies = null!;
     private PrintRule? _runRule;
+    private string _runDailyNote = string.Empty;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
     private TableLayoutPanel _splitGrid = null!;
@@ -378,7 +381,34 @@ public sealed class MainForm : Form
         };
         _numCopies.MouseWheel += OnCopiesWheel;
         _numCopies.AccessibleName = "份数";
-        _dailyParams = ParamFlow(ParamLabel("份数"), _numCopies, UnitLabel("份", 0));
+        _numInterval = new NumericUpDown
+        {
+            Anchor = AnchorStyles.Left,
+            Width = Sc(46),
+            Minimum = 0,
+            Maximum = 600,
+            Increment = 1,
+            Value = Math.Clamp(_cfg.DailyIntervalSec, 0, 600),
+            Margin = new Padding(0, 3, 4, 0),
+        };
+        _numInterval.MouseWheel += OnCopiesWheel;
+        _numInterval.AccessibleName = "每份间隔秒数";
+        _numInterval.ValueChanged += (_, _) => UpdateModeHint();
+        _txtPages = new TextBox
+        {
+            Anchor = AnchorStyles.Left,
+            Width = Sc(104),
+            Text = _cfg.DailyPages ?? string.Empty,
+            PlaceholderText = "如 1,3,5-7",
+            MaxLength = 80,
+            Margin = new Padding(0, 3, 0, 0),
+            AccessibleName = "打印页范围",
+        };
+        _txtPages.TextChanged += (_, _) => UpdateModeHint();
+        _dailyParams = ParamFlow(
+            ParamLabel("份数"), _numCopies, UnitLabel("份", 6),
+            ParamLabel("间隔"), _numInterval, UnitLabel("秒", 6),
+            ParamLabel("页范围"), _txtPages, UnitLabel("", 0));
 
         // 旧封面参数
         _numCoverCopies = new NumericUpDown
@@ -476,6 +506,8 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 1, 0, 0),
         };
         _modeHintTip = new ToolTip();
+        _modeHintTip.SetToolTip(_txtPages, "只打印指定页，如 3、2-5、1,3,5-7（留空=全部）。仅日常打印生效，对 docx/表格/PDF 都有效。");
+        _modeHintTip.SetToolTip(_numInterval, "每份/每个作业之间的等待秒数（0=不等待，最大 600）。仅日常打印生效；设了间隔后每份单独送印，等队列清空再等待。");
 
         settingsGrid.Controls.Add(lblMode, 0, 0);
         settingsGrid.Controls.Add(modeFlow, 1, 0);
@@ -527,7 +559,7 @@ public sealed class MainForm : Form
         // 位置由 PositionEmptyHint() 按表头实际高度算，见 LayoutColumns()。
         _lblEmpty = new Label
         {
-            Text = "把 docx 文件 / 文件夹拖到窗口任意位置\r\n\r\n（也可以双击这里选择文件）",
+            Text = "把 docx / xlsx / xls / pdf 文件或文件夹拖到窗口任意位置\r\n\r\n（也可以双击这里选择文件）",
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.Gray,
             BackColor = Color.White,
@@ -897,11 +929,14 @@ public sealed class MainForm : Form
     private void UpdateModeHint()
     {
         if (_lblModeHint is null) return;
+        var interval = _numInterval is null ? 0 : (int)_numInterval.Value;
+        var pagesText = (_txtPages?.Text ?? string.Empty).Trim();
+        var pagesHint = pagesText.Length == 0 ? "全部" : (pagesText.Length > 22 ? pagesText[..22] + "…" : pagesText);
         var text = SelectedModeIndex switch
         {
             1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
             2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
-            _ => "整份文档按当前份数打印。",
+            _ => $"间隔 {interval} 秒（每份/作业之间）；页范围：{pagesHint}（如 1,3,5-7，留空=全部）。",
         };
         _lblModeHint.Text = text;
         _modeHintTip?.SetToolTip(_lblModeHint, text);
@@ -970,7 +1005,7 @@ public sealed class MainForm : Form
             TextRenderer.MeasureText(text, _list.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + padding;
 
         var pages = Math.Max(Sc(38), new[] { "页数", "9999" }.Max(Measure));
-        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "正在送印…", "完成", "失败", "已取消" }.Max(Measure));
+        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "正在送印…", "正在排版表格…", "间隔等待 600s…", "完成", "失败", "已取消" }.Max(Measure));
         var elapsed = Math.Max(Sc(48), new[] { "耗时", "999.9s" }.Max(Measure));
 
         var name = Math.Max(Sc(120), total - pages - status - elapsed - Sc(6));
@@ -1520,7 +1555,7 @@ public sealed class MainForm : Form
         using var dlg = new OpenFileDialog
         {
             Multiselect = true,
-            Filter = "Word 文档 (*.docx;*.doc)|*.docx;*.doc|所有文件 (*.*)|*.*",
+            Filter = "支持的文档 (*.docx;*.doc;*.xlsx;*.xls;*.pdf)|*.docx;*.doc;*.xlsx;*.xls;*.pdf|Word 文档 (*.docx;*.doc)|*.docx;*.doc|Excel 表格 (*.xlsx;*.xls)|*.xlsx;*.xls|PDF 文档 (*.pdf)|*.pdf|所有文件 (*.*)|*.*",
             Title = "选择要打印的文档",
         };
         if (dlg.ShowDialog(this) == DialogResult.OK) AddPaths(dlg.FileNames);
@@ -1556,9 +1591,7 @@ public sealed class MainForm : Form
                     try
                     {
                         if (Path.GetFileName(f).StartsWith("~$", StringComparison.Ordinal)) continue;   // 临时文件
-                        var ext = Path.GetExtension(f);
-                        if (!ext.Equals(".docx", StringComparison.OrdinalIgnoreCase) &&
-                            !ext.Equals(".doc", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+                        if (!PrintFileKinds.TryGetKind(f, out _)) { skipped++; continue; }
 
                         var full = Path.GetFullPath(f);
                         if (_map.ContainsKey(full)) continue;
@@ -1586,8 +1619,8 @@ public sealed class MainForm : Form
 
         UpdateCounters();
         if (_sortColumn == 0) SortByFileName(_sortAscending);
-        if (added > 0) Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非 docx）" : string.Empty));
-        else if (skipped > 0) Log("[提示] 没找到 docx/doc 文件。");
+        if (added > 0) Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非支持格式）" : string.Empty));
+        else if (skipped > 0) Log("[提示] 没找到支持的文件（docx/doc/xlsx/xls/pdf）。");
     }
 
     private void RemoveSelected()
@@ -2065,6 +2098,8 @@ public sealed class MainForm : Form
         _btnPurge.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
+        _numInterval.Enabled = !running;
+        _txtPages.Enabled = !running;
         _rbModeDaily.Enabled = !running;
         _rbModeCover.Enabled = !running;
         _rbModePage.Enabled = !running;
@@ -2094,13 +2129,26 @@ public sealed class MainForm : Form
         var items = subset is { Count: > 0 }
             ? subset.ToList()
             : _list.Items.Cast<ListViewItem>().ToList();
-        if (items.Count == 0) { MessageBox.Show("列表是空的，先把 docx 拖进来。", "提示"); return; }
+        if (items.Count == 0) { MessageBox.Show("列表是空的，先把文件拖进来。", "提示"); return; }
 
         var printer = Selected;
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
 
         PrintRule? rule = null;
         var mode = SelectedModeIndex;
+        var pagesText = mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
+        var intervalSec = mode == 0 ? (int)_numInterval.Value : 0;
+        if (mode != 0 && items.Any(i => !PrintFileKinds.IsWord((string)i.Tag!)))
+        {
+            MessageBox.Show("封面/内容分打和封皮按页分打目前只支持 docx 文档。\r\n表格（xlsx/xls）和 PDF 请切换到「日常打印」。",
+                "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (mode == 0 && PrintPlanBuilder.ParsePageRanges(pagesText, 0, out var pageError) is null)
+        {
+            MessageBox.Show(pageError, "页范围", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         if (mode == 1)
         {
             var cover = (int)_numCoverCopies.Value;
@@ -2119,6 +2167,21 @@ public sealed class MainForm : Form
                 (int)_numPageCoverPages.Value,
                 (int)_numPageCoverCopies.Value,
                 (int)_numPageContentCopies.Value);
+        }
+
+        var hasNonWord = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k != PrintFileKind.Word);
+        if (hasNonWord && PdfXChangeCli.FindEditorPath() is null)
+        {
+            MessageBox.Show("没有找到默认 PDF 工具（PDF-XChange Editor），无法打印 PDF 和表格（xlsx/xls）。",
+                "缺少 PDF 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k == PrintFileKind.Spreadsheet) &&
+            Type.GetTypeFromProgID("KET.Application") is null)
+        {
+            MessageBox.Show("没有找到 WPS 表格（KET.Application），无法打印 xlsx/xls 表格。",
+                "缺少表格组件", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
         }
 
         if (printer.IsOffline &&
@@ -2142,12 +2205,20 @@ public sealed class MainForm : Form
         }
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
-        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, string.Empty, _cfg.TimeoutSec, _cfg.HangSeconds);
+        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText, _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec);
 
         _counted.Clear();
         _runTotal = tasks.Count;
         _runDone = 0;
         _runRule = rule;
+        _runDailyNote = rule is null && (pagesText.Length > 0 || intervalSec > 0)
+            ? string.Join("，", new[]
+            {
+                $"共 {(int)_numCopies.Value} 份",
+                pagesText.Length > 0 ? $"页范围 {pagesText}" : null,
+                intervalSec > 0 ? $"间隔 {intervalSec} 秒/份" : null,
+            }.Where(x => x is not null))
+            : string.Empty;
         _bar.Maximum = Math.Max(1, _runTotal);
         _bar.Value = 0;
         _lblProgress.Text = $"0 / {_runTotal}";
@@ -2162,7 +2233,13 @@ public sealed class MainForm : Form
         else if (rule is { SplitCover: true })
             Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封面/内容：封皮 {rule.CoverCopies} 份、内容 {rule.ContentCopies} 份）");
         else
-            Log($"开始打印 {tasks.Count} 份 → {printer.Name}（份数 {(int)_numCopies.Value}）");
+        {
+            var extras = new List<string>();
+            if (intervalSec > 0) extras.Add($"间隔 {intervalSec} 秒/份");
+            if (pagesText.Length > 0) extras.Add($"页范围 {pagesText}");
+            Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（份数 {(int)_numCopies.Value}" +
+                (extras.Count > 0 ? "，" + string.Join("，", extras) : string.Empty) + "）");
+        }
 
         var progress = new Progress<JobUpdate>(OnJobUpdate);
         try
@@ -2233,6 +2310,8 @@ public sealed class MainForm : Form
                 item.SubItems[2].Text = "完成";
                 item.ForeColor = string.IsNullOrEmpty(u.Message) ? SystemColors.ControlText : Color.FromArgb(180, 95, 0);
                 var planNote = CoverPlanNote(u.PageCount);
+                if (planNote is null && _runRule is null && _runDailyNote.Length > 0)
+                    planNote = _runDailyNote;
                 if (planNote is not null)
                 {
                     item.ToolTipText = path + "\r\n" + planNote +
@@ -2397,6 +2476,8 @@ public sealed class MainForm : Form
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
         _cfg.PrintMode = SelectedModeIndex;
         _cfg.Copies = (int)_numCopies.Value;
+        _cfg.DailyIntervalSec = (int)_numInterval.Value;
+        _cfg.DailyPages = (_txtPages.Text ?? string.Empty).Trim();
         _cfg.CoverCopies = (int)_numCoverCopies.Value;
         _cfg.ContentCopies = (int)_numContentCopies.Value;
         _cfg.PageCoverPages = (int)_numPageCoverPages.Value;
@@ -2485,14 +2566,6 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
-
-
-
-
-
-
-
-
 
 
 

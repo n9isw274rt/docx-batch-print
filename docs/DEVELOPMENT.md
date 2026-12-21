@@ -9,7 +9,9 @@ src/
 ├─ Program.cs      入口：单实例互斥、DPI 设置、全局异常处理、--selftest 与更新器模式
 ├─ MainForm.cs     界面（纯代码构建，无 designer 文件）
 ├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打、封皮按页分打（纯逻辑，可单测）
-├─ PrintEngine.cs  打印引擎：STA 线程、WPS COM 调用、分段送印、卡死看门狗
+├─ PrintEngine.cs  打印引擎：STA 线程、WPS 文字/表格 COM、PDF-XChange CLI、分段送印、看门狗
+├─ PrintFileKinds.cs 按扩展名识别 Word / 表格 / PDF（docx/doc、xlsx/xls、pdf）
+├─ PdfSupport.cs   PDF 页数轻量解析（含 ObjStm 解压）、默认 PDF 工具定位与命令行参数
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列；后台状态位映射
 ├─ PrinterStatus.cs 打印机状态探测：PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析、串行编排 IPP/SNMP/PJL
 ├─ PrinterNetStatus.cs IPP / SNMP Printer MIB 只读探测、状态合成（可打印/不可打印、耗材、纸盒、告警）
@@ -36,11 +38,11 @@ UI 线程 ──创建──▶ STA 线程（PrintEngine.RunCore）
 
 三条约定，违反会直接导致故障：
 
-1. WPS 的 COM 对象只能在 STA 线程上使用。`Task.Run` 使用 MTA 线程池，
+1. WPS 的 COM 对象（文字 `KWPS.Application`、表格 `KET.Application`）只能在 STA 线程上使用。`Task.Run` 使用 MTA 线程池，
    在其中创建 COM 实例会抛出异常，因此引擎显式创建 STA 线程。
 2. UI 线程不执行阻塞操作：不调用 COM、不查询打印机状态、不读写大文件。
    打印机状态探测放在 `Task.Run` 中，完成后经 `PostToUi()` 回到 UI 线程。
-3. 取消操作表示“不再提交新任务”，当前文档仍会送出，以免在打印机中留下半份作业。
+3. 取消操作表示“不再提交新任务”，已经送出的作业不撤销。日常设置了间隔时，取消会在等待间隔/下次提交前生效，尚未送出的份数不再提交并在行上说明已送出多少份；未设间隔和封面模式仍在文件边界生效，以免在同一份中间停下。
 
 ## 完成判定
 
@@ -62,10 +64,11 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 此时 `Documents.Open` / `PrintOut` 不会返回，也无法安全中断。
 
 `HangWatchdog` 的处理方式：超过 `HangSeconds`（默认 120 秒）无心跳，即结束
-**本程序启动的** `wps.exe` 进程，使 COM 调用抛出异常，随后重建实例并重试该文档。
+**本程序启动的** `wps.exe`（Word）或 `et.exe`（表格）进程，使 COM 调用抛出异常，随后重建/重试该文档。
 
 仅在实例由本程序创建时执行（启动时依据 `Documents.Count == 0` 判断）。
 若连接的是用户正在使用的 WPS 实例，看门狗不会终止进程，只记录日志。
+表格每个文件单独只读打开、导出临时 PDF 后关闭，只杀本轮新增的 `et.exe` PID，不退出用户已有的表格实例。
 
 ## 清空队列的权限
 
@@ -86,6 +89,61 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 封面模式日志/tooltip：`封皮 P + 内容 N×(L-1) = 实际页数`；列表页数列仍是逻辑页数。
 - 测试：`tests/DocxPrint.Tests/PrintPlanTests.cs`；Phase 0 实测记录见设计文档 6.4；真实打印机单面物理顺序仍需真机验证（Xerox 离线时不得拿 priPrinter/PDF 冒充）。
 
+## 日常打印：间隔与页范围（2026-12-21）
+
+### 参数与持久化
+
+- 顶部「打印设置」的日常参数行：`份数 [份] 间隔 [秒] 页范围 [文本框]`（同一 `_dailyParams` FlowLayout）。间隔 `NumericUpDown` 0–600、默认 0；页范围 `TextBox` 留空全部，placeholder `如 1,3,5-7`，悬停有完整说明。只属于日常，切换封面模式时整行隐藏；打印中由 `SetRunningUi` 禁用。
+- `AppSettings.DailyIntervalSec`（int，默认 0）与 `DailyPages`（string，默认空）：`SaveSettings` 保存，启动读取时 `Math.Clamp(0,600)` 与 `?? string.Empty`；旧配置缺字段仍默认 0/空。
+- 日常提示行显示 `间隔 X 秒（每份/作业之间）；页范围：…`；开始前 `ParsePageRanges(..., totalPages:0)` 只校语法并弹框；真实页数在打开文档或读取 PDF 后校验，越界按该文件失败（不启动整批）。`StartPrintingAsync` 把 `Pages`/`IntervalSec` 只放入日常的 `PrintOptions`；日志/完成提示用 `_runDailyNote` 记录份数、页范围、间隔。
+
+### 页范围解析
+
+- `PrintPlanBuilder.ParsePageRanges(text,totalPages,out error)`：空/空白 → `[All]`；支持 `3`、`2-5`、`1,3,5-7`；兼容全角逗号/顿号/分号、全角波浪线/破折号、空格/全角空格；逐段校验正整数、`to >= from`、`to <= totalPages`（totalPages=0 只校语法与下限）。结果按页码升序，重叠/相邻范围合并（`1-3,4-5`→`1-5`，`3,1-2,5~6`→`1-3,5-6`），重复页码去重。
+- 解析失败的提示包含原输入与示例；`1,,3`、`1,`、`-3`、`1-2-3`、`5-2`、`0`、`abc` 等均拒绝。`DailyFeaturesTests` 覆盖解析、合并、非法与越界。
+- Word 通过 `PrintSegment.PageRange` → WPS `PrintOut` 的 `Range=3 + From/To`；多段按每份内升序重复。未设间隔且只有一个连续范围时仍一个 `PrintSegment`、`Copies=N`；多段或设了间隔时 `Build` 展开成每份/每段 `Copies=1`（`PaceBetweenSegments` 为 `IntervalSec>0`）。`perCopyJobs` 重载保留给纯逻辑/测试；表格/PDF 在引擎里按 PDF 工具能力单独分组。
+
+### 间隔语义与停止
+
+- `IntervalSec=0`：保持原行为，一次 `PrintOut` 送完全部份数（连续范围）或按多段顺序送。
+- `IntervalSec>0`（Word）：`PrintPlanBuilder.Build(..., intervalSec, perCopyJobs:false)` 展开为 `份数 × 连续页范围` 个 `Copies=1` 段；每段 `PrintOut` 后 `WaitDrain`（整台本机队列清空 + 2.5s 宽限），再 `SleepInterval`（每 100ms 检查 ct，已送出作业不取消）等待 N 秒才送下一段。最后一份/最后一个文件的最后一段后不再等。`WaitDrain` 提前超时：非最后一段不再继续堆作业，标部分失败；最后一段超时保持原“完成但带警告”。
+- 表格/PDF：`RunNonWordTask` 按 PDF 工具能力分组。`IntervalSec>0` 时每份一次调用（`pages` 可多段），调后 `WaitDrain` + `SleepInterval`；因此间隔是“每份/每个作业之间”，不是每个连续范围之间。`IntervalSec=0` 时 `PDFXEdit` 一次调用用 `pages=1,3,5-7` 且同一文件路径重复 `Copies` 次，仍输出每份按页升序的结果，避免每份各启一次冷启动。整份/单范围时也没有 `copies` 参数。
+- 取消：`CancellationToken` 在 `WaitDrain`/`RunPdfEditor` 进程等待/`SleepInterval` 中都会检查；当前已送出的份不撤销。设间隔时在间隔处中断，行标 `失败` 并写明 `已送出 x/y 份，后续已按「停止」取消（请手动补打剩余份数）`；未设间隔/封面模式仍不在段间查取消（已开始的这份要送完）。不自动重打整行。
+
+## 表格与 PDF（2026-12-21）
+
+### 文件类型与界面
+
+- `PrintFileKinds` 只认 `.docx/.doc`（Word）、`.xlsx/.xls`（Spreadsheet）、`.pdf`（Pdf）；不支持 CSV 等。`AddPaths`/拖放/`OpenFileDialog`/`--selftest` 共用该判断；`~$` 临时文件继续跳过。
+- 封面/内容分打、封皮按页分打只支持 Word：开始前检查所选行，混有表格/PDF 时弹框提示切回日常并中止；引擎防御性再判一次。日常页范围对三种类型都可用。
+- 开始前提示：有非 Word 时若 `PdfXChangeCli.FindEditorPath()` 为空 → 提示缺少默认 PDF 工具；有表格时若 `KET.Application` 未注册 → 提示缺少 WPS 表格。空列表/空提示/日志文案统一为 `docx / xlsx / xls / pdf`。
+
+### 表格：WPS 表格只读排版导出
+
+- `RunNonWordTask` 对 Spreadsheet 先调 `ExportSpreadsheetToPdf`：快照 `et.exe` PID → `Activator.CreateInstance(Type.GetTypeFromProgID("KET.Application"))` → `Visible=false`、`DisplayAlerts=false`、`ScreenUpdating=false`、`AutomationSecurity=3` → `Workbooks.Open(path,0,true)` 只读 → `wb.ExportAsFixedFormat(0,tempPdf)` → `Close(false)`，仅当 `preExisting==0 && 本轮新增 PID >0` 才 `Quit`。
+- 临时路径 `%TEMP%\DocxPrint\<guid>\<原文件名 stem>.pdf`：让 priPrinter/队列显示 `sample.pdf` 而不是 GUID；`finally` 删除文件和空目录。`out`/`tests` 不依赖它。
+- 看门狗：每次导出创建独立 `HangWatchdog(opt.HangSeconds)`，Arm 本轮新增 ET PID；COM 卡住时杀本轮 ET 并让该表失败（不重启重试），取消不杀用户已有 ET。导出完成后打印临时 PDF 走与 PDF 相同的 `RunPdfEditor`（份数/页范围/间隔一致）。
+- 已实测：`KET.Application` 12.0 打开本机 sample.xlsx，`PageSetup.Pages.Count=3`，`ExportAsFixedFormat(0, out.pdf)` 生成 3 页 PDF（与打印页一致）；直接 `PrintOut` 曾验证可打印，但打印机切换需 `NeXX` 别名且不统一，最终未采用。
+
+### PDF：默认 PDF-XChange Editor 命令行
+
+- 默认 `.pdf` 程序由用户本机 UserChoice 指定为 `Applications\PDFXEdit.exe`（`D:\Program Files\PDFEditor\PDFXEdit.exe`，10.7.1.399）。`PdfXChangeCli.FindEditorPath()` 先检查 UserChoice 的 ProgId open command，确认 `PDFXEdit.exe` 后取 exe；再查 `App Paths\PDFXEdit.exe` 与常见目录。不是 PDF-XChange Editor 的默认工具或未安装时返回空，由界面/引擎失败提示。
+- 实测可用命令（作为单个原始参数字符串）：
+  `/print:default=no;showui=no;printer="<打印机名>";pages=<范围> "<文件>" ["<文件>" ...]`
+  **必须带 `default=no;showui=no`**；否则 printer/pages 被静默忽略（进程退出 0、没有作业，且可能落到默认打印机，危险）。**打印机名/路径含空格或中文时，必须给 `ProcessStartInfo.Arguments` 原生字符串并加双引号**；用 `ArgumentList` 后 PDFXEdit 会把 `\"` 当字面量，同样退出 0 但不打印（已用临时 `ZZ PDF Test Queue` 与中文 Xerox 名实测）。`pages` 支持 `1,3,5-7` 逗号多段；同一文件路径重复 N 次可一次调用输出 N 份。
+- `RunPdfEditor`：`CreateNoWindow=true`、`UseShellExecute=false`、无 `ArgumentList`；等待退出并 `Beat()`，超时 10–60 秒或取消时 kill 该进程树；退出码非 0 视为失败并重试一次。每个进程约 4.5 秒冷启动（本机），属于正常。
+- 页数：`PdfPageCounter.TryGetPageCount` 读入字节，正则统计 `/Type /Page`（排除 `/Pages`），并扫描流字典含 `/Type /ObjStm` 与 `/FlateDecode` 的流，用 `ZLibStream` 解压后统计压缩对象里的页对象（裁掉 endstream 前换行）；读数为 0/异常/读文件失败 → 错误提示。`DailyFeaturesTests` 覆盖未压缩、压缩 ObjStm 和垃圾输入。
+- 未采用路线：.NET 8 WinRT `Windows.Data.Pdf` 在本机激活报 `REGDB_E_CLASSNOTREG`（PowerShell 5.1 也报未注册），未加任何 NuGet/渲染库；Windows 默认 PDF 之外的工具不支持。
+
+### 实测记录（2026-12-21，本机 Windows 10 / WPS 11.x + ET 12.0 / PDF-XChange Editor 10.7）
+
+- 安全边界：测试前备份 `%LOCALAPPDATA%\DocxPrint\settings.json` 并临时把默认打印机切到 `priPrinter` 兜底，结束后恢复原设置与原默认打印机（HP）；真实 Xerox 离线且保留用户已有作业 #48（签证预算…），只移除自己提交的测试作业。
+- PDF：sample.pdf（3 页）`copies=2, pages=1,3, interval=0` 经一次 PDFXEdit 调用输出 4 页，顺序为 `1,3,1,3`；`interval=2` 时两次调用各 2 页，中间约等 2 秒。带空格/中文的打印机名 `Xerox GPD PCL6 V5.1009.1.0 资料室` 用原生 Arguments 正确把 1 页第 2 页排入离线 Xerox 队列（之后只取消该测试作业）；`ArgumentList` 版本无作业。
+- 表格：sample.xlsx（3 页）`pages=2` 只输出第 2 页（items 30–59），`copies=2, pages=1,3` 输出 4 页（每份 1、3 页），队列显示 `sample.pdf`，临时目录无残留；混合批次 PDF→xlsx→docx 顺序与间隔均正确。
+- Word：sample.docx（3 页）`copies=2, pages=1,3, interval=2` 展开 4 段，输出 4 个作业共 4 页，间隔约 2 秒；混合批次中只有遇到 Word 才启动 WPS 文字。
+- 真实 GUI：在 880×520 主界面填入间隔 1、页范围 1，启动含 sample.pdf / sample.xlsx / sample.docx 的批次（默认打印机 priPrinter），列表三行均“完成”，日志 `开始打印 3 个文件 → priPrinter（份数 1，间隔 1 秒/份，页范围 1）`、用时约 15s；关闭后设置中 `DailyIntervalSec=1`、`DailyPages=1` 持久化。测试前/后已恢复用户原设置。非法 `1,9` 对 3 页 PDF 在送印前报 “页码范围超出文档页数（共 3 页）”。
+- 未验证/边界：真实 Xerox 物理出纸与单双面、表格复杂工作簿/图片图表逐页效果、加密 PDF、其他 WPS/PDF 版本；`Windows.Data.Pdf` 本机不可用。
+
 ## 封皮按页分打（多页封皮）
 
 「打印设置」里的第三种打印方式，与旧封面模式并存；独立参数、独立持久化（`PageCoverPages=3`、`PageCoverCopies=4`、`PageContentCopies=1`）。历史设计记录见 `docs/design/page-grouped-cover.md`（UI 描述为当时设计，规则仍有效；当前 UI 见上节）。
@@ -101,13 +159,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 共享打印机与打印队列
 
-当前实现把每个文件作为一个 WPS `PrintOut` 作业送进本机 spooler，`WaitDrain` 只轮询本机队列是否为空：
+当前实现把每个文件按类型交给 WPS `PrintOut`（Word）或 PDF-XChange Editor 命令行（PDF/表格）送进本机 spooler；`WaitDrain` 只轮询本机队列是否为空。日常设了间隔时每份/每个作业单独送印并等待，未设间隔时仍按文件（或 PDF 一次调用多份）送印：
 
 - **“完成”的边界**：`PrintOut` 返回 + 本机队列空（或超时警告）；直连 TCP/IP 网络打印机时，本机队列清空通常只代表作业已交给打印机，不代表纸张已经打完。
 - **本机 vs 他机**：本机其他程序/用户的作业会进入同一本地队列，`WaitDrain` 会等整个队列；其他电脑直接发给同一台网络打印机的作业本机看不到，可能在打印机内部插到我们的作业/两段之间。
 - **不做的改进**（用户已确认，见 README/AGENTS）：开始前队列提示、job 级追踪、批量连续提交、独占/暂停打印机、单作业合并、修改“完成”/“清空打印队列”文案或加确认。
 - **封面/内容分打**：两段连续提交、最后只等一次队列；仍不保证外部作业不插入；严格连续需专用打印机/错峰。
-- `停止` 只停止后续提交，已进入队列的作业仍会打印；`清空打印队列` 只清本机队列，管理员权限下可能清掉本机其他人的作业。
+- `停止` 只停止后续提交，已进入队列的作业仍会打印；日常设了间隔时在间隔处中断尚未送出的份数/文件，已送出的作业仍打印；`清空打印队列` 只清本机队列，管理员权限下可能清掉本机其他人的作业。
 
 ## 自动更新
 
@@ -266,7 +324,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、页码范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`PrinterNetStatus` 的 IPP 解析与状态合成（可打印/不可打印、耗材/纸盒/告警），`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、单页范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`PrinterNetStatus` 的 IPP 解析与状态合成（可打印/不可打印、耗材/纸盒/告警），`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆；`DailyFeaturesTests` 覆盖文件类型识别、日常设置往返/旧配置默认、多段页范围（全角、排序、合并、非法/越界、空=全部）、多范围/多份/间隔/`perCopyJobs` 计划展开、PDF 页数解析（未压缩页对象、Flate 压缩 ObjStm、垃圾输入）、PDFXEdit 原生参数串与多段/多份重复路径。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布自动化
 
@@ -287,10 +345,13 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
 无界面执行完整链路，退出码 0 表示全部成功。修改打印相关代码后建议先运行自检。
 
+`--selftest` 的文件夹现在识别 `.docx/.doc/.xlsx/.xls/.pdf`（此前仅 Word），仍把 `[份数] [页码范围]` 传给 `PrintOptions`（不传间隔，默认 0）；页码同样支持 `3`、`2-5`、`1,3,5-7`。GUI 外的引擎/混合批次/间隔验证可用临时 `out\EngineProbe`（不入库），最终以真实界面/队列观察为准。
+
 ## 设计取舍
 
 - 不使用 `System.Printing`：.NET 5+ 已移除该类库，改为直接调用 winspool，也不引入 WMI
 - 不引入第三方 NuGet 包：保持零依赖，构建快、供应链简单
+- PDF 不引入渲染库：Windows 自带 WinRT PDF 在本机不可用（`REGDB_E_CLASSNOTREG`），改用电脑默认的 PDF-XChange Editor 命令行；表格用 WPS 表格导出分页 PDF 后复用同一打印链路
 - 不做静默自动安装：自动下载可选（默认开），但替换/重启必须由用户在更新弹窗点「立即更新并重启」；先下载到临时目录、由独立进程完成覆盖
 - 不实现打印预览：WPS 自带预览，工具无需重复实现
 - 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题
