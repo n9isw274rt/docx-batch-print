@@ -6,7 +6,7 @@
 
 ```
 src/
-├─ Program.cs      入口：单实例互斥、DPI 设置、全局异常处理、--selftest 与更新器模式
+├─ Program.cs      入口：DPI 设置、全局异常处理、--selftest 与更新器模式（不限制多开）
 ├─ MainForm.cs     界面（纯代码构建，无 designer 文件）
 ├─ PrintPlan.cs    打印规则/分段计划：日常整份、封面/内容分打、封皮按页分打（纯逻辑，可单测）
 ├─ PrintEngine.cs  打印引擎：STA 线程、WPS 文字/表格 COM、PDF-XChange CLI、分段送印、看门狗
@@ -44,6 +44,12 @@ UI 线程 ──创建──▶ STA 线程（PrintEngine.RunCore）
 2. UI 线程不执行阻塞操作：不调用 COM、不查询打印机状态、不读写大文件。
    打印机状态探测放在 `Task.Run` 中，完成后经 `PostToUi()` 回到 UI 线程。
 3. 取消操作表示“不再提交新任务”，已经送出的作业不撤销。日常设置了间隔时，取消会在等待间隔/下次提交前生效，尚未送出的份数不再提交并在行上说明已送出多少份；未设间隔和封面模式仍在文件边界生效，以免在同一份中间停下。
+
+## 多实例（2026-12-21）
+
+- 用户明确要求移除整个禁止多开逻辑：`Program.Main` 不再创建 `Local\DocxPrint.SingleInstance` Mutex，也不再弹“已经在运行”提示；直接进入正常启动。`--selftest` / `--apply-update` 分支仍在界面启动前执行，`UpdateInstaller` 的旧进程等待逻辑不变。
+- 多个主程序实例各自有文件列表、打印任务和取消令牌；共享同一份 `%LOCALAPPDATA%\DocxPrint` 配置/日志目录及本机打印队列，后保存的设置会覆盖先保存的值。不要重新引入单实例互斥或重复启动提示。
+- 验证：同一 Release exe 连续启动两个实例（各自带不同启动文件），两个进程都保持运行且分别有主窗口；旧版第二个实例会弹“已经在运行”并退出。关闭实例后恢复测试前配置。`Program` 中已无 Mutex/SingleInstance 引用。
 
 ## 完成判定
 
@@ -301,7 +307,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 - `AboutForm`：图标/名称/版本、说明与免责声明、运行环境（系统 / .NET / WPS / 程序目录 / 数据目录）、链接行、状态行、复制诊断/检查更新/关闭。`检查更新…` 通过 `CheckUpdateRequested` 关闭后调主窗口 `OpenUpdateDialog()`，不复用/复制更新逻辑。
 - `AppDiagnostics`：只读 `KWPS.Application` 注册与 `HKCU/HKLM\Software\Kingsoft\Office\6.0\Common` 版本的 `WPS` 状态；不创建 WPS COM、不枚举打印机；诊断文本不含文档内容/文件名/打印机列表。
-- 产品名统一 `AppInfo.DisplayName`（文印助手）；单实例提示已从旧名改为 `AppInfo.DisplayName`。
+- 产品名统一 `AppInfo.DisplayName`（文印助手）。
 - 验证：真实窗口截图、复制诊断（剪贴板内容）、检查更新关闭 About 后底部显示“已是最新版本”；`docs/screenshot-about.png`。
 
 设计约束：

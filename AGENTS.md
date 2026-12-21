@@ -18,6 +18,8 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1           # 无界面打
 
 当前版本：`src\DocxPrint.csproj` 的 `<Version>` / 最新 tag。配置与日志：`%LOCALAPPDATA%\DocxPrint\{settings.json,logs\}`，不写注册表。
 
+**允许多开（用户明确要求）**：不要重新引入进程级 `Mutex`、单实例检查或“已经在运行”提示；`Program.Main` 直接创建主窗口。`--selftest` / `--apply-update` 分支保持先于界面启动执行。
+
 **发版（用户明确确认后）**：统一 `tools\release.ps1`，两套流程见 CONTRIBUTING：
 
 ```powershell

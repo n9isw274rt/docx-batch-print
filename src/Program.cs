@@ -16,7 +16,7 @@ internal static class Program
             return;
         }
 
-        // 更新器模式：等旧进程退出后覆盖文件并重启（不建窗口，必须在单实例检查之前）
+        // 更新器模式：等旧进程退出后覆盖文件并重启（不建窗口）
         if (args.Length > 0 && args[0].Equals(UpdateInstaller.ApplyFlag, StringComparison.OrdinalIgnoreCase))
         {
             Environment.Exit(UpdateInstaller.Apply(args));
@@ -36,14 +36,6 @@ internal static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => ReportFatal(e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => ReportFatal(e.ExceptionObject as Exception);
-
-        using var mutex = new Mutex(true, @"Local\DocxPrint.SingleInstance", out var isFirst);
-        if (!isFirst)
-        {
-            MessageBox.Show($"「{AppInfo.DisplayName}」已经在运行了，别开两个抢打印机。", "提示",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
 
         // 后台清理旧的更新临时目录（旧版遗留的整目录副本立即清掉，新版的保留一天）。
         // 延迟执行，避免和刚刚完成替换、尚未退出的更新器抢文件；失败时下次启动再试。
@@ -128,5 +120,4 @@ internal static class Program
         }
     }
 }
-
 
