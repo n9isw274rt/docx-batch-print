@@ -358,14 +358,16 @@ public static class PrintEngine
     private sealed record TaskOutcome(JobState State, int Pages, TimeSpan Elapsed, string? Message);
 
     /// <summary>
-    /// 表格（xlsx/xls）→ WPS 表格排版导出临时 PDF → PDF-XChange Editor 打印；
-    /// PDF → 直接由 PDF-XChange Editor 打印。设了间隔时每份单独调用；没设间隔时一次调用用多段 pages + 重复文件路径输出所有份。
+    /// 表格（xlsx/xls）走 WPS 表格直接 PrintOut；PDF 走默认 PDF-XChange Editor。
+    /// 这里处理 PDF：设了间隔时每份单独调用；没设间隔时一次调用用多段 pages + 重复文件路径输出所有份。
     /// </summary>
     private static TaskOutcome RunNonWordTask(PrintTask task, PrintFileKind kind, PrintOptions opt,
         IProgress<JobUpdate> progress, CancellationToken ct, bool hasLaterTasks)
     {
+        if (kind == PrintFileKind.Spreadsheet)
+            return RunSpreadsheetTask(task, opt, progress, ct, hasLaterTasks);
+
         var sw = Stopwatch.StartNew();
-        string? tempPdf = null;
         var pdfPath = task.Path;
         var pages = 0;
         string? error = null;
@@ -378,22 +380,6 @@ public static class PrintEngine
                 return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "封面/内容分打和封皮按页分打目前只支持 docx 文档。");
 
             progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, TimeSpan.Zero, "正在送印…"));
-            if (kind == PrintFileKind.Spreadsheet)
-            {
-                // 临时 PDF 用原表格文件名（放唯一子目录）：打印机/队列里显示的文档名是 sample.pdf 而不是随机 GUID。
-                var tempDir = Path.Combine(Path.GetTempPath(), "DocxPrint", Guid.NewGuid().ToString("N"));
-                Directory.CreateDirectory(tempDir);
-                var stem = Path.GetFileNameWithoutExtension(task.Path);
-                if (stem.Length > 80) stem = stem[..80];
-                tempPdf = Path.Combine(tempDir, stem + ".pdf");
-                progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, sw.Elapsed, "正在排版表格…"));
-                if (!ExportSpreadsheetToPdf(task.Path, tempPdf, opt, ct, out error))
-                {
-                    if (ct.IsCancellationRequested) return new TaskOutcome(JobState.Skipped, 0, sw.Elapsed, "已取消");
-                    return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, error ?? "表格排版失败");
-                }
-                pdfPath = tempPdf;
-            }
 
             if (!PdfPageCounter.TryGetPageCount(pdfPath, out pages, out var pageError))
                 return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, pageError ?? "无法读取 PDF 页数");
@@ -405,7 +391,7 @@ public static class PrintEngine
 
             var editor = PdfXChangeCli.FindEditorPath();
             if (editor is null)
-                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "没有找到默认 PDF 工具 PDF-XChange Editor，无法打印 PDF/表格。");
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "没有找到默认 PDF 工具 PDF-XChange Editor，无法打印 PDF。");
 
             progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
             var paced = opt.IntervalSec > 0;
@@ -471,19 +457,6 @@ public static class PrintEngine
         {
             return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, ex.Message);
         }
-        finally
-        {
-            if (tempPdf is not null)
-            {
-                try { File.Delete(tempPdf); } catch { }
-                try
-                {
-                    var dir = Path.GetDirectoryName(tempPdf);
-                    if (!string.IsNullOrEmpty(dir)) Directory.Delete(dir, recursive: false);
-                }
-                catch { }
-            }
-        }
     }
 
     private static (bool Ok, string? Error, bool Canceled) RunPdfEditor(string editorPath, string pdfPath, PrintOptions opt,
@@ -520,27 +493,36 @@ public static class PrintEngine
     }
 
     /// <summary>
-    /// 表格打印第一步：用 WPS 表格（KET.Application）只读打开 xlsx/xls，ExportAsFixedFormat 导出临时 PDF。
-    /// 只启动本轮新建的 et.exe 并交给看门狗；用户已有的表格进程不会杀/不会退。
+    /// Excel（xlsx/xls）直接打印：WPS 表格只读打开 → 设置 ActivePrinter 的 NeXX 别名 → 按工作表序号整表 Worksheet.PrintOut。
+    /// 表格不计物理打印页：页范围=工作表序号，列表页数列显示工作表数；每份内按所选工作表升序打印。
+    /// 重点：ET 的 Copies 参数在 priPrinter 上实测只出一份，因此每份/每张工作表都是一次 Copies=1 的 PrintOut，
+    /// 且显式 From=1 To=该表 PageSetup.Pages.Count（仅内部使用）+ 显式 ActivePrinter，避免纸张/份数异常。
     /// </summary>
-    private static bool ExportSpreadsheetToPdf(string xlsxPath, string outputPdf, PrintOptions opt, CancellationToken ct, out string? error)
+    private static TaskOutcome RunSpreadsheetTask(PrintTask task, PrintOptions opt,
+        IProgress<JobUpdate> progress, CancellationToken ct, bool hasLaterTasks)
     {
-        error = null;
-        if (ct.IsCancellationRequested) { error = "已取消"; return false; }
-        var prog = Type.GetTypeFromProgID("KET.Application");
-        if (prog is null)
-        {
-            error = "没有找到 WPS 表格（KET.Application），无法打印表格。";
-            return false;
-        }
-        var before = SnapshotProcessPids("et");
+        var sw = Stopwatch.StartNew();
+        var pages = 0;
+        string? error = null;
+        using var wd = new HangWatchdog(opt.HangSeconds);
+        wd.Arm(new HashSet<int>(), canKill: false);
         dynamic? et = null;
         dynamic? wb = null;
         var owns = false;
-        using var wd = new HangWatchdog(opt.HangSeconds);
-        wd.Arm(new HashSet<int>(), canKill: false);
         try
         {
+            if (ct.IsCancellationRequested) return new TaskOutcome(JobState.Skipped, 0, sw.Elapsed, "已取消");
+            if (task.Rule is { SplitCover: true })
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "封面/内容分打和封皮按页分打目前只支持 docx 文档。");
+
+            var prog = Type.GetTypeFromProgID("KET.Application");
+            if (prog is null)
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "没有找到 WPS 表格（KET.Application），无法打印表格。");
+            if (!WpsSpreadsheetPrint.TryGetActivePrinter(opt.PrinterName, out var activePrinter, out var printerError))
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, printerError ?? "无法切换 WPS 表格的打印机。");
+
+            progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, TimeSpan.Zero, "正在送印…"));
+            var before = SnapshotProcessPids("et");
             et = Activator.CreateInstance(prog)!;
             try { et.Visible = false; } catch { }
             try { et.DisplayAlerts = false; } catch { }
@@ -552,21 +534,116 @@ public static class PrintEngine
             owns = preExisting == 0 && pids.Count > 0;
             wd.Arm(pids, canKill: pids.Count > 0);
             wd.Beat();
-            try { File.Delete(outputPdf); } catch { }
-            wb = et.Workbooks.Open(xlsxPath, 0, true); // UpdateLinks=0, ReadOnly=true
+
+            progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, sw.Elapsed, "正在打开表格…"));
+            wb = et.Workbooks.Open(task.Path, 0, true); // UpdateLinks=0, ReadOnly=true
             wd.Beat();
-            wb.ExportAsFixedFormat(0, outputPdf);
+            // 表格不按物理打印页计数：列表显示/校验都用工作表数，页范围也是工作表序号。
+            pages = (int)wb.Worksheets.Count;
+            if (pages <= 0)
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "无法读取工作表数量（工作簿可能没有工作表）。");
+            var worksheetJobs = WpsSpreadsheetPrint.BuildWorksheetJobs(pages, opt.Copies, opt.Pages, out var jobError);
+            if (worksheetJobs is null)
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, jobError ?? "工作表范围无效");
+
+            try { et.ActivePrinter = activePrinter; }
+            catch (Exception ex)
+            {
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed,
+                    $"无法把 WPS 表格的打印机切换为「{opt.PrinterName}」：{ex.Message}");
+            }
             wd.Beat();
-            var ok = File.Exists(outputPdf) && new FileInfo(outputPdf).Length > 0;
-            if (!ok) error = "WPS 表格导出分页 PDF 失败（没有生成文件）。";
-            return ok;
+            if (ct.IsCancellationRequested)
+                return new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消");
+
+            progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
+            var submitted = 0;
+            var drainTimedOut = false;
+            var paced = opt.IntervalSec > 0;
+            for (var s = 0; s < worksheetJobs.Count; s++)
+            {
+                if (ct.IsCancellationRequested) break;
+                var sheetIndex = worksheetJobs[s];
+                var sent = false;
+                for (var attempt = 1; attempt <= 2 && !sent; attempt++)
+                {
+                    if (ct.IsCancellationRequested) break;
+                    progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                        attempt == 1 ? "正在送印…" : "重试一次…"));
+                    error = null;
+                    try
+                    {
+                        dynamic? ws = null;
+                        try
+                        {
+                            ws = wb.Worksheets.Item(sheetIndex);
+                            wd.Beat();
+                            // 整张工作表打印：内部用该表的 PageSetup.Pages.Count，不把它暴露为“页数”；
+                            // 显式 From/To + Copies=1，避免无参 PrintOut 的纸张默认和 ET Copies 丢份。
+                            var sheetPages = (int)ws.PageSetup.Pages.Count;
+                            wd.Beat();
+                            ws.PrintOut(1, Math.Max(1, sheetPages), 1, false, activePrinter, false, true);
+                            wd.Beat();
+                            sent = true;
+                        }
+                        finally
+                        {
+                            try { if (ws is not null) Marshal.FinalReleaseComObject((object)ws); } catch { }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        wd.Beat();
+                        error = wd.Fired
+                            ? $"WPS 表格超过 {opt.HangSeconds}s 无响应，已强制终止。"
+                            : "表格打印失败：" + ex.Message;
+                        if (wd.Fired) break;
+                    }
+                }
+                if (!sent) break;
+                submitted++;
+
+                if (paced)
+                {
+                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd);
+                    if (!drainedThis)
+                    {
+                        drainTimedOut = true;
+                        if (s < worksheetJobs.Count - 1) break;
+                    }
+                    if (s < worksheetJobs.Count - 1 || hasLaterTasks)
+                    {
+                        progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                            $"间隔等待 {opt.IntervalSec}s…"));
+                        if (!SleepInterval(opt.IntervalSec, ct, wd)) break;
+                    }
+                }
+            }
+
+            if (submitted == 0)
+                return ct.IsCancellationRequested
+                    ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
+                    : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
+
+            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd);
+            if (submitted == worksheetJobs.Count)
+                return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
+                    drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
+
+            var detail = ct.IsCancellationRequested
+                ? $"已送出 {submitted}/{worksheetJobs.Count} 个工作表，后续已按「停止」取消（请手动补打剩余部分）"
+                : $"已送出 {submitted}/{worksheetJobs.Count} 个工作表，后续未送";
+            if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+            if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
+            detail += "（请检查打印机/队列后手动补打）";
+            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, detail);
         }
         catch (Exception ex)
         {
-            error = wd.Fired
-                ? $"WPS 表格处理超过 {opt.HangSeconds}s 无响应，已强制终止。"
-                : "表格排版失败：" + ex.Message;
-            return false;
+            if (wd.Fired)
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed,
+                    $"WPS 表格超过 {opt.HangSeconds}s 无响应，已强制终止。");
+            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "WPS 表格打印失败：" + ex.Message);
         }
         finally
         {

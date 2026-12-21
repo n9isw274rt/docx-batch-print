@@ -29,6 +29,7 @@ public sealed class MainForm : Form
     private NumericUpDown _numPageContentCopies = null!;
     private PrintRule? _runRule;
     private string _runDailyNote = string.Empty;
+    private bool _runHadWarnings;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
     private TableLayoutPanel _splitGrid = null!;
@@ -506,7 +507,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 1, 0, 0),
         };
         _modeHintTip = new ToolTip();
-        _modeHintTip.SetToolTip(_txtPages, "只打印指定页，如 3、2-5、1,3,5-7（留空=全部）。仅日常打印生效，对 docx/表格/PDF 都有效。");
+        _modeHintTip.SetToolTip(_txtPages, "只打印指定页：docx/PDF 按打印页，Excel 表格按工作表序号并整表打印；如 3、2-5、1,3,5-7（留空=全部）。仅日常打印生效。");
         _modeHintTip.SetToolTip(_numInterval, "每份/每个作业之间的等待秒数（0=不等待，最大 600）。仅日常打印生效；设了间隔后每份单独送印，等队列清空再等待。");
 
         settingsGrid.Controls.Add(lblMode, 0, 0);
@@ -533,7 +534,7 @@ public sealed class MainForm : Form
             BackColor = Color.White,
         };
         _list.Columns.Add("文件名", 480);
-        _list.Columns.Add("页数", 64, HorizontalAlignment.Right);
+        _list.Columns.Add("页数/表数", 78, HorizontalAlignment.Right);
         _list.Columns.Add("状态", 200);
         _list.Columns.Add("耗时", 78, HorizontalAlignment.Right);
         _list.Resize += (_, _) =>
@@ -936,7 +937,7 @@ public sealed class MainForm : Form
         {
             1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
             2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
-            _ => $"间隔 {interval} 秒（每份/作业之间）；页范围：{pagesHint}（如 1,3,5-7，留空=全部）。",
+            _ => $"间隔 {interval} 秒（每份/作业之间）；页范围：{pagesHint}（Word/PDF 按页，表格按工作表序号）。",
         };
         _lblModeHint.Text = text;
         _modeHintTip?.SetToolTip(_lblModeHint, text);
@@ -1004,8 +1005,8 @@ public sealed class MainForm : Form
         int Measure(string text) =>
             TextRenderer.MeasureText(text, _list.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPadding).Width + padding;
 
-        var pages = Math.Max(Sc(38), new[] { "页数", "9999" }.Max(Measure));
-        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "正在送印…", "正在排版表格…", "间隔等待 600s…", "完成", "失败", "已取消" }.Max(Measure));
+        var pages = Math.Max(Sc(38), new[] { "页数/表数", "9999", "999 表" }.Max(Measure));
+        var status = Math.Max(Sc(58), new[] { "状态", "待打印", "打印中…", "正在送印…", "正在打开表格…", "间隔等待 600s…", "完成", "失败", "已取消" }.Max(Measure));
         var elapsed = Math.Max(Sc(48), new[] { "耗时", "999.9s" }.Max(Measure));
 
         var name = Math.Max(Sc(120), total - pages - status - elapsed - Sc(6));
@@ -1648,6 +1649,29 @@ public sealed class MainForm : Form
         Log($"已清空列表（{count} 个文件）。");
     }
 
+    /// <summary>
+    /// 整份列表都成功打印完成（无失败、无取消、无队列超时告警）后自动清空列表；
+    /// 期间有增删/只打印选中项的一部分时不动列表。逐文件完成日志已在此前由 OnJobUpdate 写入。
+    /// </summary>
+    private void AutoClearAfterFullSuccess(string[] printedPaths)
+    {
+        if (_running || _runHadWarnings || _runDone != _runTotal || _runTotal != printedPaths.Length) return;
+        if (_list.Items.Count != printedPaths.Length) return;
+
+        var current = _list.Items.Cast<ListViewItem>()
+            .Select(i => (string)i.Tag!)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var printed = printedPaths.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+        if (!current.SequenceEqual(printed, StringComparer.OrdinalIgnoreCase)) return;
+
+        var count = _list.Items.Count;
+        _list.Items.Clear();
+        _map.Clear();
+        UpdateCounters();
+        Log($"全部打印完成，已自动清空列表（{count} 个文件）；各文件完成记录见上方日志。");
+    }
+
     private void OpenLogDirectory()
     {
         try
@@ -2138,13 +2162,15 @@ public sealed class MainForm : Form
         var mode = SelectedModeIndex;
         var pagesText = mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
         var intervalSec = mode == 0 ? (int)_numInterval.Value : 0;
+        var hasSpreadsheet = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var kind) && kind == PrintFileKind.Spreadsheet);
+        var allSpreadsheets = items.All(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var kind) && kind == PrintFileKind.Spreadsheet);
         if (mode != 0 && items.Any(i => !PrintFileKinds.IsWord((string)i.Tag!)))
         {
             MessageBox.Show("封面/内容分打和封皮按页分打目前只支持 docx 文档。\r\n表格（xlsx/xls）和 PDF 请切换到「日常打印」。",
                 "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (mode == 0 && PrintPlanBuilder.ParsePageRanges(pagesText, 0, out var pageError) is null)
+        if (mode == 0 && PrintPlanBuilder.ParsePageRanges(pagesText, 0, out var pageError, allSpreadsheets ? "工作表" : "页") is null)
         {
             MessageBox.Show(pageError, "页范围", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -2169,15 +2195,14 @@ public sealed class MainForm : Form
                 (int)_numPageContentCopies.Value);
         }
 
-        var hasNonWord = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k != PrintFileKind.Word);
-        if (hasNonWord && PdfXChangeCli.FindEditorPath() is null)
+        var hasPdf = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k == PrintFileKind.Pdf);
+        if (hasPdf && PdfXChangeCli.FindEditorPath() is null)
         {
-            MessageBox.Show("没有找到默认 PDF 工具（PDF-XChange Editor），无法打印 PDF 和表格（xlsx/xls）。",
+            MessageBox.Show("没有找到默认 PDF 工具（PDF-XChange Editor），无法打印 PDF。",
                 "缺少 PDF 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k == PrintFileKind.Spreadsheet) &&
-            Type.GetTypeFromProgID("KET.Application") is null)
+        if (hasSpreadsheet && Type.GetTypeFromProgID("KET.Application") is null)
         {
             MessageBox.Show("没有找到 WPS 表格（KET.Application），无法打印 xlsx/xls 表格。",
                 "缺少表格组件", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2211,11 +2236,13 @@ public sealed class MainForm : Form
         _runTotal = tasks.Count;
         _runDone = 0;
         _runRule = rule;
+        _runHadWarnings = false;
+        var rangeLabel = hasSpreadsheet ? "页/表范围" : "页范围";
         _runDailyNote = rule is null && (pagesText.Length > 0 || intervalSec > 0)
             ? string.Join("，", new[]
             {
                 $"共 {(int)_numCopies.Value} 份",
-                pagesText.Length > 0 ? $"页范围 {pagesText}" : null,
+                pagesText.Length > 0 ? $"{rangeLabel} {pagesText}" : null,
                 intervalSec > 0 ? $"间隔 {intervalSec} 秒/份" : null,
             }.Where(x => x is not null))
             : string.Empty;
@@ -2236,7 +2263,7 @@ public sealed class MainForm : Form
         {
             var extras = new List<string>();
             if (intervalSec > 0) extras.Add($"间隔 {intervalSec} 秒/份");
-            if (pagesText.Length > 0) extras.Add($"页范围 {pagesText}");
+            if (pagesText.Length > 0) extras.Add($"{rangeLabel} {pagesText}");
             Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（份数 {(int)_numCopies.Value}" +
                 (extras.Count > 0 ? "，" + string.Join("，", extras) : string.Empty) + "）");
         }
@@ -2250,6 +2277,12 @@ public sealed class MainForm : Form
             Log($"[完成] 成功 {summary.Ok}，失败 {summary.Failed}，跳过 {summary.Skipped}，用时 {summary.Elapsed.TotalSeconds:F1}s");
             if (summary.Failed > 0)
                 MessageBox.Show($"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else if (summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0)
+            {
+                // 等本轮所有进度回调（逐文件完成日志）处理完，再自动清空；只清“整份列表都成功打印完”的情况。
+                var printedPaths = tasks.Select(t => t.Path).ToArray();
+                BeginInvoke(new Action(() => AutoClearAfterFullSuccess(printedPaths)));
+            }
         }
         catch (Exception ex)
         {
@@ -2292,8 +2325,10 @@ public sealed class MainForm : Form
         var item = _list.Items[u.Index];
         var path = (string)item.Tag!;
         var logText = u.Message;
+        var isSpreadsheetFile = PrintFileKinds.TryGetKind(path, out var rowKind) && rowKind == PrintFileKind.Spreadsheet;
 
-        if (u.PageCount > 0) item.SubItems[1].Text = u.PageCount.ToString();
+        // 表格不计物理打印页：页数列显示工作表数（如 "2 表"）；Word/PDF 仍显示页数。
+        if (u.PageCount > 0) item.SubItems[1].Text = isSpreadsheetFile ? $"{u.PageCount} 表" : u.PageCount.ToString();
         if (u.Elapsed > TimeSpan.Zero) item.SubItems[3].Text = $"{u.Elapsed.TotalSeconds:F1}s";
         if (u.State == JobState.Printing)
             _lblProgress.Text = $"{Math.Min(_runTotal, _runDone + 1)} / {_runTotal} · 正在打印：{ShortName(Path.GetFileName(path))}";
@@ -2309,6 +2344,7 @@ public sealed class MainForm : Form
                 // 状态列只放短词，异常提示挪到 tooltip + 日志，列宽才压得窄
                 item.SubItems[2].Text = "完成";
                 item.ForeColor = string.IsNullOrEmpty(u.Message) ? SystemColors.ControlText : Color.FromArgb(180, 95, 0);
+                if (!string.IsNullOrEmpty(u.Message)) _runHadWarnings = true;
                 var planNote = CoverPlanNote(u.PageCount);
                 if (planNote is null && _runRule is null && _runDailyNote.Length > 0)
                     planNote = _runDailyNote;
@@ -2321,6 +2357,14 @@ public sealed class MainForm : Form
                 else if (!string.IsNullOrEmpty(u.Message))
                 {
                     item.ToolTipText = path + "\r\n⚠ " + u.Message;
+                    logText = "完成；" + u.Message;
+                }
+                else
+                {
+                    // 没有页范围/间隔等附加说明的普通日常打印也必须逐文件记入日志，清空列表后仍可追溯。
+                    logText = u.PageCount > 0
+                        ? (isSpreadsheetFile ? $"完成（{u.PageCount} 个工作表）" : $"完成（{u.PageCount} 页）")
+                        : "完成";
                 }
                 break;
 
@@ -2566,9 +2610,3 @@ public sealed class MainForm : Form
         catch { /* 日志写不进去不影响打印 */ }
     }
 }
-
-
-
-
-
-

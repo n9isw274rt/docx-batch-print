@@ -204,7 +204,7 @@ public static class PrintPlanBuilder
     /// 解析日常模式的指定页：""=全部；支持单页 "3"、连续 "2-5"、逗号组合 "1,3,5-7"（兼容全角逗号/波浪线/破折号与空格）。
     /// 结果按页码升序、去重并合并重叠/相邻范围。totalPages=0 表示页数未知（只做语法校验）。
     /// </summary>
-    public static IReadOnlyList<PageRange>? ParsePageRanges(string? pages, int totalPages, out string? error)
+    public static IReadOnlyList<PageRange>? ParsePageRanges(string? pages, int totalPages, out string? error, string unit = "页")
     {
         error = null;
         var original = (pages ?? string.Empty).Trim();
@@ -220,14 +220,14 @@ public static class PrintPlanBuilder
         {
             if (token.Length == 0)
             {
-                error = $"页码范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）";
+                error = InvalidRange(original, unit);
                 return null;
             }
             var dash = token.IndexOf('-');
             int from, to;
             if (dash < 0)
             {
-                if (!int.TryParse(token, out from)) { error = InvalidRange(original); return null; }
+                if (!int.TryParse(token, out from)) { error = InvalidRange(original, unit); return null; }
                 to = from;
             }
             else
@@ -235,18 +235,22 @@ public static class PrintPlanBuilder
                 if (token.IndexOf('-', dash + 1) >= 0 ||
                     !int.TryParse(token[..dash], out from) || !int.TryParse(token[(dash + 1)..], out to))
                 {
-                    error = InvalidRange(original);
+                    error = InvalidRange(original, unit);
                     return null;
                 }
             }
             if (from < 1 || to < from)
             {
-                error = $"页码范围格式无效：{original}（页码从 1 开始，且 2-5 不能写成 5-2）";
+                error = unit == "页"
+                    ? $"页码范围格式无效：{original}（页码从 1 开始，且 2-5 不能写成 5-2）"
+                    : $"工作表范围格式无效：{original}（工作表编号从 1 开始，且 2-5 不能写成 5-2）";
                 return null;
             }
             if (totalPages > 0 && to > totalPages)
             {
-                error = $"页码范围超出文档页数（共 {totalPages} 页）：{original}";
+                error = unit == "页"
+                    ? $"页码范围超出文档页数（共 {totalPages} 页）：{original}"
+                    : $"工作表范围超出工作簿（共 {totalPages} 个工作表）：{original}";
                 return null;
             }
             parsed.Add(PageRange.Exact(from, to));
@@ -267,6 +271,8 @@ public static class PrintPlanBuilder
         return merged;
     }
 
-    private static string InvalidRange(string original) =>
-        $"页码范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）";
+    private static string InvalidRange(string original, string unit) =>
+        unit == "页"
+            ? $"页码范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）"
+            : $"工作表范围格式无效：{original}（请使用 3、2-5、1,3,5-7 这样的写法）";
 }

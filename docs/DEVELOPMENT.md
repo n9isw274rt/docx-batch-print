@@ -12,6 +12,7 @@ src/
 ├─ PrintEngine.cs  打印引擎：STA 线程、WPS 文字/表格 COM、PDF-XChange CLI、分段送印、看门狗
 ├─ PrintFileKinds.cs 按扩展名识别 Word / 表格 / PDF（docx/doc、xlsx/xls、pdf）
 ├─ PdfSupport.cs   PDF 页数轻量解析（含 ObjStm 解压）、默认 PDF 工具定位与命令行参数
+├─ WpsSpreadsheet.cs WPS 表格直接打印：NeXX 打印机别名解析、按工作表序号展开打印作业
 ├─ Spooler.cs      winspool 互操作：枚举打印机、读取队列、清空队列；后台状态位映射
 ├─ PrinterStatus.cs 打印机状态探测：PJL INFO STATUS/PAGECOUNT、面板文字映射、端口解析、串行编排 IPP/SNMP/PJL
 ├─ PrinterNetStatus.cs IPP / SNMP Printer MIB 只读探测、状态合成（可打印/不可打印、耗材、纸盒、告警）
@@ -68,7 +69,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 仅在实例由本程序创建时执行（启动时依据 `Documents.Count == 0` 判断）。
 若连接的是用户正在使用的 WPS 实例，看门狗不会终止进程，只记录日志。
-表格每个文件单独只读打开、导出临时 PDF 后关闭，只杀本轮新增的 `et.exe` PID，不退出用户已有的表格实例。
+表格每个文件单独只读打开、直接打印后关闭，只杀本轮新增的 `et.exe` PID，不退出用户已有的表格实例。
 
 ## 清空队列的权限
 
@@ -93,37 +94,49 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ### 参数与持久化
 
-- 顶部「打印设置」的日常参数行：`份数 [份] 间隔 [秒] 页范围 [文本框]`（同一 `_dailyParams` FlowLayout）。间隔 `NumericUpDown` 0–600、默认 0；页范围 `TextBox` 留空全部，placeholder `如 1,3,5-7`，悬停有完整说明。只属于日常，切换封面模式时整行隐藏；打印中由 `SetRunningUi` 禁用。
+- 顶部「打印设置」的日常参数行：`份数 [份] 间隔 [秒] 页范围 [文本框]`（同一 `_dailyParams` FlowLayout）。间隔 `NumericUpDown` 0–600、默认 0；页范围 `TextBox` 留空全部，placeholder `如 1,3,5-7`，悬停说明“docx/PDF 按打印页，Excel 按工作表序号并整表打印”。只属于日常，切换封面模式时整行隐藏；打印中由 `SetRunningUi` 禁用。
 - `AppSettings.DailyIntervalSec`（int，默认 0）与 `DailyPages`（string，默认空）：`SaveSettings` 保存，启动读取时 `Math.Clamp(0,600)` 与 `?? string.Empty`；旧配置缺字段仍默认 0/空。
-- 日常提示行显示 `间隔 X 秒（每份/作业之间）；页范围：…`；开始前 `ParsePageRanges(..., totalPages:0)` 只校语法并弹框；真实页数在打开文档或读取 PDF 后校验，越界按该文件失败（不启动整批）。`StartPrintingAsync` 把 `Pages`/`IntervalSec` 只放入日常的 `PrintOptions`；日志/完成提示用 `_runDailyNote` 记录份数、页范围、间隔。
+- 日常提示行显示 `间隔 X 秒（每份/作业之间）；页范围：…（Word/PDF 按页，表格按工作表序号）`；开始前 `ParsePageRanges(..., totalPages:0)` 只校语法并弹框（若全是表格，错误措辞用 `unit:"工作表"`）；真实页数/工作表数在打开文档、读取 PDF 后校验，越界按该文件失败（不启动整批）。`StartPrintingAsync` 把 `Pages`/`IntervalSec` 只放入日常的 `PrintOptions`；日志/完成提示用 `_runDailyNote` 记录份数、范围、间隔；含表格时范围标签用 `页/表范围`，否则 `页范围`。
 
 ### 页范围解析
 
-- `PrintPlanBuilder.ParsePageRanges(text,totalPages,out error)`：空/空白 → `[All]`；支持 `3`、`2-5`、`1,3,5-7`；兼容全角逗号/顿号/分号、全角波浪线/破折号、空格/全角空格；逐段校验正整数、`to >= from`、`to <= totalPages`（totalPages=0 只校语法与下限）。结果按页码升序，重叠/相邻范围合并（`1-3,4-5`→`1-5`，`3,1-2,5~6`→`1-3,5-6`），重复页码去重。
+- `PrintPlanBuilder.ParsePageRanges(text,totalPages,out error, string unit = "页")`：空/空白 → `[All]`；支持 `3`、`2-5`、`1,3,5-7`；兼容全角逗号/顿号/分号、全角波浪线/破折号、空格/全角空格；逐段校验正整数、`to >= from`、`to <= totalPages`（totalPages=0 只校语法与下限）。结果按序号升序，重叠/相邻范围合并（`1-3,4-5`→`1-5`，`3,1-2,5~6`→`1-3,5-6`），重复序号去重。`unit` 默认“页”保持原提示；表格传 `"工作表"`，越界提示“工作表范围超出工作簿（共 N 个工作表）”。
 - 解析失败的提示包含原输入与示例；`1,,3`、`1,`、`-3`、`1-2-3`、`5-2`、`0`、`abc` 等均拒绝。`DailyFeaturesTests` 覆盖解析、合并、非法与越界。
-- Word 通过 `PrintSegment.PageRange` → WPS `PrintOut` 的 `Range=3 + From/To`；多段按每份内升序重复。未设间隔且只有一个连续范围时仍一个 `PrintSegment`、`Copies=N`；多段或设了间隔时 `Build` 展开成每份/每段 `Copies=1`（`PaceBetweenSegments` 为 `IntervalSec>0`）。`perCopyJobs` 重载保留给纯逻辑/测试；表格/PDF 在引擎里按 PDF 工具能力单独分组。
+- Word 通过 `PrintSegment.PageRange` → WPS `PrintOut` 的 `Range=3 + From/To`；多段按每份内升序重复。未设间隔且只有一个连续范围时仍一个 `PrintSegment`、`Copies=N`；多段或设了间隔时 `Build` 展开成每份/每段 `Copies=1`（`PaceBetweenSegments` 为 `IntervalSec>0`）。`perCopyJobs` 重载保留给纯逻辑/测试；表格/PDF 在引擎里各自分组（表格按工作表序号，PDF 按 PDF 工具能力）。**Excel 的 `Pages` 解释为工作表序号**：`WpsSpreadsheetPrint.BuildWorksheetJobs(worksheetCount,copies,pages,out error)` 调用 `ParsePageRanges(..., unit:"工作表")`，每份内展开为 `[sheetIndex...]`（留空=1..N）；`3` 是第 3 个工作表、`2-5` 是第 2 到 5 个工作表，整表打印，不按物理页数。
 
 ### 间隔语义与停止
 
-- `IntervalSec=0`：保持原行为，一次 `PrintOut` 送完全部份数（连续范围）或按多段顺序送。
+- `IntervalSec=0`：Word 保持原行为，一次 `PrintOut` 送完连续范围的 `Copies` 份或按多段顺序送；Excel 仍按每份×每所选工作表逐张 `Copies=1` 的 `Worksheet.PrintOut` 快速连续送印（不依赖 ET Copies）；PDF 一次调用多份。
 - `IntervalSec>0`（Word）：`PrintPlanBuilder.Build(..., intervalSec, perCopyJobs:false)` 展开为 `份数 × 连续页范围` 个 `Copies=1` 段；每段 `PrintOut` 后 `WaitDrain`（整台本机队列清空 + 2.5s 宽限），再 `SleepInterval`（每 100ms 检查 ct，已送出作业不取消）等待 N 秒才送下一段。最后一份/最后一个文件的最后一段后不再等。`WaitDrain` 提前超时：非最后一段不再继续堆作业，标部分失败；最后一段超时保持原“完成但带警告”。
-- 表格/PDF：`RunNonWordTask` 按 PDF 工具能力分组。`IntervalSec>0` 时每份一次调用（`pages` 可多段），调后 `WaitDrain` + `SleepInterval`；因此间隔是“每份/每个作业之间”，不是每个连续范围之间。`IntervalSec=0` 时 `PDFXEdit` 一次调用用 `pages=1,3,5-7` 且同一文件路径重复 `Copies` 次，仍输出每份按页升序的结果，避免每份各启一次冷启动。整份/单范围时也没有 `copies` 参数。
-- 取消：`CancellationToken` 在 `WaitDrain`/`RunPdfEditor` 进程等待/`SleepInterval` 中都会检查；当前已送出的份不撤销。设间隔时在间隔处中断，行标 `失败` 并写明 `已送出 x/y 份，后续已按「停止」取消（请手动补打剩余份数）`；未设间隔/封面模式仍不在段间查取消（已开始的这份要送完）。不自动重打整行。
+- Excel：`RunSpreadsheetTask` 的 `worksheetJobs` 是每份 × 每所选工作表（`2 个工作表、copies=2、pages="1,2"` → `[1,2,1,2]`）；每次 `Worksheet.PrintOut` 是一个作业。`IntervalSec>0` 时每个工作表作业后 `WaitDrain` + `SleepInterval`；`IntervalSec=0` 时连续送完再等一次队列。`JobUpdate.PageCount`/列表显示为工作表数，列表 `页数/表数` 列 Excel 显示 `N 表`。
+- PDF：`RunNonWordTask` 按 PDF 工具能力分组。`IntervalSec>0` 时每份一次调用（`pages` 可多段），调后 `WaitDrain` + `SleepInterval`；因此 PDF 的间隔是每份之间。`IntervalSec=0` 时 `PDFXEdit` 一次调用用 `pages=1,3,5-7` 且同一文件路径重复 `Copies` 次，仍输出每份按页升序的结果，避免每份各启一次冷启动。整份/单范围时也没有 `copies` 参数。
+- 取消：`CancellationToken` 在 `WaitDrain`/`RunPdfEditor` 进程等待/`SleepInterval` 中都会检查；当前已送出的份不撤销。设间隔时在间隔处中断，行标 `失败` 并写明已送出多少；未设间隔/封面模式仍不在段间查取消（已开始的这份要送完）。不自动重打整行。
+
+## 全部完成自动清空与完成日志（2026-12-21）
+
+- `StartPrintingAsync` 拿到 `summary` 后，只有 `summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0` 才 `BeginInvoke(new Action(() => AutoClearAfterFullSuccess(tasks.Select(t=>t.Path).ToArray())))`。延后执行是为了让 `Progress<T>` 排队的逐文件 `OnJobUpdate`/日志回调先跑完。
+- `AutoClearAfterFullSuccess` 还要求：`!_running`、`_runHadWarnings == false`、`_runDone == _runTotal`、`_runTotal == printedPaths.Length`、`_list.Items.Count == printedPaths.Length`，并且当前列表所有 Tag 与 `printedPaths` 排序后逐项相等（期间增删或只打印选中项的一部分都不动）。清空时 `_list.Items.Clear()`、`_map.Clear()`、`UpdateCounters()`，并 `Log("全部打印完成，已自动清空列表（N 个文件）；各文件完成记录见上方日志。")`。
+- `_runHadWarnings` 在 `OnJobUpdate` 的 `Done` 且 `u.Message` 非空时置 true（队列超时“完成但带警告”等）；所以有失败、取消、告警都不会自动清空。失败/取消会让 `summary.Failed` 或 `Skipped` 非 0，同样不清空。
+- `OnJobUpdate` 的 `Done` 分支必须保证逐文件日志：有 `CoverPlanNote`/`_runDailyNote` 时 `完成（…）`；没有 planNote 但 `u.Message` 非空时 `完成；…`；两者都没有时也必须写 `完成（N 页）`，Excel 则为 `完成（N 个工作表）`。此前 `logText = u.Message` 为 null 时普通日常完成不会写日志，这里已修复；自动清空后仍能在运行日志/日志文件逐行查到每个已完成文件。
+- 列表第二列表头 `页数/表数`；Word/PDF 显示页数数字，Excel 显示 `N 表`（`JobUpdate.PageCount` 对表格就是工作表数，不是物理打印页）。
 
 ## 表格与 PDF（2026-12-21）
 
 ### 文件类型与界面
 
 - `PrintFileKinds` 只认 `.docx/.doc`（Word）、`.xlsx/.xls`（Spreadsheet）、`.pdf`（Pdf）；不支持 CSV 等。`AddPaths`/拖放/`OpenFileDialog`/`--selftest` 共用该判断；`~$` 临时文件继续跳过。
-- 封面/内容分打、封皮按页分打只支持 Word：开始前检查所选行，混有表格/PDF 时弹框提示切回日常并中止；引擎防御性再判一次。日常页范围对三种类型都可用。
-- 开始前提示：有非 Word 时若 `PdfXChangeCli.FindEditorPath()` 为空 → 提示缺少默认 PDF 工具；有表格时若 `KET.Application` 未注册 → 提示缺少 WPS 表格。空列表/空提示/日志文案统一为 `docx / xlsx / xls / pdf`。
+- 封面/内容分打、封皮按页分打只支持 Word：开始前检查所选行，混有表格/PDF 时弹框提示切回日常并中止；引擎防御性再判一次。日常范围对三种类型都可用，但 **Excel 的解释是工作表序号**（整表打印），Word/PDF 是打印页。
+- 开始前提示：有 PDF 时若 `PdfXChangeCli.FindEditorPath()` 为空 → 提示缺少默认 PDF 工具；有表格时若 `KET.Application` 未注册 → 提示缺少 WPS 表格。表格/Excel 不再依赖 PDF-XChange Editor。`StartPrintingAsync` 先算 `hasSpreadsheet/allSpreadsheets`，纯表格批次的语法错误用工作表措辞，范围日志标签用 `页/表范围`（含表格时）。空列表/空提示/日志文案统一为 `docx / xlsx / xls / pdf`。
 
-### 表格：WPS 表格只读排版导出
+### 表格：WPS 表格直接 PrintOut（工作表序号）
 
-- `RunNonWordTask` 对 Spreadsheet 先调 `ExportSpreadsheetToPdf`：快照 `et.exe` PID → `Activator.CreateInstance(Type.GetTypeFromProgID("KET.Application"))` → `Visible=false`、`DisplayAlerts=false`、`ScreenUpdating=false`、`AutomationSecurity=3` → `Workbooks.Open(path,0,true)` 只读 → `wb.ExportAsFixedFormat(0,tempPdf)` → `Close(false)`，仅当 `preExisting==0 && 本轮新增 PID >0` 才 `Quit`。
-- 临时路径 `%TEMP%\DocxPrint\<guid>\<原文件名 stem>.pdf`：让 priPrinter/队列显示 `sample.pdf` 而不是 GUID；`finally` 删除文件和空目录。`out`/`tests` 不依赖它。
-- 看门狗：每次导出创建独立 `HangWatchdog(opt.HangSeconds)`，Arm 本轮新增 ET PID；COM 卡住时杀本轮 ET 并让该表失败（不重启重试），取消不杀用户已有 ET。导出完成后打印临时 PDF 走与 PDF 相同的 `RunPdfEditor`（份数/页范围/间隔一致）。
-- 已实测：`KET.Application` 12.0 打开本机 sample.xlsx，`PageSetup.Pages.Count=3`，`ExportAsFixedFormat(0, out.pdf)` 生成 3 页 PDF（与打印页一致）；直接 `PrintOut` 曾验证可打印，但打印机切换需 `NeXX` 别名且不统一，最终未采用。
+> 2026-12-21 晚按用户要求改为直接打印，之前的 `ExportAsFixedFormat` 临时 PDF 中转已删除；不要恢复。
+
+- `RunNonWordTask` 对 Spreadsheet 走 `RunSpreadsheetTask`。快照 `et.exe` PID → `Activator.CreateInstance(Type.GetTypeFromProgID("KET.Application"))` → `Visible=false`、`DisplayAlerts=false`、`ScreenUpdating=false`、`AutomationSecurity=3` → `Workbooks.Open(path,0,true)` 只读 → `Close(false)`；仅当 `preExisting==0 && 本轮新增 PID >0` 才 `Quit`。独立 `HangWatchdog(opt.HangSeconds)` Arm 本轮新增 ET PID；卡死时杀本轮 ET 并使该文件失败，不重启重试；取消/等待期间只杀自己的 ET，不退出用户已有实例；`WaitDrain`/`SleepInterval`/打印循环都 `Beat()` 它。
+- **ActivePrinter 别名**：`WpsSpreadsheetPrint.TryGetActivePrinter` 读 `HKCU/HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices`，取与打印机同名的值（如 `winspool,Ne01:`），`ParsePortAlias` 只接受 `^Ne\d+:$`，生成 `"<打印机名> 在 NeXX:"`。ET 的 `ActivePrinter` 只接受这种格式（裸名或 `在 priPrinter:` 会 E_FAIL）；找不到别名则明确失败（“Windows 没有该打印机的 Ne 端口别名”）。生成任务前设 `et.ActivePrinter = activePrinter`，打印调用也显式传 `activePrinter`。本机：priPrinter=Ne01、Xerox=Ne00、HP 801=Ne04、Microsoft Print to PDF=Ne02、HP 测试队列=Ne03。
+- **按工作表选**：打开后 `pages = (int)wb.Worksheets.Count`（`TaskOutcome.Pages`/`JobUpdate.PageCount` 对表格是工作表数，列表显示 `N 表`、无附加说明的日志写 `完成（N 个工作表）`）；`WpsSpreadsheetPrint.BuildWorksheetJobs(pages, opt.Copies, opt.Pages, out error)` 用 `ParsePageRanges(..., unit:"工作表")` 解释 `opt.Pages`，展开每份 × 每所选工作表：`3`=第 3 个工作表、`2-5`=第 2..5 个工作表、留空=1..N，多份按每份内升序重复（3 表、copies2、`1,3`→`[1,3,1,3]`）。**不再用物理打印页号做范围/计数**；`PageSetup.Pages.Count` 只在内部作为整表 `PrintOut` 的 To 参数。`Workbook.PrintOut` 的全局页号也不用于表格。
+- **逐表 PrintOut**：每个作业 `ws = wb.Worksheets.Item(sheetIndex)` → `ws.PrintOut(1, Math.Max(1, (int)ws.PageSetup.Pages.Count), 1, false, activePrinter, false, true)` → 释放 ws。整表打印；显式 From/To + 显式打印机避免无参 PrintOut 的纸张默认/丢份。每表 `Copies=1`；**ET Copies 坑**：`wb.PrintOut(..., 2, Collate=true)` 在 priPrinter 实测只出 3 页（1 份）而非 6 页，所以始终 Copies=1、每份单独调用；快速连续调用已验证可排入多个独立作业并按序输出。未设间隔时全部快速送完再 `WaitDrain` 一次；设间隔时每表作业后 `WaitDrain` + `SleepInterval`（最后一个作业/最后一个文件后不再等），与 Word 的段间节奏一致。部分送出/取消/失败标 `Failed` 并说明已送出多少个工作表作业；不重打整行。
+- 已实测：`KET.Application` 12.0 + 本机 sample.xlsx（1 个工作表、3 张物理页）整表 3 页、`copies=2` 两次 PrintOut 得 6 页；两表 multi.xlsx（表一 3 页、表二 3 页）`pages=2` 只打印表二共 3 页、`pages=1,2 × copies2` 四张整表共 12 页且顺序 表一→表二→表一→表二、`interval=1` 两表间约等 1 秒；Xerox 中文/空格名 `ActivePrinter` 成功把 1 页测试作业排入离线队列（之后只移除自己的作业）；直接打印路径末尾不产生 `%TEMP%\DocxPrint` 文件。
 
 ### PDF：默认 PDF-XChange Editor 命令行
 
@@ -139,10 +152,11 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 - 安全边界：测试前备份 `%LOCALAPPDATA%\DocxPrint\settings.json` 并临时把默认打印机切到 `priPrinter` 兜底，结束后恢复原设置与原默认打印机（HP）；真实 Xerox 离线且保留用户已有作业 #48（签证预算…），只移除自己提交的测试作业。
 - PDF：sample.pdf（3 页）`copies=2, pages=1,3, interval=0` 经一次 PDFXEdit 调用输出 4 页，顺序为 `1,3,1,3`；`interval=2` 时两次调用各 2 页，中间约等 2 秒。带空格/中文的打印机名 `Xerox GPD PCL6 V5.1009.1.0 资料室` 用原生 Arguments 正确把 1 页第 2 页排入离线 Xerox 队列（之后只取消该测试作业）；`ArgumentList` 版本无作业。
-- 表格：sample.xlsx（3 页）`pages=2` 只输出第 2 页（items 30–59），`copies=2, pages=1,3` 输出 4 页（每份 1、3 页），队列显示 `sample.pdf`，临时目录无残留；混合批次 PDF→xlsx→docx 顺序与间隔均正确。
+- 表格直接打印（枚举/早期直打探针）：`KET.Application` 的 `Workbook.PrintOut(From,To,N)` 已验证跨表页号，但 `Copies=2` 在 priPrinter 只输出一份（3 页而非 6 页），因此弃用 Copies 参数。单表 sample.xlsx（1 个工作表、3 张物理页）：直接整表打印得到 3 页、`copies=2` 得 6 页；早期 `pages=2` 曾经指物理第 2 页（items 30–59），**该语义在用户要求“按工作表数”后已改为工作表序号**：改后 `pages=2` 实际只打印第 2 个工作表（整表 3 页）。
+- 表格按工作表（最终语义）：两表 multi.xlsx（表一 3 页、表二 3 页），`pages=2` 只输出整个表二 3 页；`pages=1,2 × copies=2` 用 4 次 `Worksheet.PrintOut`（每次 Copies=1）输出 4 个独立作业共 12 页，顺序为表一→表二→表一→表二；`copies=1, pages=1,2, interval=1` 两个整表作业间约等 1 秒；`pages=9` 对 2 表报“工作表范围超出工作簿（共 2 个工作表）：9”，不生成打印作业。Excel 完成进度 `pages` 此时为 2（工作表数），纸面实际 6 页。
 - Word：sample.docx（3 页）`copies=2, pages=1,3, interval=2` 展开 4 段，输出 4 个作业共 4 页，间隔约 2 秒；混合批次中只有遇到 Word 才启动 WPS 文字。
-- 真实 GUI：在 880×520 主界面填入间隔 1、页范围 1，启动含 sample.pdf / sample.xlsx / sample.docx 的批次（默认打印机 priPrinter），列表三行均“完成”，日志 `开始打印 3 个文件 → priPrinter（份数 1，间隔 1 秒/份，页范围 1）`、用时约 15s；关闭后设置中 `DailyIntervalSec=1`、`DailyPages=1` 持久化。测试前/后已恢复用户原设置。非法 `1,9` 对 3 页 PDF 在送印前报 “页码范围超出文档页数（共 3 页）”。
-- 未验证/边界：真实 Xerox 物理出纸与单双面、表格复杂工作簿/图片图表逐页效果、加密 PDF、其他 WPS/PDF 版本；`Windows.Data.Pdf` 本机不可用。
+- 真实 GUI（自动清空/完成日志，2026-12-21 晚）：880×520、priPrinter、日常打印空范围/0 间隔，`sample.xlsx + sample.docx + sample.pdf` 三文件全成功后列表自动清空，逐文件日志（当时 xlsx 仍按页数显示为 `完成（3 页）`）全部保留，并出现“全部打印完成，已自动清空列表（3 个文件）；各文件完成记录见上方日志。”；失败用例（三个文件中的 xlsx、pdf 页范围 9）列表不清空，日志有失败原因。改用工作表语义后的 GUI 复测：`multi.xlsx + sample.docx` 全成功后自动清空，日志 `[1] multi.xlsx：完成（2 个工作表）`、`[2] sample.docx：完成（3 页）`；`multi.xlsx + sample.pdf`、范围 `9` 的失败用例保留列表，列表 `页数/表数` 列 multi.xlsx 显示 `2 表`；日志分别提示“工作表范围超出工作簿（共 2 个工作表）：9”和“页码范围超出文档页数（共 3 页）：9”。两次测试启动前备份设置/临时默认 priPrinter，结束后恢复用户设置/HP 默认。设置持久化此前已测：`DailyIntervalSec=1`、`DailyPages=1` 保存并被读回。
+- 未验证/边界：真实 Xerox 物理出纸与单双面、隐藏工作表/图表工作表、复杂工作簿/图片图表逐页效果、加密 PDF、其他 WPS/PDF 版本；`Windows.Data.Pdf` 本机不可用。
 
 ## 封皮按页分打（多页封皮）
 
@@ -159,7 +173,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 共享打印机与打印队列
 
-当前实现把每个文件按类型交给 WPS `PrintOut`（Word）或 PDF-XChange Editor 命令行（PDF/表格）送进本机 spooler；`WaitDrain` 只轮询本机队列是否为空。日常设了间隔时每份/每个作业单独送印并等待，未设间隔时仍按文件（或 PDF 一次调用多份）送印：
+当前实现把每个文件按类型交给 WPS `PrintOut`（Word）、WPS 表格 `Worksheet.PrintOut`（Excel，每份的每个所选工作表一个作业）或 PDF-XChange Editor 命令行（PDF）送进本机 spooler；`WaitDrain` 只轮询本机队列是否为空。日常设了间隔时每份/每个作业单独送印并等待，未设间隔时仍按文件（PDF 可一次调用多份；Excel 每表 Copies=1）送印：
 
 - **“完成”的边界**：`PrintOut` 返回 + 本机队列空（或超时警告）；直连 TCP/IP 网络打印机时，本机队列清空通常只代表作业已交给打印机，不代表纸张已经打完。
 - **本机 vs 他机**：本机其他程序/用户的作业会进入同一本地队列，`WaitDrain` 会等整个队列；其他电脑直接发给同一台网络打印机的作业本机看不到，可能在打印机内部插到我们的作业/两段之间。
@@ -324,7 +338,7 @@ dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false
 dotnet test tests/DocxPrint.Tests/DocxPrint.Tests.csproj -c Release
 ```
 
-目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、单页范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`PrinterNetStatus` 的 IPP 解析与状态合成（可打印/不可打印、耗材/纸盒/告警），`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆；`DailyFeaturesTests` 覆盖文件类型识别、日常设置往返/旧配置默认、多段页范围（全角、排序、合并、非法/越界、空=全部）、多范围/多份/间隔/`perCopyJobs` 计划展开、PDF 页数解析（未压缩页对象、Flate 压缩 ObjStm、垃圾输入）、PDFXEdit 原生参数串与多段/多份重复路径。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
+目前覆盖 `UpdateService` 的版本解析（含四位版本及与程序集版本比较）、历史资产选择（按部署方式匹配）、自包含体积判断与 Gitee 镜像 URL 生成，`AppInfo.FormatVersion` 的三位/四位显示，`SplitLayoutMath` 的日志区高度夹取，`UpdateInstaller` 的更新包准备/替换/还原/校验（含只读目标、只读新文件），`PrintPlanBuilder` 的日常/旧封面/新按页分打分段、页数公式、`Collate`、单页范围解析与校验，`PrinterStatus` 的 PJL 解析/状态位/端口解析，`PrinterNetStatus` 的 IPP 解析与状态合成（可打印/不可打印、耗材/纸盒/告警），`ReleaseNotesFormatter` 排版，`AppDiagnostics` 诊断文本，`AppSettings` 模式记忆；`DailyFeaturesTests` 覆盖文件类型识别、日常设置往返/旧配置默认、多段页范围（全角、排序、合并、非法/越界、空=全部）、多范围/多份/间隔/`perCopyJobs` 计划展开、PDF 页数解析（未压缩页对象、Flate 压缩 ObjStm、垃圾输入）、PDFXEdit 原生参数串与多段/多份重复路径、`WpsSpreadsheetPrint.ParsePortAlias`（NeXX 解析/过滤 TS 重定向）、`TryGetActivePrinter` 空名称、`BuildWorksheetJobs`（按工作表序号展开、多份顺序、去重合并、越界/非法/份数 0 拒绝与“工作表”措辞）。自动清空和逐文件完成日志目前由真实 GUI 用例验证（成功全清/失败保留），UI 方法为私有未单测。测试数量以实际输出为准，不在文档里写死。纯逻辑改动应补用例；测试项目是唯一允许引用第三方 NuGet 包的地方。
 
 ## 发布自动化
 
@@ -345,13 +359,13 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
 无界面执行完整链路，退出码 0 表示全部成功。修改打印相关代码后建议先运行自检。
 
-`--selftest` 的文件夹现在识别 `.docx/.doc/.xlsx/.xls/.pdf`（此前仅 Word），仍把 `[份数] [页码范围]` 传给 `PrintOptions`（不传间隔，默认 0）；页码同样支持 `3`、`2-5`、`1,3,5-7`。GUI 外的引擎/混合批次/间隔验证可用临时 `out\EngineProbe`（不入库），最终以真实界面/队列观察为准。
+`--selftest` 的文件夹现在识别 `.docx/.doc/.xlsx/.xls/.pdf`（此前仅 Word），仍把 `[份数] [页码范围]` 传给 `PrintOptions`（不传间隔，默认 0）；范围同样支持 `3`、`2-5`、`1,3,5-7`，其中 Excel 按工作表序号理解。GUI 外的引擎/混合批次/间隔验证可用临时 `out\EngineProbe`（不入库），最终以真实界面/队列观察为准。
 
 ## 设计取舍
 
 - 不使用 `System.Printing`：.NET 5+ 已移除该类库，改为直接调用 winspool，也不引入 WMI
 - 不引入第三方 NuGet 包：保持零依赖，构建快、供应链简单
-- PDF 不引入渲染库：Windows 自带 WinRT PDF 在本机不可用（`REGDB_E_CLASSNOTREG`），改用电脑默认的 PDF-XChange Editor 命令行；表格用 WPS 表格导出分页 PDF 后复用同一打印链路
+- PDF 不引入渲染库：Windows 自带 WinRT PDF 在本机不可用（`REGDB_E_CLASSNOTREG`），改用电脑默认的 PDF-XChange Editor 命令行；表格用 WPS 表格直接 `Worksheet.PrintOut`（不导出临时 PDF）
 - 不做静默自动安装：自动下载可选（默认开），但替换/重启必须由用户在更新弹窗点「立即更新并重启」；先下载到临时目录、由独立进程完成覆盖
 - 不实现打印预览：WPS 自带预览，工具无需重复实现
 - 串行为硬性约束：并发提交会打乱打印机作业顺序，属于正确性问题而非性能问题

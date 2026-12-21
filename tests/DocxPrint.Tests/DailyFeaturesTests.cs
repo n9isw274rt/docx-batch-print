@@ -31,6 +31,64 @@ public class DailyFeaturesTests
         Assert.False(PrintFileKinds.TryGetKind(file, out _));
     }
 
+    [Theory]
+    [InlineData("winspool,Ne01:", "Ne01:")]
+    [InlineData("winspool,Ne00:", "Ne00:")]
+    [InlineData(" winspool,Ne123: ", "Ne123:")]
+    [InlineData("Ne12:", "Ne12:")]
+    [InlineData("winspool,TS004", null)]
+    [InlineData("winspool,", null)]
+    [InlineData("winspool,Ne01:extra", null)]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void WpsSpreadsheet_ParsesDevicePortAliases(string? deviceValue, string? expected)
+    {
+        Assert.Equal(expected, WpsSpreadsheetPrint.ParsePortAlias(deviceValue));
+    }
+
+    [Fact]
+    public void WpsSpreadsheet_EmptyPrinterName_IsRejected()
+    {
+        Assert.False(WpsSpreadsheetPrint.TryGetActivePrinter("", out _, out var error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void WpsSpreadsheet_WorksheetJobs_UseSheetIndexesNotPrintPages()
+    {
+        var all = WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "", out var error);
+        Assert.Null(error);
+        Assert.Equal(new[] { 1, 2, 3 }, all);
+
+        Assert.Equal(new[] { 1, 3 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "1,3", out _));
+        Assert.Equal(new[] { 2, 3 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "2-3", out _));
+        // 多份时每一份内按工作表升序完整重复，而不是把所有份堆在某个工作表。
+        Assert.Equal(new[] { 2, 3, 2, 3 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 2, "3,2", out _));
+        Assert.Equal(new[] { 1, 2, 3, 1, 2, 3 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 2, "", out _));
+        Assert.Equal(new[] { 1, 2, 3 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "3,1-2", out _));
+        Assert.Equal(new[] { 2 }, WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "2,2", out _));
+    }
+
+    [Theory]
+    [InlineData(3, 1, "4")]
+    [InlineData(3, 1, "0")]
+    [InlineData(3, 1, "1-2-3")]
+    [InlineData(3, 1, "abc")]
+    [InlineData(3, 0, "")]
+    [InlineData(0, 1, "")]
+    public void WpsSpreadsheet_InvalidWorksheetJobs_AreRejected(int sheets, int copies, string pages)
+    {
+        Assert.Null(WpsSpreadsheetPrint.BuildWorksheetJobs(sheets, copies, pages, out var error));
+        Assert.False(string.IsNullOrEmpty(error));
+    }
+
+    [Fact]
+    public void WpsSpreadsheet_OutOfRangeError_MentionsWorksheets()
+    {
+        Assert.Null(WpsSpreadsheetPrint.BuildWorksheetJobs(3, 1, "4", out var error));
+        Assert.Contains("工作表", error);
+    }
+
     [Fact]
     public void Settings_DailyIntervalAndPages_RoundTripAndDefaultLegacy()
     {
