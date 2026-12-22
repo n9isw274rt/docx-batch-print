@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，常规版本遵循语义化版本；仅微小 bug 修复使用第四位（如 `1.4.4.1`），见 `CONTRIBUTING.md`。
 
+## [Unreleased]
+
+### 修复
+
+- 修复部分老 HP 固件（如 HP LaserJet Pro MFP M128fn）空闲时仍显示 `● 不可打印` 的问题：这类打印机会把 IPP 的 `printer-is-accepting-jobs` 误报为 `false`；现在用不会出纸的 `Validate-Job` 复核，通过则显示可打印并注明固件误报，被明确拒绝才判不可打印，无法确认显示未知
+- 修复状态详情里的设备型号错误（之前显示 `HP ETHERNET MULTI-ENVIRONMENT`）：优先使用 IPP 型号，SNMP 用 `hrDeviceDescr` 兜底
+- 修复 PJL 只返回 `CODE=10001` 的 HP 机型（如 M128fn）状态显示为未知的问题；现在可识别就绪、离线与预热
+- 兼容 HP Standard TCP/IP Port：HP 端口队列也能解析主机并探测 IPP/SNMP/PJL，不再只显示未知（仍推荐标准 TCP/IP 端口）
+
+### 新增
+
+- 右栏新增「打印机详情」：显示完整状态详情，包含型号/序列号/产品号/固件、驱动/端口/本地队列作业数、黑白/单面/打印速度、IPP 版本与支持格式，以及 HP 网页只读数据（累计印量、卡纸事件、碳粉预计剩余页数）；支持复制诊断信息、打开打印机网页
+- 状态提示补充更详细的设备能力、探测来源与 Validate-Job 复核结果；HP 网页数据仅在 HP 机型上尝试，失败不影响主状态
+
 ## [1.5.0] - 2026-12-21
 
 ### 新增
@@ -379,8 +393,6 @@
 - 依赖 WPS Office 的 COM 接口，未安装 WPS 时无法工作
 - 清空他人的打印作业需要管理员权限
 - WPS 弹出模态对话框时（密码保护、损坏文件）会阻塞当前一份，暂无看门狗
-
-
 
 
 

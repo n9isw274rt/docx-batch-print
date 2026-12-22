@@ -69,6 +69,9 @@ public sealed class MainForm : Form
     private Label _lblTrays = null!;
     private Label _lblAlerts = null!;
     private ToolTip? _deviceTip;
+    private Button _btnDetails = null!;
+    private PrinterStatusSnapshot? _lastSnapshot;
+    private string? _lastSnapshotPrinterName;
     private System.Windows.Forms.Timer _statusTimer = null!;
     private CancellationTokenSource? _statusCts;
     private int _statusSeq;
@@ -162,6 +165,9 @@ public sealed class MainForm : Form
         };
         _cboPrinter.SelectedIndexChanged += (_, _) =>
         {
+            _lastSnapshot = null;
+            _lastSnapshotPrinterName = null;
+            if (_btnDetails is not null) _btnDetails.Enabled = false;
             ShowPrinterHint();
             _ = RefreshSelectedStatusAsync();
         };
@@ -703,7 +709,7 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 10,
+            RowCount = 11,
             Margin = new Padding(8, 0, 0, 0),
             Padding = new Padding(0, 0, 0, 6),
             BackColor = SystemColors.Control,
@@ -718,6 +724,7 @@ public sealed class MainForm : Form
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 设置
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 日志目录
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 打印机详情
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
 
         var railSep = new Panel
@@ -746,6 +753,12 @@ public sealed class MainForm : Form
         btnLogDir.Margin = new Padding(0, 0, 0, 2);
         btnLogDir.Click += (_, _) => OpenLogDirectory();
 
+        _btnDetails = RailButton("打印机详情");
+        _btnDetails.Enabled = false;
+        _btnDetails.Margin = new Padding(0, 0, 0, 2);
+        _btnDetails.Click += (_, _) => ShowDeviceDetails();
+        _deviceTip.SetToolTip(_btnDetails, "查看完整设备详情（含能力、驱动/端口、HP 网页用量等）");
+
         _btnPurge = RailButton("清空打印队列");
         _btnPurge.Margin = new Padding(0);
         _btnPurge.Click += (_, _) => PurgeQueue();
@@ -758,7 +771,8 @@ public sealed class MainForm : Form
         rail.Controls.Add(btnAbout, 0, 6);
         rail.Controls.Add(btnSettings, 0, 7);
         rail.Controls.Add(btnLogDir, 0, 8);
-        rail.Controls.Add(_btnPurge, 0, 9);
+        rail.Controls.Add(_btnDetails, 0, 9);
+        rail.Controls.Add(_btnPurge, 0, 10);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -1271,6 +1285,9 @@ public sealed class MainForm : Form
 
     private void ApplyStatusSnapshot(PrinterStatusSnapshot snapshot)
     {
+        _lastSnapshot = snapshot;
+        _lastSnapshotPrinterName = Selected?.Name;
+        if (_btnDetails is not null) _btnDetails.Enabled = true;
         SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
         _lblReadiness.Text = snapshot.ReadinessText;
         _lblReadiness.ForeColor = ReadinessColor(snapshot.ReadinessLevel);
@@ -1290,6 +1307,7 @@ public sealed class MainForm : Form
 
     private void SetStatusPlaceholders(string tip)
     {
+        if (_btnDetails is not null) _btnDetails.Enabled = false;
         _lblReadiness.Text = "● —";
         _lblReadiness.ForeColor = SystemColors.GrayText;
         _lblReadiness.BackColor = Color.FromArgb(235, 237, 240);
@@ -1303,6 +1321,16 @@ public sealed class MainForm : Form
         _deviceTip?.SetToolTip(_lblTrays, tip);
         _deviceTip?.SetToolTip(_lblAlerts, tip);
         _deviceTip?.SetToolTip(_lblReadiness, tip);
+    }
+
+    private void ShowDeviceDetails()
+    {
+        var snapshot = _lastSnapshot;
+        var printer = Selected;
+        if (snapshot is null || printer is null ||
+            !string.Equals(_lastSnapshotPrinterName, printer.Name, StringComparison.Ordinal)) return;
+        using var form = new DeviceDetailsForm(printer.Name, snapshot);
+        form.ShowDialog(this);
     }
 
     private static Color SlotColor(int level) => level switch

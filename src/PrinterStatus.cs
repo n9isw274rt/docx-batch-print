@@ -26,6 +26,13 @@ public static class PjlStatusParser
         var display = dm.Success ? dm.Groups[1].Value.Trim() : string.Empty;
         var cm = CodeRx.Match(text);
         var code = cm.Success ? cm.Groups[1].Value : string.Empty;
+        // 部分 HP（如 M128fn）的 PJL 只回 CODE，没有 ONLINE=/DISPLAY=。按 HP PJL 资料：
+        // 10001 = READY (online)、10002 = READY (offline)、10003 = WARMING UP。
+        if (online is null)
+        {
+            if (code == "10001") online = true;
+            else if (code == "10002") online = false;
+        }
         int? pages = null;
         var pm = PageCountRx.Match(text);
         if (pm.Success && int.TryParse(pm.Groups[1].Value, out var n)) pages = n;
@@ -53,7 +60,14 @@ public static class PjlStatusParser
             if (Has(d, "就绪", "ready", "idle")) return "就绪";
             return d.Length <= 6 ? d : "未知";
         }
-        return status.Online == true ? "在线" : "未知";
+        if (status.Online == true)
+        {
+            if (status.Code == "10001") return "就绪";
+            if (status.Code == "10003") return "预热";
+            return "在线";
+        }
+        if (status.Code == "10003") return "预热";
+        return "未知";
     }
 
     private static bool Has(string text, params string[] keys) =>
@@ -80,8 +94,10 @@ public static class PrinterStatusProbe
         PjlStatus? pjl = null;
         IppStatusInfo? ipp = null;
         SnmpStatusInfo? snmp = null;
+        HpEwsInfo? ews = null;
+        var host = string.Empty;
 
-        if (!virtualPrinter && !offline && TryResolvePjlHost(entry.Port, out var host))
+        if (!virtualPrinter && !offline && TryResolvePjlHost(entry.Port, out host))
         {
             triedPjl = true;
             // 串行探测：Xerox 嵌入式网络栈同时处理 IPP+SNMP 会互相拖到超时（实测并行 2.8s 两者皆空，
@@ -90,6 +106,13 @@ public static class PrinterStatusProbe
             ipp = await IppStatusProbe.TryProbeAsync(host, ct).ConfigureAwait(false);
             if (ipp is not null)
             {
+                // 部分老固件（M128fn）会把 printer-is-accepting-jobs 误报为 false。
+                // 空闲/处理中时用无副作用的 Validate-Job 复核，成功则不再一票否决。
+                if (ipp.AcceptingJobs == false && ipp.State is 3 or 4)
+                {
+                    var validation = await IppStatusProbe.ValidateJobAsync(host, ct).ConfigureAwait(false);
+                    ipp = ipp with { ValidateJob = validation };
+                }
                 snmp = await SnmpStatusProbe.TryProbeAsync(host, "public", ct).ConfigureAwait(false);
                 using var pjlCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 pjlCts.CancelAfter(snmp is not null ? 1000 : 2500);
@@ -103,14 +126,26 @@ public static class PrinterStatusProbe
                 pjl = await TryProbePjlAsync(host, ct).ConfigureAwait(false);
                 if (pjl is null) snmp = await SnmpStatusProbe.TryProbeAsync(host, "public", ct).ConfigureAwait(false);
             }
+
+            if (LooksLikeHp(entry, ipp, snmp))
+                ews = await HpEwsStatusProbe.TryProbeAsync(host, ct).ConfigureAwait(false);
         }
 
-        return PrinterStatusComposer.Compose(entry.Name, backend, virtualPrinter, offline, triedPjl, pjl, ipp, snmp);
+        return PrinterStatusComposer.Compose(entry.Name, backend, virtualPrinter, offline, triedPjl, pjl, ipp, snmp,
+            entry, ews, host.Length > 0 ? $"http://{host}/" : null);
     }
 
+    private static bool LooksLikeHp(PrinterEntry entry, IppStatusInfo? ipp, SnmpStatusInfo? snmp) =>
+        entry.Name.Contains("HP", StringComparison.OrdinalIgnoreCase) ||
+        entry.DriverName.Contains("HP", StringComparison.OrdinalIgnoreCase) ||
+        (ipp?.Model.Contains("HP", StringComparison.OrdinalIgnoreCase) ?? false) ||
+        (snmp?.Model.Contains("HP", StringComparison.OrdinalIgnoreCase) ?? false) ||
+        (ipp?.DeviceId.Contains("Hewlett-Packard", StringComparison.OrdinalIgnoreCase) ?? false);
+
     /// <summary>
-    /// 标准 TCP/IP 端口从注册表取主机地址（端口名不一定等于 IP，例如 192.168.1.27_1）；
-    /// 只接受能解析到主机名的标准端口，WSD/虚拟端口返回 false。
+    /// 标准 TCP/IP 端口和 HP Standard TCP/IP Port 从注册表取主机地址
+    /// （端口名不一定等于 IP，例如 192.168.1.27_1、IP_192.168.2.36）；
+    /// 只接受能解析到主机名的端口，WSD/虚拟端口返回 false。
     /// </summary>
     public static bool TryResolvePjlHost(string portName, out string host)
     {
@@ -120,23 +155,33 @@ public static class PrinterStatusProbe
             portName.StartsWith("PORTPROMPT", StringComparison.OrdinalIgnoreCase) ||
             portName.StartsWith("WSD-", StringComparison.OrdinalIgnoreCase)) return false;
 
-        try
+        foreach (var monitor in new[] { "Standard TCP/IP Port", "HP Standard TCP/IP Port" })
         {
-            using var key = Registry.LocalMachine.OpenSubKey(
-                @"SYSTEM\CurrentControlSet\Control\Print\Monitors\Standard TCP/IP Port\Ports\" + portName);
-            var value = key?.GetValue("HostName") as string;
-            if (string.IsNullOrWhiteSpace(value)) value = key?.GetValue("IPAddress") as string;
-            if (!string.IsNullOrWhiteSpace(value))
+            try
             {
-                host = value.Trim();
-                return true;
+                using var key = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Print\Monitors\" + monitor + @"\Ports\" + portName);
+                var value = key?.GetValue("HostName") as string;
+                if (string.IsNullOrWhiteSpace(value)) value = key?.GetValue("IPAddress") as string;
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    host = value.Trim();
+                    return true;
+                }
             }
+            catch { /* 读不到注册表就尝试端口名本身 */ }
         }
-        catch { /* 读不到注册表就尝试端口名本身 */ }
 
         if (System.Net.IPAddress.TryParse(portName, out _))
         {
             host = portName;
+            return true;
+        }
+        // HP 端口监视器不在注册表时（或旧配置）仍能从 IP_<地址> 还原主机。
+        if (portName.StartsWith("IP_", StringComparison.OrdinalIgnoreCase) &&
+            System.Net.IPAddress.TryParse(portName[3..], out _))
+        {
+            host = portName[3..];
             return true;
         }
         return false;
@@ -166,7 +211,8 @@ public static class PrinterStatusProbe
                     if (n <= 0) break;
                     sb.Append(Utf8.GetString(buffer, 0, n));
                     var text = sb.ToString();
-                    if (text.Contains("ONLINE=", StringComparison.OrdinalIgnoreCase) &&
+                    if ((text.Contains("ONLINE=", StringComparison.OrdinalIgnoreCase) ||
+                         text.Contains("CODE=", StringComparison.OrdinalIgnoreCase)) &&
                         Regex.IsMatch(text, @"PAGECOUNT\s*\r?\n\s*\d+", RegexOptions.IgnoreCase))
                         break;
                     if (sb.Length > 8192) break;

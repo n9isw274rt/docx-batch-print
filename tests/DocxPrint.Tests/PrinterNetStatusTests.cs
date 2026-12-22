@@ -133,6 +133,92 @@ public class PrinterNetStatusTests
     }
 
     [Fact]
+    public void Compose_IppAcceptingFalseButValidateJobAccepted_IsPrintableWithNote()
+    {
+        var ipp = Ipp(3) with { AcceptingJobs = false, ValidateJob = IppValidateJobOutcome.Accepted };
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M128fn", "就绪", false, false, true,
+            new PjlStatus(true, "就绪", "10001", 10001), ipp, Snmp());
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Contains("Validate-Job 复核成功", s.ReadinessTip);
+        Assert.Contains("固件误报", s.ReadinessTip);
+        Assert.Contains("Validate-Job 成功", s.Tooltip);
+        Assert.Contains("按固件误报处理", s.Tooltip);
+    }
+
+    [Fact]
+    public void Compose_IppAcceptingFalseAndValidateJobRejected_IsCannotPrint()
+    {
+        var ipp = Ipp(3) with { AcceptingJobs = false, ValidateJob = IppValidateJobOutcome.Rejected };
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M128fn", "就绪", false, false, true,
+            new PjlStatus(true, "就绪", "10001", 10001), ipp, Snmp());
+
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Contains("Validate-Job 被拒", s.ReadinessTip);
+        Assert.Contains("Validate-Job 被拒", s.Tooltip);
+    }
+
+    [Theory]
+    [InlineData(IppValidateJobOutcome.Inconclusive)]
+    [InlineData(IppValidateJobOutcome.NotChecked)]
+    public void Compose_IppAcceptingFalseWithoutAcceptedValidation_IsUnknown(IppValidateJobOutcome outcome)
+    {
+        var ipp = Ipp(3) with { AcceptingJobs = false, ValidateJob = outcome };
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M128fn", "就绪", false, false, true,
+            new PjlStatus(true, "就绪", "10001", 10001), ipp, Snmp());
+
+        Assert.Equal("● 未知", s.ReadinessText);
+        Assert.Equal(0, s.ReadinessLevel);
+        Assert.Contains("未能复核", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_IncludesDriverPortQueueAndHpEwsDetails()
+    {
+        var entry = new PrinterEntry("HP LaserJet Pro MFP M127-M128 PCLmS", false)
+        {
+            DriverName = "HP LaserJet Pro MFP M127-M128 PCLmS",
+            Port = "192.168.2.36",
+            LocalJobCount = 0,
+        };
+        var ipp = Ipp(3) with
+        {
+            AcceptingJobs = true,
+            QueuedJobs = 0,
+            Model = "HP LaserJet Pro MFP M128fn",
+            DeviceId = "MFG:Hewlett-Packard;FWVER:20160926;",
+            PagesPerMinute = 21,
+            ColorSupported = false,
+            IppVersions = new[] { "1.0", "1.1", "2.0" },
+            DocumentFormats = new[] { "image/urf", "application/PCLm", "application/octet-stream", "image/jpeg" },
+            SidesSupported = new[] { "one-sided" },
+            UriSecurity = new[] { "none" },
+        };
+        var snmp = new SnmpStatusInfo(new[] { Toner }, Array.Empty<SnmpTray>(), Array.Empty<SnmpAlert>(),
+            "HP ETHERNET MULTI-ENVIRONMENT", "", 0);
+        var ews = new HpEwsInfo("CNBKLCN81J", "CZ184A", 41849, 44, 1250);
+
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M127-M128 PCLmS", "就绪", false, false, true,
+            null, ipp, snmp, entry, ews, "http://192.168.2.36/");
+
+        Assert.Equal("HP LaserJet Pro MFP M128fn", s.Model);
+        Assert.Equal("http://192.168.2.36/", s.WebUrl);
+        Assert.Contains("设备型号：HP LaserJet Pro MFP M128fn（序列号 CNBKLCN81J）", s.Tooltip);
+        Assert.Contains("产品号：CZ184A", s.Tooltip);
+        Assert.Contains("固件：2016-09-26", s.Tooltip);
+        Assert.Contains("驱动：HP LaserJet Pro MFP M127-M128 PCLmS", s.Tooltip);
+        Assert.Contains("端口：192.168.2.36", s.Tooltip);
+        Assert.Contains("本地队列：0 个作业", s.Tooltip);
+        Assert.Contains("能力：黑白；仅单面；21 页/分钟；IPP 1.0/1.1/2.0；格式 URF/PCLm/自动检测/JPEG；无 IPPS/TLS", s.Tooltip);
+        Assert.Contains("累计印量：41849 页", s.Tooltip);
+        Assert.Contains("卡纸事件：44 次", s.Tooltip);
+        Assert.Contains("碳粉预计剩余：约 1250 页", s.Tooltip);
+        Assert.Contains("HP 网页数据（只读）", s.Tooltip);
+    }
+
+    [Fact]
     public void Compose_PjlOnlyHp_KeepsExistingBehaviour()
     {
         var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
@@ -240,6 +326,49 @@ public class PrinterNetStatusTests
         Assert.Null(IppResponseParser.Parse(null));
         Assert.Null(IppResponseParser.Parse(new byte[] { 2, 0, 0, 0x05, 0, 0, 0, 1, 3 }));
         Assert.Null(IppResponseParser.Parse(BuildIppResponse(statusHi: 0x04, (0x23, "printer-state", new byte[] { 0, 0, 0, 3 }))));
+    }
+
+    [Fact]
+    public void IppParser_ReadsCapabilitiesAndMultiValuedAttributes()
+    {
+        var data = BuildIppResponse(
+            (0x23, "printer-state", new byte[] { 0, 0, 0, 3 }),
+            (0x22, "printer-is-accepting-jobs", new byte[] { 1 }),
+            (0x41, "printer-make-and-model", Encoding.UTF8.GetBytes("HP LaserJet Pro MFP M128fn")),
+            (0x41, "printer-device-id", Encoding.UTF8.GetBytes("MFG:Hewlett-Packard;MDL:HP LaserJet Pro MFP M128fn;FWVER:20160926;")),
+            (0x44, "ipp-versions-supported", Encoding.UTF8.GetBytes("1.0")),
+            (0x44, "", Encoding.UTF8.GetBytes("1.1")),
+            (0x44, "", Encoding.UTF8.GetBytes("2.0")),
+            (0x49, "document-format-supported", Encoding.UTF8.GetBytes("image/urf")),
+            (0x49, "", Encoding.UTF8.GetBytes("application/PCLm")),
+            (0x49, "", Encoding.UTF8.GetBytes("image/jpeg")),
+            (0x21, "pages-per-minute", new byte[] { 0, 0, 0, 21 }),
+            (0x22, "color-supported", new byte[] { 0 }),
+            (0x44, "sides-supported", Encoding.UTF8.GetBytes("one-sided")),
+            (0x44, "uri-security-supported", Encoding.UTF8.GetBytes("none")));
+
+        var info = IppResponseParser.Parse(data);
+        Assert.NotNull(info);
+        Assert.Equal(new[] { "1.0", "1.1", "2.0" }, info!.IppVersions);
+        Assert.Equal(new[] { "image/urf", "application/PCLm", "image/jpeg" }, info.DocumentFormats);
+        Assert.Equal(21, info.PagesPerMinute);
+        Assert.False(info.ColorSupported);
+        Assert.Equal(new[] { "one-sided" }, info.SidesSupported);
+        Assert.Equal(new[] { "none" }, info.UriSecurity);
+        Assert.Contains("FWVER:20160926", info.DeviceId);
+    }
+
+    [Fact]
+    public void IppValidateJobStatus_ParsesAcceptedRejectedAndUnknown()
+    {
+        Assert.Equal(IppValidateJobOutcome.Accepted,
+            IppStatusProbe.ParseValidateJobStatus(new byte[] { 2, 0, 0, 0, 0, 0, 0, 1, 3 }));
+        Assert.Equal(IppValidateJobOutcome.Rejected,
+            IppStatusProbe.ParseValidateJobStatus(new byte[] { 2, 0, 0x05, 0x06, 0, 0, 0, 1, 3 }));
+        Assert.Equal(IppValidateJobOutcome.Inconclusive,
+            IppStatusProbe.ParseValidateJobStatus(new byte[] { 2, 0, 0x05, 0x07, 0, 0, 0, 1, 3 }));
+        Assert.Equal(IppValidateJobOutcome.Inconclusive, IppStatusProbe.ParseValidateJobStatus(null));
+        Assert.Equal(IppValidateJobOutcome.Inconclusive, IppStatusProbe.ParseValidateJobStatus(new byte[] { 2, 0 }));
     }
 
     private static byte[] BuildIppResponse(params (byte Tag, string Name, byte[] Value)[] attrs) => BuildIppResponse(statusHi: 0, attrs);

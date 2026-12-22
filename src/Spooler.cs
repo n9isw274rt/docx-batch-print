@@ -12,6 +12,8 @@ public sealed class PrinterEntry
 
     public string Name { get; }
     public string Port { get; set; } = string.Empty;
+    public string DriverName { get; set; } = string.Empty;
+    public int LocalJobCount { get; set; }
     public uint Status { get; set; }
     public bool IsDefault { get; }
 
@@ -58,9 +60,11 @@ public sealed class PrinterEntry
     /// <summary>查端口和状态。网络打印机要几百毫秒，所以只在后台线程调。</summary>
     public void RefreshDetails()
     {
-        var (status, port) = Spooler.GetInfo(Name);
+        var (status, port, driverName, localJobs) = Spooler.GetInfo(Name);
         Status = status;
         Port = port;
+        DriverName = driverName;
+        LocalJobCount = localJobs;
     }
 
     public override string ToString()
@@ -221,21 +225,27 @@ internal static class Spooler
         return result.OrderBy(p => p.Name, StringComparer.CurrentCulture).ToList();
     }
 
-    /// <summary>拿打印机状态和端口号（端口用于 "打印机名 on Ne00:" 这种老式 ActivePrinter 写法）。</summary>
-    public static (uint Status, string Port) GetInfo(string printerName)
+    /// <summary>
+    /// 拿打印机状态、端口号、驱动名和本机队列作业数
+    /// （端口用于 "打印机名 on Ne00:" 这种老式 ActivePrinter 写法）。
+    /// </summary>
+    public static (uint Status, string Port, string DriverName, int LocalJobCount) GetInfo(string printerName)
     {
-        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return (0, string.Empty);
+        if (!OpenPrinter(printerName, out var h, IntPtr.Zero)) return (0, string.Empty, string.Empty, 0);
         try
         {
             GetPrinter(h, 2, IntPtr.Zero, 0, out var needed);
-            if (needed == 0) return (0, string.Empty);
+            if (needed == 0) return (0, string.Empty, string.Empty, 0);
 
             var buf = Marshal.AllocHGlobal((int)needed);
             try
             {
-                if (!GetPrinter(h, 2, buf, needed, out _)) return (0, string.Empty);
+                if (!GetPrinter(h, 2, buf, needed, out _)) return (0, string.Empty, string.Empty, 0);
                 var info = Marshal.PtrToStructure<PRINTER_INFO_2>(buf);
-                return (info.Status, Marshal.PtrToStringUni(info.pPortName) ?? string.Empty);
+                return (info.Status,
+                    Marshal.PtrToStringUni(info.pPortName) ?? string.Empty,
+                    Marshal.PtrToStringUni(info.pDriverName) ?? string.Empty,
+                    (int)Math.Min(info.cJobs, (uint)int.MaxValue));
             }
             finally { Marshal.FreeHGlobal(buf); }
         }
@@ -328,5 +338,3 @@ internal static class Spooler
         finally { ClosePrinter(h); }
     }
 }
-
-

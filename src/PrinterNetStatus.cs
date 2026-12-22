@@ -2,8 +2,18 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DocxPrint;
+
+/// <summary>IPP Validate-Job 的复核结果（Validate-Job 不会实际打印）。</summary>
+public enum IppValidateJobOutcome
+{
+    NotChecked,
+    Accepted,
+    Rejected,
+    Inconclusive,
+}
 
 /// <summary>IPP Get-Printer-Attributes 中与显示有关的部分（其余忽略）。</summary>
 public sealed record IppStatusInfo(
@@ -13,7 +23,21 @@ public sealed record IppStatusInfo(
     IReadOnlyList<string> AlertDescriptions,
     bool? AcceptingJobs,
     int? QueuedJobs,
-    string Model);
+    string Model)
+{
+    public string DeviceId { get; init; } = string.Empty;
+    public IReadOnlyList<string> IppVersions { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> DocumentFormats { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> MediaReady { get; init; } = Array.Empty<string>();
+    public string MediaDefault { get; init; } = string.Empty;
+    public int? PagesPerMinute { get; init; }
+    public bool? ColorSupported { get; init; }
+    public IReadOnlyList<string> SidesSupported { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> UriSecurity { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> PrinterUris { get; init; } = Array.Empty<string>();
+    public string MoreInfo { get; init; } = string.Empty;
+    public IppValidateJobOutcome ValidateJob { get; init; }
+}
 
 /// <summary>SNMP Printer MIB 的耗材记录（prtMarkerSupplies）。</summary>
 public sealed record SnmpSupply(string Name, int Type, int Unit, int Level, int MaxCapacity)
@@ -66,7 +90,12 @@ public sealed record PrinterStatusSnapshot(
     int AlertLevel = 0,
     string ReadinessText = "● 未知",
     string ReadinessTip = "无法确认是否可打印。",
-    int ReadinessLevel = 0);
+    int ReadinessLevel = 0)
+{
+    public string? Model { get; init; }
+    public string? WebUrl { get; init; }
+    public DateTime ProbedAt { get; init; }
+}
 
 /// <summary>IPP 响应解析：只取印刷机状态相关属性，不引入 XML/JSON 依赖。</summary>
 public static class IppResponseParser
@@ -84,19 +113,39 @@ public static class IppResponseParser
         var reasons = new List<string>();
         var alerts = new List<string>();
         var descriptions = new List<string>();
+        var deviceId = string.Empty;
+        var ippVersions = new List<string>();
+        var formats = new List<string>();
+        var mediaReady = new List<string>();
+        var mediaDefault = string.Empty;
+        int? pagesPerMinute = null;
+        bool? colorSupported = null;
+        var sides = new List<string>();
+        var uriSecurity = new List<string>();
+        var printerUris = new List<string>();
+        var moreInfo = string.Empty;
+
+        static void AddText(List<string> list, string value)
+        {
+            if (value.Length > 0) list.Add(value);
+        }
 
         var pos = 8;
+        var lastName = string.Empty;
         while (pos < data.Length)
         {
             var tag = data[pos++];
             if (tag == 0x03) break; // end-of-attributes-tag
-            if (tag <= 0x0F) continue; // delimiter (operation/job/printer/unsupported)
+            if (tag <= 0x0F) { lastName = string.Empty; continue; } // delimiter (operation/job/printer/unsupported)
             if (pos + 2 > data.Length) break;
             var nameLen = (data[pos] << 8) | data[pos + 1];
             pos += 2;
             if (pos + nameLen + 2 > data.Length) break;
             var name = Encoding.UTF8.GetString(data, pos, nameLen);
             pos += nameLen;
+            // 1setOf 的后续值 name-length 为 0，沿用上一个属性名（ipp-versions-supported 等）。
+            if (name.Length == 0) name = lastName;
+            else lastName = name;
             var valueLen = (data[pos] << 8) | data[pos + 1];
             pos += 2;
             if (pos + valueLen > data.Length) break;
@@ -130,9 +179,55 @@ public static class IppResponseParser
                     var m = DecodeIppText(tag, raw);
                     if (m.Length > 0) model = m;
                     break;
+                case "printer-device-id":
+                    deviceId = DecodeIppText(tag, raw);
+                    break;
+                case "ipp-versions-supported":
+                    AddText(ippVersions, DecodeIppText(tag, raw));
+                    break;
+                case "document-format-supported":
+                    AddText(formats, DecodeIppText(tag, raw));
+                    break;
+                case "media-ready":
+                    AddText(mediaReady, DecodeIppText(tag, raw));
+                    break;
+                case "media-default":
+                    mediaDefault = DecodeIppText(tag, raw);
+                    break;
+                case "pages-per-minute" when valueLen >= 4:
+                    pagesPerMinute = (raw[0] << 24) | (raw[1] << 16) | (raw[2] << 8) | raw[3];
+                    break;
+                case "color-supported" when valueLen >= 1:
+                    colorSupported = raw[0] != 0;
+                    break;
+                case "sides-supported":
+                    AddText(sides, DecodeIppText(tag, raw));
+                    break;
+                case "uri-security-supported":
+                    AddText(uriSecurity, DecodeIppText(tag, raw));
+                    break;
+                case "printer-uri-supported":
+                    AddText(printerUris, DecodeIppText(tag, raw));
+                    break;
+                case "printer-more-info":
+                    moreInfo = DecodeIppText(tag, raw);
+                    break;
             }
         }
-        return new IppStatusInfo(state, reasons, alerts, descriptions, accepting, queued, model);
+        return new IppStatusInfo(state, reasons, alerts, descriptions, accepting, queued, model)
+        {
+            DeviceId = deviceId,
+            IppVersions = ippVersions,
+            DocumentFormats = formats,
+            MediaReady = mediaReady,
+            MediaDefault = mediaDefault,
+            PagesPerMinute = pagesPerMinute,
+            ColorSupported = colorSupported,
+            SidesSupported = sides,
+            UriSecurity = uriSecurity,
+            PrinterUris = printerUris,
+            MoreInfo = moreInfo,
+        };
     }
 
     private static string DecodeIppText(int tag, ReadOnlySpan<byte> raw)
@@ -161,6 +256,9 @@ public static class IppStatusProbe
     {
         "printer-state", "printer-state-reasons", "printer-alert", "printer-alert-description",
         "printer-is-accepting-jobs", "queued-job-count", "printer-make-and-model",
+        "printer-device-id", "ipp-versions-supported", "document-format-supported", "media-ready",
+        "media-default", "pages-per-minute", "color-supported", "sides-supported",
+        "uri-security-supported", "printer-uri-supported", "printer-more-info",
     };
 
     private static HttpClient CreateHttp()
@@ -194,6 +292,48 @@ public static class IppStatusProbe
         return null;
     }
 
+    /// <summary>
+    /// 只读复核：Validate-Job 不创建真实作业、不出纸。仅用状态码区分：
+    /// successful-ok=可接受；server-error-not-accepting-jobs=明确拒绝；其他=无法确认。
+    /// </summary>
+    public static async Task<IppValidateJobOutcome> ValidateJobAsync(string host, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2.5));
+        foreach (var path in new[] { "/ipp", "/ipp/print" })
+        {
+            try
+            {
+                var uri = $"ipp://{host}{path}";
+                using var content = new ByteArrayContent(BuildValidateJobRequest(uri));
+                content.Headers.ContentType = new MediaTypeHeaderValue("application/ipp");
+                using var request = new HttpRequestMessage(HttpMethod.Post, $"http://{host}{path}") { Content = content };
+                using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+                if (!response.IsSuccessStatusCode) continue;
+                var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false);
+                var outcome = ParseValidateJobStatus(bytes);
+                if (outcome != IppValidateJobOutcome.Inconclusive) return outcome;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (OperationCanceledException) { break; }
+            catch { /* 继续尝试下一个路径 */ }
+        }
+        return IppValidateJobOutcome.Inconclusive;
+    }
+
+    /// <summary>从 Validate-Job 响应头读状态码；只认 0x0000 和 0x0506。</summary>
+    public static IppValidateJobOutcome ParseValidateJobStatus(byte[]? data)
+    {
+        if (data is null || data.Length < 8 || data[0] != 2) return IppValidateJobOutcome.Inconclusive;
+        var status = (data[2] << 8) | data[3];
+        return status switch
+        {
+            0x0000 => IppValidateJobOutcome.Accepted,
+            0x0506 => IppValidateJobOutcome.Rejected, // server-error-not-accepting-jobs
+            _ => IppValidateJobOutcome.Inconclusive,
+        };
+    }
+
     private static byte[] BuildRequest(string printerUri)
     {
         var ms = new MemoryStream();
@@ -204,6 +344,22 @@ public static class IppStatusProbe
         WriteAttribute(ms, 0x48, "attributes-natural-language", "en");
         WriteAttribute(ms, 0x45, "printer-uri", printerUri);
         foreach (var a in RequestedAttributes) WriteAttribute(ms, 0x44, "requested-attributes", a);
+        ms.WriteByte(0x03);
+        return ms.ToArray();
+    }
+
+    private static byte[] BuildValidateJobRequest(string printerUri)
+    {
+        var ms = new MemoryStream();
+        // version 2.0, Validate-Job (0x0004), request-id 2；不附带文档数据
+        ms.Write(new byte[] { 2, 0, 0x00, 0x04, 0x00, 0x00, 0x00, 0x02 });
+        ms.WriteByte(0x01); // operation-attributes-tag
+        WriteAttribute(ms, 0x47, "attributes-charset", "utf-8");
+        WriteAttribute(ms, 0x48, "attributes-natural-language", "en");
+        WriteAttribute(ms, 0x45, "printer-uri", printerUri);
+        WriteAttribute(ms, 0x42, "requesting-user-name", "docxprint");
+        WriteAttribute(ms, 0x42, "job-name", "docxprint-status-check");
+        WriteAttribute(ms, 0x49, "document-format", "application/octet-stream");
         ms.WriteByte(0x03);
         return ms.ToArray();
     }
@@ -240,6 +396,16 @@ public static class SnmpStatusProbe
             var sys = await session.GetAsync("1.3.6.1.2.1.1.1.0", token).ConfigureAwait(false);
             if (sys is null) return null;
             var model = sys.AsString().Split(';')[0].Trim();
+            // HP 的 sysDescr 常是 "HP ETHERNET MULTI-ENVIRONMENT"，不是型号；
+            // hrDeviceDescr 才是 "HP LaserJet Pro MFP M128fn"。读不到再保留 sysDescr。
+            try
+            {
+                var hr = await session.GetAsync("1.3.6.1.2.1.25.3.2.1.3.1", token).ConfigureAwait(false);
+                var descr = hr?.AsString().Replace("\0", string.Empty).Trim();
+                if (!string.IsNullOrWhiteSpace(descr)) model = descr;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+            catch { }
 
             var supplies = new List<SnmpSupply>();
             var trays = new List<SnmpTray>();
@@ -545,14 +711,17 @@ public static class PrinterStatusComposer
 {
     public static PrinterStatusSnapshot Compose(
         string printerName, string backend, bool virtualPrinter, bool offline, bool triedPjl,
-        PjlStatus? pjl, IppStatusInfo? ipp, SnmpStatusInfo? snmp)
+        PjlStatus? pjl, IppStatusInfo? ipp, SnmpStatusInfo? snmp,
+        PrinterEntry? entry = null, HpEwsInfo? ews = null, string? webUrl = null)
     {
         if (virtualPrinter)
             return new PrinterStatusSnapshot("虚拟", Join("打印机：" + printerName, "后台状态：" + backend, "设备状态：虚拟/文件打印机，无设备状态", "提示：虚拟/文件打印机没有可探测的设备状态。"),
-                ReadinessText: "● 虚拟", ReadinessTip: "虚拟/文件打印机不探测实际出纸能力。", ReadinessLevel: 0);
+                ReadinessText: "● 虚拟", ReadinessTip: "虚拟/文件打印机不探测实际出纸能力。", ReadinessLevel: 0)
+            { WebUrl = webUrl };
         if (offline)
             return new PrinterStatusSnapshot("离线", Join("打印机：" + printerName, "后台状态：" + backend, "设备状态：离线（未探测设备）", "提示：打印机当前离线；其他电脑提交的作业无法在本机队列看到。"),
-                ReadinessText: "● 不可打印", ReadinessTip: "打印机离线，不可打印。", ReadinessLevel: 2);
+                ReadinessText: "● 不可打印", ReadinessTip: "打印机离线，不可打印。", ReadinessLevel: 2)
+            { WebUrl = webUrl };
 
         var supplies = BuildSupplies(snmp);
         var trays = BuildTrays(snmp);
@@ -586,16 +755,38 @@ public static class PrinterStatusComposer
         if (ipp is not null) stateBits.Add($"IPP：{IppStateLabel(ipp.State)}");
         if (pjl is not null) stateBits.Add($"PJL：{PjlStatusParser.ShortLabel(pjl)}{(string.IsNullOrWhiteSpace(pjl.Code) ? "" : $"（CODE={pjl.Code}）")}");
         lines.Add($"设备状态：{shortText}" + (stateBits.Count > 0 ? $"（{string.Join("，", stateBits)}）" : ""));
-        var model = !string.IsNullOrWhiteSpace(snmp?.Model) ? snmp!.Model : ipp?.Model ?? string.Empty;
-        if (model.Length > 0) lines.Add($"设备型号：{model}" + (string.IsNullOrWhiteSpace(snmp?.Serial) ? "" : $"（序列号 {snmp!.Serial}）"));
+        var model = !string.IsNullOrWhiteSpace(ipp?.Model) ? ipp!.Model : snmp?.Model ?? string.Empty;
+        var serial = !string.IsNullOrWhiteSpace(snmp?.Serial) ? snmp!.Serial : ews?.Serial ?? string.Empty;
+        if (model.Length > 0) lines.Add($"设备型号：{model}" + (serial.Length == 0 ? "" : $"（序列号 {serial}）"));
+        else if (serial.Length > 0) lines.Add($"序列号：{serial}");
+        if (ews?.ProductNumber is { Length: > 0 } productNumber) lines.Add($"产品号：{productNumber}");
+        if (ipp?.DeviceId is { Length: > 0 } deviceId)
+        {
+            var firmware = ExtractFirmware(deviceId);
+            if (firmware.Length > 0) lines.Add($"固件：{firmware}");
+        }
+        if (entry is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(entry.DriverName)) lines.Add($"驱动：{entry.DriverName}");
+            if (!string.IsNullOrWhiteSpace(entry.Port)) lines.Add($"端口：{entry.Port}");
+            lines.Add($"本地队列：{entry.LocalJobCount} 个作业");
+        }
         if (ipp is not null)
         {
             var ippBits = new List<string> { $"状态 {IppStateLabel(ipp.State)}" };
             if (ipp.Reasons.Count > 0) ippBits.Add("原因 " + string.Join(", ", ipp.Reasons));
             if (ipp.QueuedJobs is int q) ippBits.Add($"排队 {q}");
-            if (ipp.AcceptingJobs == false) ippBits.Add("不接受新作业");
+            if (ipp.AcceptingJobs == false) ippBits.Add("自报不接受新作业");
             lines.Add("IPP：" + string.Join("；", ippBits));
+            if (ipp.ValidateJob == IppValidateJobOutcome.Accepted)
+                lines.Add("复核：Validate-Job 成功（未实际打印）→ IPP“不接受新作业”按固件误报处理");
+            else if (ipp.ValidateJob == IppValidateJobOutcome.Rejected)
+                lines.Add("复核：Validate-Job 被拒 → 打印机当前不接受新作业");
+            else if (ipp.ValidateJob == IppValidateJobOutcome.Inconclusive)
+                lines.Add("复核：Validate-Job 未能确认（不支持或响应异常）");
             if (ipp.AlertDescriptions.Count > 0) lines.Add("IPP 告警原文：" + string.Join("；", ipp.AlertDescriptions));
+            var capabilities = BuildCapabilities(ipp);
+            if (capabilities.Length > 0) lines.Add("能力：" + capabilities);
         }
         if (alerts.Issues.Count > 0)
         {
@@ -624,21 +815,42 @@ public static class PrinterStatusComposer
                 lines.Add($"  {meta}：{pct}" + (t.MaxCapacity > 0 && t.Level >= 0 ? $"（{t.Level} / {t.MaxCapacity} 张）" : ""));
             }
         }
+        if (ews is not null)
+        {
+            var ewsBits = new List<string>();
+            if (ews.TotalImpressions is long totalImpressions) ewsBits.Add($"累计印量：{totalImpressions} 页");
+            if (ews.JamEvents is long jamEvents) ewsBits.Add($"卡纸事件：{jamEvents} 次");
+            if (ews.EstimatedPagesRemaining is long remaining) ewsBits.Add($"碳粉预计剩余：约 {remaining} 页");
+            if (ewsBits.Count > 0)
+            {
+                lines.Add("HP 网页数据（只读）：");
+                foreach (var bit in ewsBits) lines.Add("  " + bit);
+            }
+        }
         var pages = pjl?.PageCount ?? snmp?.PageCount;
-        if (pages is int pg) lines.Add($"累计页数：{pg}");
+        if (ews?.TotalImpressions is null && pages is int pg) lines.Add($"累计页数：{pg}");
         if (pjl is not null) lines.Add($"设备面板：{(string.IsNullOrWhiteSpace(pjl.Display) ? "—" : pjl.Display)}；在线：{(pjl.Online == true ? "是" : pjl.Online == false ? "否" : "未知")}");
         var sources = new List<string>();
         if (ipp is not null) sources.Add("IPP");
+        if (ipp?.ValidateJob is IppValidateJobOutcome.Accepted or IppValidateJobOutcome.Rejected or IppValidateJobOutcome.Inconclusive)
+            sources.Add("Validate-Job");
         if (snmp is not null) sources.Add("SNMP");
         if (pjl is not null) sources.Add("PJL（端口 9100）");
+        if (ews is not null) sources.Add("HP 网页");
         lines.Add("探测方式：" + (sources.Count > 0 ? string.Join(" + ", sources) : triedPjl ? "PJL（无响应或不支持）" : "仅后台状态（该端口不支持网络探测）"));
-        lines.Add($"探测时间：{DateTime.Now:HH:mm:ss}");
+        var probedAt = DateTime.Now;
+        lines.Add($"探测时间：{probedAt:HH:mm:ss}");
         lines.Add("提示：其他电脑提交的作业无法在本机队列看到；设备状态来自打印机自身，可能短暂滞后。");
         return new PrinterStatusSnapshot(shortText, string.Join(Environment.NewLine, lines),
             supplies.Text, supplies.Tip, supplies.Level,
             trays.Text, trays.Tip, trays.Level,
             alerts.Text, alerts.Tip, alerts.Level,
-            readiness.Text, readiness.Tip, readiness.Level);
+            readiness.Text, readiness.Tip, readiness.Level)
+        {
+            Model = model,
+            WebUrl = webUrl,
+            ProbedAt = probedAt,
+        };
     }
 
     /// <summary>
@@ -655,7 +867,8 @@ public static class PrinterStatusComposer
 
         var blockers = new List<string>();
         if (critical is { Short: not null }) blockers.Add(critical.Text);
-        if (ipp?.AcceptingJobs == false) blockers.Add("打印机不接受新作业（IPP）");
+        if (ipp?.AcceptingJobs == false && ipp.ValidateJob == IppValidateJobOutcome.Rejected)
+            blockers.Add("打印机不接受新作业（Validate-Job 被拒）");
         if (ipp?.State == 5) blockers.Add("打印机已停止" + (ipp.Reasons.Count > 0 ? $"（{string.Join(", ", ipp.Reasons)}）" : ""));
         if (ipp is null && pjl is not null)
         {
@@ -665,6 +878,9 @@ public static class PrinterStatusComposer
                 blockers.Add($"设备面板：{panel}");
         }
         if (blockers.Count > 0) return ("● 不可打印", "不可打印：" + string.Join("；", blockers) + "。", 2);
+        if (ipp?.AcceptingJobs == false &&
+            ipp.ValidateJob is not (IppValidateJobOutcome.Accepted or IppValidateJobOutcome.Rejected))
+            return ("● 未知", "无法确认是否可打印：IPP 自报不接受新作业，Validate-Job 未能复核。", 0);
 
         var hasState = backend is "打印中" or "处理中"
             || ipp?.State is 3 or 4
@@ -674,10 +890,65 @@ public static class PrinterStatusComposer
 
         var notes = warnings.Select(w => w.Text).Where(t => t.Length > 0).Distinct().ToList();
         var tip = "当前可打印。" + (notes.Count > 0 ? "注意：" + string.Join("；", notes) + "（不影响其他纸盒/其他作业时仍可打印）。" : "");
+        if (ipp is { AcceptingJobs: false, ValidateJob: IppValidateJobOutcome.Accepted })
+            tip += "说明：IPP 自报不接受新作业，但 Validate-Job 复核成功，判定为固件误报。";
         return ("● 可打印", tip, 1);
     }
 
     private static string IppStateLabel(int state) => state switch { 3 => "空闲", 4 => "处理中", 5 => "已停止", _ => "未知" };
+
+    private static string BuildCapabilities(IppStatusInfo ipp)
+    {
+        var parts = new List<string>();
+        if (ipp.ColorSupported is bool color) parts.Add(color ? "彩色" : "黑白");
+        if (ipp.SidesSupported.Count > 0)
+        {
+            var duplex = ipp.SidesSupported.Any(s => s.StartsWith("two-sided", StringComparison.OrdinalIgnoreCase));
+            parts.Add(duplex ? "支持双面" : "仅单面");
+        }
+        if (ipp.PagesPerMinute is int ppm && ppm > 0) parts.Add($"{ppm} 页/分钟");
+        if (ipp.IppVersions.Count > 0) parts.Add("IPP " + string.Join("/", ipp.IppVersions));
+        if (ipp.DocumentFormats.Count > 0)
+            parts.Add("格式 " + string.Join("/", ipp.DocumentFormats.Select(FormatDocumentFormat).Distinct()));
+        if (ipp.UriSecurity.Count > 0)
+            parts.Add(ipp.UriSecurity.All(s => s.Equals("none", StringComparison.OrdinalIgnoreCase))
+                ? "无 IPPS/TLS"
+                : "IPPS：" + string.Join("/", ipp.UriSecurity));
+        if (ipp.MediaReady.Count > 0)
+        {
+            var media = ipp.MediaReady.Select(FriendlyMediaName).Where(x => x.Length > 0).Distinct().ToList();
+            if (media.Count > 0) parts.Add("纸张 " + string.Join("/", media));
+        }
+        return string.Join("；", parts);
+    }
+
+    private static string FormatDocumentFormat(string mime) => mime.ToLowerInvariant() switch
+    {
+        "image/urf" => "URF",
+        "application/pclm" => "PCLm",
+        "application/octet-stream" => "自动检测",
+        "image/jpeg" => "JPEG",
+        "application/pdf" => "PDF",
+        "image/pwg-raster" => "PWG Raster",
+        _ => mime,
+    };
+
+    private static string FriendlyMediaName(string media)
+    {
+        var m = Regex.Match(media, @"^iso_a(\d+)_", RegexOptions.IgnoreCase);
+        if (m.Success) return "A" + m.Groups[1].Value;
+        if (media.StartsWith("na_letter", StringComparison.OrdinalIgnoreCase)) return "Letter";
+        if (media.StartsWith("na_legal", StringComparison.OrdinalIgnoreCase)) return "Legal";
+        return media;
+    }
+
+    private static string ExtractFirmware(string deviceId)
+    {
+        var m = Regex.Match(deviceId, @"FWVER:(\d{8})", RegexOptions.IgnoreCase);
+        if (!m.Success) return string.Empty;
+        var s = m.Groups[1].Value;
+        return $"{s[..4]}-{s[4..6]}-{s[6..8]}";
+    }
 
     private static string Join(params string[] lines) => string.Join(Environment.NewLine, lines);
 

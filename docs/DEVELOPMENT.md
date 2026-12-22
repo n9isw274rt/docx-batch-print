@@ -295,6 +295,21 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 **验证**：临时控制台直连 `IppStatusProbe`/`SnmpStatusProbe` 实测串行 IPP ~0.24s、SNMP ~0.54s、完整 `ProbeAsync` ≈1.5s（偶发打印机网络栈刚被并行压过时 ~5s，仍能出结果）；实际启动新界面（Win10 100%）在 **880×520** 与 1000×700 下，显示 `● 可打印`、`设备：就绪`、`告警：纸盒4 缺纸`、`耗材：碳粉 57% · 感光鼓 66%`、`纸盒：1 75% · 2 75% · 3 50% · 4 空 · 旁路 空`，右栏底部按钮完整可见、默认打印机名完整；未打印任何作业（只读探测）。**未实机触发卡纸/门开/停止/缺粉等故障状态**：其映射与阻断结论由单测覆盖，灯/门等物理状态无法在不干扰打印机的情况下制造；`正在打印` 仍只表示设备忙，不区分来源。
 
+### HP M128fn 状态误报修复与详情增强（2026-12-22）
+
+**实测对象**：HP LaserJet Pro MFP M128fn（产品号 CZ184A，序列号 CNBKLCN81J，固件 2016-09-26，IP `192.168.2.36`，标准 TCP/IP RAW 9100，驱动 `HP LaserJet Pro MFP M127-M128 PCLmS 11.21.00.2679`）。固件较老，是本次误报的来源。
+
+- **IPP**：支持 1.0/1.1/2.0；`/ipp` 与 `/ipp/print`（80/631 明文 HTTP）；`uri-security-supported=none`，无 IPPS；document-format 为 `image/urf`、`application/PCLm`、`application/octet-stream`、`image/jpeg`，不支持 PDF/PWG Raster；`sides-supported=one-sided`、`color-supported=false`、21 ppm、`page-ranges-supported=false`。
+- **误报**：16:40–17:47 间多次查询 IPP：`printer-state=3` 空闲、`reasons=none`，但 `printer-is-accepting-jobs=false`、`queued-job-count=3`；同时 IPP Get-Jobs(not-completed) 为空、Validate-Job 返回 0x0000、EWS 状态 ready、Windows 队列为空。17:47 复查时打印机 IPP 已恢复 `accepting=true / queued=0`（误报暂时消失，无法稳定复现），因此判定按“用 Validate-Job 复核”实现，并用单测覆盖三种结果。
+- **Validate-Job**：`IppStatusProbe.ValidateJobAsync` 仅在 IPP `accepting=false` 且 state 3/4 时调用；2.5s 超时，试 `/ipp` → `/ipp/print`；仅 `0x0000=Accepted`、`0x0506=Rejected`，其余 Inconclusive。请求不带文档数据，不创建真实作业、不出纸；实测 C# 调用返回 Accepted。
+- **SNMP**：`sysDescr=HP ETHERNET MULTI-ENVIRONMENT`（不能当型号），`hrDeviceDescr=HP LaserJet Pro MFP M128fn`；`hrPrinterStatus=3`；耗材 1 条 CC388A 90%；纸盒/告警/序列号/页数表为空或 0。Compose 的型号改为优先 IPP model，其次 SNMP（已改用 `hrDeviceDescr`）。
+- **PJL**：`@PJL INFO STATUS` 只回 `CODE=10001`（无 `ONLINE=`/`DISPLAY=`）；`@PJL INFO PAGECOUNT` 回 10001（与 HP 网页累计印量 41849 不一致，故有 EWS 数据时不再显示 PJL 页数）。按 HP PJL 资料 10001=READY(online)、10002=ready(offline)、10003=warm up；`TryProbePjlAsync` 提前结束条件加入 `CODE=`，`PjlStatusParser` 在缺 `ONLINE` 时按 code 推断。
+- **EWS（只读，1.5s 总超时）**：`/DevMgmt/ProductConfigDyn.xml` 给序列号 CNBKLCN81J、产品号 CZ184A；`/DevMgmt/ProductUsageDyn.xml` 给累计印量 41849、卡纸事件 44、碳粉预计剩余 1250 页。仅对名称/驱动/型号含 HP 或 Hewlett-Packard 的队列请求；404/超时返回 null，不影响主状态；`HpEwsStatusProbe.Parse` 可用字符串单测。
+- **HP 端口**：`TryResolvePjlHost` 增加 `Monitors\HP Standard TCP/IP Port\Ports\<端口>` 回退，并支持 `IP_<IP>` 端口名兜底；HP 端口队列之前只显示“未知”（`仅后台状态`）的根因是只读标准端口注册表。仍推荐标准 TCP/IP。
+- **UI**：右栏底部新增「打印机详情」（初始禁用，探测成功后启用）；打开 `DeviceDetailsForm` 显示 `snapshot.Tooltip`，含复制诊断信息、打开打印机网页。顶部设备行不增加按钮，避免挤占下拉框（曾试过顶行加「详情」，880 下下拉框从 299 缩到 220、默认队列名被截断，已撤回）。880×520 与 1000×700 截图验证。
+- **测试**：`PrinterNetStatusTests` 新增 Validate-Job 接受/拒绝/未确认、能力/多值属性解析、驱动/端口/EWS 详情；`PrinterStatusTests` 新增 CODE-only PJL 与 HP 端口；新增 `PrinterDetailsTests`（EWS 解析）。`dotnet build -warnaserror` 0 警告，`dotnet test` 全部通过（数量以实际输出为准）。实际探针：`ProbeAsync` 约 1.3s（IPP ~1.0s + SNMP/PJL/EWS 其余），显示 `● 可打印`、正确型号/固件/序列号/产品号、能力与 41849 页等。
+- **未实机出纸验证**：本轮只做只读探测与 GUI 打开/关闭详情；打印机 IPP 误报在 17:47 前可复现，但修复验证时已恢复 `accepting=true`，故“accepting=false → Validate-Job → 可打印”的完整链路由单测与 Validate-Job 实测结合验证，未等到打印机再次误报。HP 网页数据为只读补充；M128fn 无纸盒余量数据。
+
 ### 设置（2026-12-15 重做）
 
 - 分组与文案见 README「设置」；数值范围/步长不变（超时 10–3600/10s，卡死 10–3600/10s，日志 0–3650/5 天），滚轮一格一步不变。

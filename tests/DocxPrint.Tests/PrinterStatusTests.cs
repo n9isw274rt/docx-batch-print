@@ -18,6 +18,29 @@ public class PrinterStatusTests
         Assert.Equal("就绪", PjlStatusParser.ShortLabel(s));
     }
 
+    [Fact]
+    public void PjlParser_InfersOnlineFromCodeOnlyResponse()
+    {
+        // M128fn 只回 CODE=10001，没有 ONLINE=/DISPLAY=。
+        const string raw = "@PJL INFO STATUS\r\nCODE=10001\r\n@PJL INFO PAGECOUNT\r\n53514\r\n";
+        var s = PjlStatusParser.Parse(raw);
+
+        Assert.True(s.Online);
+        Assert.Equal("10001", s.Code);
+        Assert.Equal(53514, s.PageCount);
+        Assert.Equal("就绪", PjlStatusParser.ShortLabel(s));
+    }
+
+    [Theory]
+    [InlineData("10001", true, "就绪")]
+    [InlineData("10002", false, "离线")]
+    [InlineData("10003", null, "预热")]
+    public void PjlShortLabel_MapsCodeOnlyStatuses(string code, bool? online, string expected)
+    {
+        var s = new PjlStatus(online, "", code, null);
+        Assert.Equal(expected, PjlStatusParser.ShortLabel(s));
+    }
+
     [Theory]
     [InlineData("正在打印", "正在打印")]
     [InlineData("纸盒 1 缺纸", "缺纸")]
@@ -79,5 +102,12 @@ public class PrinterStatusTests
         Assert.False(PrinterStatusProbe.TryResolvePjlHost("WSD-1234", out _));
         Assert.True(PrinterStatusProbe.TryResolvePjlHost("192.168.2.19", out var host));
         Assert.Equal("192.168.2.19", host);
+    }
+
+    [Fact]
+    public void TryResolvePjlHost_ResolvesHpPortAlias()
+    {
+        Assert.True(PrinterStatusProbe.TryResolvePjlHost("IP_192.168.2.36", out var host));
+        Assert.Equal("192.168.2.36", host);
     }
 }
