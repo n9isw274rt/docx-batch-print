@@ -31,20 +31,21 @@ public sealed class AppSettings
     public int CoverSource { get; set; }
 
     /// <summary>
-    /// 双文件封面/内容分套：每一步送印并（默认）等队列清空后，再等待多久才送下一步（毫秒）。
+    /// 封面/内容顺序模板（同一文档与两个文件通用）：每一步送印并（默认）等队列清空后，再等待多久才送下一步（毫秒）。
     /// 默认 1000；0=不额外等待。范围 0–60000，设置页可调。
     /// </summary>
     public int CoverPairStepIntervalMs { get; set; } = 1000;
 
     /// <summary>
-    /// 双文件分套每一步送印后是否先等本机队列清空，再等待 <see cref="CoverPairStepIntervalMs"/>。
+    /// 顺序模板每一步送印后是否先等本机队列清空，再等待 <see cref="CoverPairStepIntervalMs"/>。
     /// 默认 true；关闭仅供调试，可能再次快速堆积作业。
     /// </summary>
     public bool CoverPairWaitDrainEachStep { get; set; } = true;
 
     /// <summary>
-    /// 「封面/内容分打 → 来源：两个文件」的自定义输出顺序模板（保存在设置里，新增规则不需要改代码）。
-    /// 一个「皮」= 1 份封皮文件，「内」= 1 份内容文件；支持 皮3 / 皮×3 / (皮皮内皮)×3。
+    /// 「封面/内容分打」的自定义输出顺序模板（保存在设置里，新增规则不需要改代码）。
+    /// 一个「皮」= 1 份封皮（同一文档第 1 页 / 两个文件为封皮文件），「内」= 1 份内容（其余页 / 内容文件）；
+    /// 支持 皮3 / 皮×3 / (皮皮内皮)×3。
     /// </summary>
     public List<CoverSequenceTemplate> CoverSequenceTemplates { get; set; } = new()
     {

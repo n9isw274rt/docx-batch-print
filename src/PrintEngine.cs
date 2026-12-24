@@ -41,12 +41,13 @@ public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elap
 public static class PrintEngine
 {
     public static Task<PrintSummary> RunAsync(IReadOnlyList<PrintTask> tasks, PrintOptions opt,
-        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null)
+        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null,
+        CoverPairPlan? coverPageSequence = null)
     {
         var tcs = new TaskCompletionSource<PrintSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            try { tcs.SetResult(RunCore(tasks, opt, progress, ct, coverPair)); }
+            try { tcs.SetResult(RunCore(tasks, opt, progress, ct, coverPair, coverPageSequence)); }
             catch (Exception ex) { tcs.SetException(ex); }
         })
         { IsBackground = true, Name = "DocxPrint.Engine" };
@@ -56,12 +57,14 @@ public static class PrintEngine
     }
 
     private static PrintSummary RunCore(IReadOnlyList<PrintTask> tasks, PrintOptions opt,
-        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null)
+        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null,
+        CoverPairPlan? coverPageSequence = null)
     {
         var total = Stopwatch.StartNew();
         int ok = 0, failed = 0, skipped = 0, consecutiveFailures = 0;
 
-        var needWord = tasks.Any(t => PrintFileKinds.TryGetKind(t.Path, out var kind) && kind == PrintFileKind.Word);
+        var needWord = coverPair is not null || coverPageSequence is not null ||
+                       tasks.Any(t => PrintFileKinds.TryGetKind(t.Path, out var kind) && kind == PrintFileKind.Word);
         if (needWord && Type.GetTypeFromProgID("KWPS.Application") is null)
             throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
 
@@ -342,6 +345,15 @@ public static class PrintEngine
                     continue;
                 }
 
+                if (coverPageSequence is not null &&
+                    !(PrintFileKinds.TryGetKind(task.Path, out var sequenceKind) && sequenceKind == PrintFileKind.Word))
+                {
+                    failed++;
+                    progress.Report(new JobUpdate(task.Index, JobState.Failed, 0, TimeSpan.Zero,
+                        "同文档顺序模板仅支持 Word 文档。"));
+                    continue;
+                }
+
                 if (PrintFileKinds.TryGetKind(task.Path, out var fileKind) && fileKind != PrintFileKind.Word)
                 {
                     var hadWordApp = app is not null;
@@ -464,6 +476,138 @@ public static class PrintEngine
                 if (!opened)
                 {
                     ReportNoSegmentSent();
+                    continue;
+                }
+
+                if (coverPageSequence is not null)
+                {
+                    // 同一文档的顺序模板：皮 = 第 1 页（封皮），内 = 第 2 页到末页（内容）。
+                    // 与双文件分套相同的安全节奏：默认每步先等本机队列清空，再等 CoverPairStepIntervalMs。
+                    var sequenceSteps = coverPageSequence.Steps;
+                    if (pages < 2)
+                    {
+                        CloseDoc();
+                        failed++;
+                        progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed,
+                            "文档只有 1 页，无法按同文档顺序模板区分封皮（第 1 页）和内容（第 2 页起）；至少需要 2 页。"));
+                        continue;
+                    }
+                    if (ct.IsCancellationRequested)
+                    {
+                        CloseDoc();
+                        skipped++;
+                        progress.Report(new JobUpdate(task.Index, JobState.Skipped, pages, sw.Elapsed, "已取消"));
+                        continue;
+                    }
+
+                    var seqCoverSent = 0;
+                    var seqContentSent = 0;
+                    var seqFailed = false;
+                    var seqInterrupted = string.Empty;
+                    for (var si = 0; si < sequenceSteps.Count && !seqFailed && seqInterrupted.Length == 0; si++)
+                    {
+                        var step = sequenceSteps[si];
+                        var isCover = step.Role == CoverFileRole.Cover;
+                        var sent = false;
+                        for (var attempt = 1; attempt <= 2 && !sent; attempt++)
+                        {
+                            if (doc is null)
+                            {
+                                error = null;
+                                if (!OpenDoc())
+                                {
+                                    RestartIfNeeded();
+                                    continue;
+                                }
+                            }
+                            try
+                            {
+                                progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                                    attempt == 1 ? null : "重试一次…"));
+                                watchdog.Beat();
+                                var (range, from, to) = isCover
+                                    ? MapPageRange(PageRange.Exact(1, 1))
+                                    : MapPageRange(PageRange.Exact(2, pages));
+                                // 一份“内”= 第 2 页到末页整段；多份时按套逐份（Collate=true）。
+                                doc!.PrintOut(false, false, range, "", from, to, 0, step.Copies, "", 0, false, true);
+                                watchdog.Beat();
+                                sent = true;
+                            }
+                            catch (Exception ex)
+                            {
+                                error = ex.Message;
+                                CloseDoc();
+                                RestartIfNeeded();
+                            }
+                        }
+                        if (!sent)
+                        {
+                            seqFailed = true;
+                            break;
+                        }
+                        if (isCover) seqCoverSent += step.Copies;
+                        else seqContentSent += step.Copies;
+
+                        if (si < sequenceSteps.Count - 1)
+                        {
+                            if (opt.CoverPairWaitDrainEachStep)
+                            {
+                                var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                                if (ct.IsCancellationRequested) { seqInterrupted = "stop"; break; }
+                                if (!drainedThis) { seqInterrupted = "drain"; break; }
+                            }
+                            if (opt.CoverPairStepIntervalMs > 0)
+                            {
+                                var sec = (opt.CoverPairStepIntervalMs / 1000.0)
+                                    .ToString("0.###", CultureInfo.InvariantCulture) + "s";
+                                progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
+                                    $"间隔等待 {sec}…"));
+                                if (!SleepMilliseconds(opt.CoverPairStepIntervalMs, ct, watchdog))
+                                {
+                                    seqInterrupted = "stop";
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    CloseDoc();
+
+                    if (seqFailed || seqInterrupted.Length > 0)
+                    {
+                        string detail;
+                        if (seqFailed)
+                        {
+                            detail = $"同文档顺序模板中断：已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份";
+                            if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
+                            var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                            if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                            detail += "（请检查打印机/队列后手动补打剩余份数）";
+                        }
+                        else if (seqInterrupted == "drain")
+                        {
+                            detail = $"同文档顺序模板中断：某一步送印后队列 {opt.TimeoutSec}s 未清空（已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份）；请检查打印机/队列后手动补打剩余份数。";
+                        }
+                        else
+                        {
+                            detail = $"已请求停止：同文档顺序模板已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份，后续未送（已送出作业仍会打印；请检查队列后手动补打剩余份数）。";
+                        }
+                        failed++;
+                        progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed, detail));
+                        continue;
+                    }
+
+                    var seqDrained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                    if (ct.IsCancellationRequested)
+                    {
+                        failed++;
+                        progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed,
+                            "已请求停止：同文档顺序模板的全部步骤已送出，但未确认本机队列清空（已送出作业仍会打印；请检查打印机/队列，未自动清空）。"));
+                        continue;
+                    }
+                    ok++;
+                    consecutiveFailures = 0;
+                    var sequenceWarn = seqDrained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
+                    progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed, sequenceWarn));
                     continue;
                 }
 

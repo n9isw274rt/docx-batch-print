@@ -114,6 +114,16 @@ public class CoverPairTests
         Assert.NotNull(d);
         Assert.EndsWith("报验单.docx", d!.CoverPath);
         Assert.EndsWith("内容.docx", d.ContentPath);
+
+        var e = CoverFilePairer.Pair(@"D:\x\内容.docx", @"D:\x\报审资料.docx");
+        Assert.NotNull(e);
+        Assert.EndsWith("报审资料.docx", e!.CoverPath);
+        Assert.EndsWith("内容.docx", e.ContentPath);
+
+        var f = CoverFilePairer.Pair(@"D:\x\【报审】仪表记录.docx", @"D:\x\正文.docx");
+        Assert.NotNull(f);
+        Assert.EndsWith("【报审】仪表记录.docx", f!.CoverPath);
+        Assert.EndsWith("正文.docx", f.ContentPath);
     }
 
     [Fact]

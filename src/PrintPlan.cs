@@ -39,7 +39,7 @@ public enum CoverFileRole
     Content,
 }
 
-/// <summary>双文件分套的一个连续送印段：整份文件 × Copies 份（逐份/整份 Collate）。</summary>
+/// <summary>顺序模板的一个连续送印段：整份封皮/内容单元 × Copies 份（如 皮×3 / 内×1）。</summary>
 public sealed record CoverPairStep(CoverFileRole Role, int Copies);
 
 /// <summary>
@@ -97,7 +97,7 @@ public static class CoverPairPlanBuilder
     }
 }
 
-/// <summary>用户可编辑的双文件输出顺序模板（保存在 settings.json；不是每种规则写死一个分支）。</summary>
+/// <summary>用户可编辑的封面/内容输出顺序模板（保存在 settings.json；不是每种规则写死一个分支）。</summary>
 public sealed class CoverSequenceTemplate
 {
     public string Id { get; set; } = string.Empty;
@@ -106,7 +106,8 @@ public sealed class CoverSequenceTemplate
 }
 
 /// <summary>
-/// 双文件输出顺序模板解析器。用「皮」或「封」/C 表示 1 份封皮文件，「内」或 N 表示 1 份内容文件；
+/// 封面/内容输出顺序模板解析器。用「皮」或「封」/C 表示 1 份封皮（同一文档第 1 页 / 两个文件的封皮文件），
+/// 「内」或 N 表示 1 份内容（其余页 / 内容文件）；
 /// 可用 皮3 / 皮×3 表示重复，也可用 (皮皮内皮)×3 表示分组重复。
 /// 份数直接由模板统计，编译成现有 CoverPairStep[]（相邻同角色合并为一个 PrintOut 步骤）。
 /// </summary>
@@ -319,13 +320,13 @@ public static class CoverSequenceParser
 public sealed record CoverFilePair(string CoverPath, string ContentPath, string Basis);
 
 /// <summary>
-/// 双文件角色识别：文件名带「封皮」「报验」「封面」或 cover 的认作封皮；
+/// 双文件角色识别：文件名带「封皮」「报验」「报审」「封面」或 cover 的认作封皮；
 /// 带「内容」「正文」「内文」或 content/body 的可作反推；都识别不出时按列表顺序（第 1 个封皮）。
 /// 用户可点「互换」覆盖自动结果。
 /// </summary>
 public static class CoverFilePairer
 {
-    private static readonly string[] CoverKeywords = { "封皮", "报验", "封面", "cover" };
+    private static readonly string[] CoverKeywords = { "封皮", "报验", "报审", "封面", "cover" };
     private static readonly string[] ContentKeywords = { "内容", "正文", "内文", "content", "body" };
 
     public static bool IsCoverFileName(string path) =>

@@ -98,7 +98,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 ## 封面/内容分打：封皮 + 内容两个文件（2026-12-24）
 
-**需求契约**：用户要沿用原模式的实物顺序（6 皮 3 内 = 封,封,封,封,内,封,内,封,内），输入是恰好一个封皮文件 + 一个内容文件。文件名带「封皮」「报验」的认作封皮（并兼容「封面」/`cover`）；P、N 仍要求 ≥1 且 `P >= N`，两个文件各自整份打印（封皮文件可多页、内容文件可多页，不按页拆分），需单面。
+**需求契约**：用户要沿用原模式的实物顺序（6 皮 3 内 = 封,封,封,封,内,封,内,封,内），输入是恰好一个封皮文件 + 一个内容文件。文件名带「封皮」「报验」「报审」的认作封皮（并兼容「封面」/`cover`）；P、N 仍要求 ≥1 且 `P >= N`，两个文件各自整份打印（封皮文件可多页、内容文件可多页，不按页拆分），需单面。
 
 **纯逻辑（`PrintPlan.cs`）**
 
@@ -120,7 +120,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 **验证**
 
-- `tests/DocxPrint.Tests/CoverPairTests.cs`：6/3、4/3、3/3、6/1 顺序与合并步骤；`P<N`/0/负数拒绝；`PhysicalPages`；`封皮/报验/封面/内容/正文` 关键词、反推、列表顺序、手动互换、同名拒绝、大小写；`AppSettings.CoverSource` 默认 0；`CoverPairStepIntervalMs` 默认 1000 / `CoverPairWaitDrainEachStep` 默认 true 及自定义往返。`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 全部通过（数量以实际输出为准）。
+- `tests/DocxPrint.Tests/CoverPairTests.cs`：6/3、4/3、3/3、6/1 顺序与合并步骤；`P<N`/0/负数拒绝；`PhysicalPages`；`封皮/报验/报审/封面/内容/正文` 关键词、反推、列表顺序、手动互换、同名拒绝、大小写；`AppSettings.CoverSource` 默认 0；`CoverPairStepIntervalMs` 默认 1000 / `CoverPairWaitDrainEachStep` 默认 true 及自定义往返。`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 全部通过（数量以实际输出为准）。
 - **真实 WPS + priPrinter（未节流时）**（`out/DualProbe`，不入库）：封皮 `【封皮】测试.docx` 1 页、内容 `内容测试.docx` 4 页；交换参数顺序仍识别正确；`DualProbe priPrinter 内容测试.docx 【封皮】测试.docx 6 3` 输出 `plan: 封皮×4 | 内容×1 | 封皮×1 | 内容×1 | 封皮×1 | 内容×1`，`DONE ok=2 failed=0 skipped=0 elapsed=5.93s`，两行页数 1/4；`priPrinter Files` 新作业生成顺序（毫秒时间戳）为 `封皮→内容→封皮→内容→封皮→内容`，与计划步骤一致。2 皮 1 内另测 `plan: 封皮×2 | 内容×1` 成功。
 - **步间隔 1000ms + 每步等队列（节流后实测）**：`DualProbe ... 6 3` 进度在每一步后显示 `间隔等待 1s…`，时间点约 1.77s→2.78s、3.40s→4.41s、4.84s→5.85s、6.43s→7.43s、7.89s→8.90s，`DONE ok=2 failed=0 skipped=0 elapsed=11.85s`；2 皮 1 内 `elapsed=5.92s`（含一次 1s 间隔与最终 2.5s 队列宽限）。WPS 实际卡死测试未重跑；真机旧固件卡顿原因按“每步等队列+1s”处理。
 - **停止修正实测**：`DualProbe ... 6 3 swap cancel=4000` → 约 4.08s 时两行 Failed，消息 `已请求停止：双文件分套已送封皮 4/6 份、内容 1/3 份，后续未送…`，`ok=0 failed=2 skipped=0`；`cancel=9500`（最后一步已送出、在最终队列等待时停止）→ 约 9.56s 两行 Failed「全部步骤已送出，但未确认本机队列清空…」，`ok=0 failed=2`；不再把中途/最终等待取消记成功或自动清空。真实 GUI 设置页经 CUA 打开验证：新增两项显示默认 `1000` / 勾选，点「确定」后 `settings.json` 持久化 `CoverPairStepIntervalMs=1000`、`CoverPairWaitDrainEachStep=true`，运行日志记录 `双文件每步间隔 1000ms（每步等队列 开）`；`docs/screenshot-settings.png` 已更新（576×719）。`OpenSettings` ↔ `MainForm` 已接入两项读取与保存（`PrintOptions` 传入引擎）。
@@ -128,7 +128,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **真实 GUI**：880×520 与 1000×700 截图检查行徽标、来源下拉、互换、提示行；CUA 点「互换」验证角色/提示/日志互换，再点恢复；真实界面在 priPrinter 上跑 6/3 全流程，日志 `[2] 【封皮】测试.docx：完成（封皮 6 份 × 1 页 = 6 页）`、`[1] 内容测试.docx：完成（内容 3 份 × 4 页 = 12 页）`、`[完成] 成功 2，失败 0，跳过 0，用时 5.9s`、`全部打印完成，已自动清空列表（2 个文件）…`；列表清空后提示变为待配对且互换按钮禁用。截图 `docs/screenshot-cover-files.png`（真实 HP 状态；测试文档不实际出纸）。测试后已恢复用户设置（原 6 皮 3 内 / 同一文档默认）。
 - **未验证**：真实物理出纸顺序（priPrinter 仅验证作业提交顺序与页数；旧模式已说明虚拟打印不等于真机物理顺序）；节流后未再上真机打印，仅以 priPrinter 验证节拍和取消语义；WPS 真机卡死是否完全消失需实机复测。
 
-## 双文件输出顺序模板（2026-12-24）
+## 封面/内容输出顺序模板（2026-12-24）
 
 **动机**：用户又给出新规则 `6皮3内 = 皮皮皮内皮皮内皮内`（前 N 个内之间按 3-2-1 分配封皮），不能再为每种顺序写死一个 `PrintPlanBuilder` 分支。做法是把「皮/内」序列作为数据模板编译成现有 `CoverPairStep[]`；引擎本来就能执行任意步骤列表，因此打印/步间隔/取消/日志/自动清空引擎零改动，只加解析器、设置持久化、UI 与模板管理器。
 
@@ -140,13 +140,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 **主界面（`MainForm`）**
 
-- 提示行改成 2 列 TableLayout：左 `_lblModeHint`（填充、AutoEllipsis），右 `LinkLabel _lnkCoverSequence`（`顺序：默认规则 ▾` 或 `顺序：模板名 ▾`，仅 `封面/内容分打 + 来源：两个文件` 可见；其他模式隐藏，不占列宽、不增加顶部高度）。点击弹 `ContextMenuStrip`：默认规则（先补后交替）、每条有效模板（无效模板禁用并提示）、`管理顺序模板…`。选择即写 `CoverSequenceTemplateId` 并 `Save()`，写日志 `双文件输出顺序：…`；在设置页或模板管理器修改模板后 `NormalizeCoverSequenceState()` 回退失效选中。
+- 提示行改成 2 列 TableLayout：左 `_lblModeHint`（填充、AutoEllipsis），右 `LinkLabel _lnkCoverSequence`（`顺序：默认规则 ▾` 或 `顺序：模板名 ▾`，仅 `封面/内容分打` 可见（同一文档或两个文件；其他模式隐藏，不占列宽、不增加顶部高度））。点击弹 `ContextMenuStrip`：默认规则（先补后交替）、每条有效模板（无效模板禁用并提示）、`管理顺序模板…`。选择即写 `CoverSequenceTemplateId` 并 `Save()`，写日志 `双文件输出顺序：…`；在设置页或模板管理器修改模板后 `NormalizeCoverSequenceState()` 回退失效选中。
 - 选中有效自定义模板时：隐藏 `封皮 [P] 份` / `内容 [N] 份` 六个计数控件（保留 `来源` 与 `互换`），份数改由模板统计；提示行显示 `已配对：皮×3 → 内×1 → …；请使用单面打印。`（短文本保证 880 宽度完整显示；完整模板/份数/统计在 LinkLabel tooltip），链接文本 `顺序：模板名 ▾`。无模板时恢复旧 P/N 控件与旧提示/旧校验（P≥N）。`StartPrintingAsync` 对自定义模板重新 Parse 并直接建 `CoverPairJob`，不再用数值 P/N；日志写 `顺序模板「名称」：…` 步骤。`DualCoverPlanNote` 使用 plan 的 CoverCopies/ContentCopies/页数，所以日志、页数、自动清空均自动正确。
 - 布局验证：880×520 与 1000×700 的自定义 3-2-1 截图；链接与模板步骤在 880 下完整显示；同文档模式 880 宽度下链接隐藏、P/N 控件与提示全宽显示。截图 `docs/screenshot-cover-files.png`（3-2-1 选中）更新。
 
 **设置与模板管理**
 
-- `SettingsForm`（ClientSize 560×760）在「打印与队列」组新增 `双文件顺序模板` 行，按钮 `编辑顺序模板…`；SettingsForm 只持有模板克隆，打开 `CoverSequenceManagerForm` 后更新工作副本，点「确定」由 MainForm 写回 `CoverSequenceTemplates`/`CoverSequenceTemplateId` 并保存；取消设置不写回；「恢复默认」把模板还原为默认预置列表。设置保存日志追加模板条数与当前模板。
+- `SettingsForm`（ClientSize 560×800）在「打印与队列」组新增 `顺序模板` 行，按钮 `编辑顺序模板…`；SettingsForm 只持有模板克隆，打开 `CoverSequenceManagerForm` 后更新工作副本，点「确定」由 MainForm 写回 `CoverSequenceTemplates`/`CoverSequenceTemplateId` 并保存；取消设置不写回；「恢复默认」把模板还原为默认预置列表。设置保存日志追加模板条数与当前模板。
 - `CoverSequenceManagerForm`（640×470）：左侧列表 + 新建/删除，右侧名称、顺序、预览；名称 1–32 字且唯一（去首尾空白、忽略大小写）；顺序 TextBox MaxLength 1000；拖动编辑实时更新 `CoverSequenceParser` 预览：绿色为合法步骤/份数，红色为解析错误或名称问题；点「确定」逐条校验后关闭并返回克隆列表；取消丢弃。新建默认 `皮内皮内`（2皮2内），名称 `新顺序`/`新顺序 2` 递增。离屏 WinForms 冒烟验证了默认预览、改为 `皮3 内 皮2 内 皮 内` 后预览仍正确、非法 `皮A内` 红字报错定位第 2 字符、新建后的名称/预览、设置页按钮与布局；截图 `docs/screenshot-settings.png`、`docs/screenshot-sequence-templates.png`。
 - 主界面 `管理顺序模板…` 直接打开同一个管理器；确定后写回并保存配置与刷新链接/提示。
 
@@ -154,9 +154,16 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 - `tests/DocxPrint.Tests/CoverSequenceTests.cs`：新规则 3-2-1、简写/`×`/`*`/全角/分隔符等价、`(C2 N)×3` 与 `(皮2内)3`、别名/相邻合并、旧规则 Steps 与默认 Builder 一致、999 上限/超限、14 类非法输入、AppSettings 默认预置与 Id 空、JSON 往返；`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 253 通过（含旧 227+原有）。
 - **真实 WPS + priPrinter**：`DualProbe ... 6 3 pattern=皮皮皮内皮皮内皮内` 输出 `plan: 封皮×3 | 内容×1 | 封皮×2 | 内容×1 | 封皮×1 | 内容×1`，两行页数 1/4，`DONE ok=2 failed=0 skipped=0 elapsed=11.80s`，每步间仍有 `间隔等待 1s…`；说明自定义模板实际通过双文件引擎交替打印，节流/汇总正常。测试后已关闭本轮 priPrinter。
-- **离屏窗体冒烟（STA）**：`SettingsForm` 560×760 布局正常、顺序模板按钮可见；`CoverSequenceManagerForm` 初始/编辑/非法预览正确；`MainForm` 离屏 Show 后 `顺序：6皮3内（3-2-1） ▾` 可见、P/N 六控件不可见；切默认规则后 P/N 六控件可见、链接 `顺序：默认规则 ▾`；菜单项 `默认规则（先补后交替）/6皮3内（3-2-1）/管理顺序模板…`，点击预设后再次隐藏 P/N 并写回 `builtin-6c3n-321`；同文档模式链接隐藏且 P/N 可见。
+- **离屏窗体冒烟（STA）**：`SettingsForm` 560×800 布局正常、顺序模板按钮可见；`CoverSequenceManagerForm` 初始/编辑/非法预览正确；`MainForm` 离屏 Show 后 `顺序：6皮3内（3-2-1） ▾` 可见、P/N 六控件不可见；切默认规则后 P/N 六控件可见、链接 `顺序：默认规则 ▾`；菜单项 `默认规则（先补后交替）/6皮3内（3-2-1）/管理顺序模板…`，点击预设后再次隐藏 P/N 并写回 `builtin-6c3n-321`；同文档模式链接隐藏且 P/N 可见。
 +- **MainForm 端到端（离屏 + priPrinter）**：按真实界面路径加载两个测试文档，选 `priPrinter` + 来源两个文件 + 模板 `6皮3内（3-2-1）`，通过 `StartPrintingAsync` 实跑；日志 `开始打印 1 组 …顺序模板「6皮3内（3-2-1）」：皮×3 → 内×1 → 皮×2 → 内×1 → 皮×1 → 内×1；每步等队列清空，步间隔 1000ms`、两行完成（封皮 6×1=6 页、内容 3×4=12 页）、`成功 2，失败 0，跳过 0，用时 11.6s`、`全部打印完成，已自动清空列表（2 个文件）`；结束后列表项为 0。冒烟需先安装 `WindowsFormsSynchronizationContext`（否则 `Progress<T>` 回线程池会触发 `ListView.EnsureVisible` 的测试宿主竞态；正常消息循环不会）。因桌面会话锁定（CUA SESSION_LOCKED），未做真实鼠标点击的桌面截图；改用离屏 WinForms + PrintWindow 截图验证。
 - **未验证**：真实 HP 打印（当时打印机自身仍异常，且用户环境未解锁），模板只跑过 priPrinter；模板语法不涉及页级规则（如封皮页/内容页交错，仍不支持）。
+
+### 同文档顺序模板与「报审」关键词（2026-12-24 晚）
+
+- **顺序模板扩展到同一文档**：「封面/内容分打」现在无论来源 `同一文档` 还是 `两个文件` 都在提示行右侧显示 `顺序：… ▾`，共享 `CoverSequenceTemplates`/`CoverSequenceTemplateId`。同一文档语义：`皮` = 第 1 页（封皮）一份，`内` = 第 2 页到末页（内容）一份；`内` 是页范围而不是整份文档，`皮` 只打第 1 页（不再把整份文档重复）。默认规则（不选模板）完全不变（旧 `PrintRule.Cover`）。选中模板时两种来源都隐藏 P/N 六控件；无模板的同文档仍显示 P/N、P≥N 校验。语义/提示：`已选/顺序：皮×3 → …（皮=第 1 页，内=第 2 页起；文档至少 2 页）`。
+- **引擎**：`PrintEngine.RunAsync(..., CoverPairJob? coverPair = null, CoverPairPlan? coverPageSequence = null)`；同文档模板走 Word 任务内的专用分支：打开一次、`pages<2` 直接 Failed 并说明（不送印）；按 Steps 用 `PageRange.Exact(1,1)`（皮）或 `PageRange.Exact(2,pages)`（内），`PrintOut(... Copies=step.Copies, Collate=true)`；每步默认 `WaitDrain` + `SleepMilliseconds(CoverPairStepIntervalMs)`，使用同一设置 `CoverPairStepIntervalMs`/`CoverPairWaitDrainEachStep`（设置界面改名「顺序模板每步间隔」「顺序模板每步先等队列清空」）；段间/最终等待的取消语义与双文件版一致（`seqDrained` + ct 检查，Failed 不自动清空）；`报审` 关键词由 `CoverFilePairer.CoverKeywords` 添加，含 `报审` 的文件名（无论顺序）认作封皮。
+- **完成日志**：`CoverTemplatePlanNote` = `封皮 {P}×1 + 内容 {N}×{L−1} = {P+N×(L−1)} 页`；`OnJobUpdate` 顺序 `DualCoverPlanNote → CoverTemplatePlanNote → CoverPlanNote`。`_runCoverPageSequence` 仅本轮有效，`rule=null`、不触发日常/旧封面说明。
+- **验证**：Debug/Release 构建 0 警告；`dotnet test -c Release` 253 通过（CoverPairTests 增加「报审」两种顺序/带括号样例；CoverSequenceTests 仍覆盖解析）。`FlowSmoke`（离屏 MainForm + priPrinter，实际操作 `StartPrintingAsync`）：4 页同文档 `同一文档测试-封面内容.docx`，选来源同一文档 + 模板 6皮3内（3-2-1）→ 日志 `开始打印 1 个文件 … 顺序模板「6皮3内（3-2-1）」：皮×3 → 内×1 → 皮×2 → 内×1 → 皮×1 → 内×1；皮=第 1 页、内=第 2 页起；每步等队列清空，步间隔 1000ms`，`完成（封皮 6×1 + 内容 3×3 = 15 页）`，`成功 1，失败 0，跳过 0，用时 12.1s`，列表自动清空；1 页同文档用同一模板 → Failed「文档只有 1 页，无法按同文档顺序模板区分封皮（第 1 页）和内容（第 2 页起）；至少需要 2 页。」，弹「有 1 份失败」完成框，不自动清空（冒烟未操作该模态框，确认日志后清理）。两文件模板回归仍通过（`DualProbe` 和 MainForm 端到端）。真实 HP 仍未验证（打印机环境问题）。
 
 ## 日常打印：间隔与页范围（2026-12-21）
 

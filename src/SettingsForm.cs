@@ -23,17 +23,17 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 760);
+        ClientSize = new Size(560, 800);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
         _hang = Number(cfg.HangSeconds, 10, 3600, 10);
         _hang.AccessibleName = "WPS 卡死判定（秒）";
         _pairIntervalMs = Number(cfg.CoverPairStepIntervalMs, 0, 60000, 100);
-        _pairIntervalMs.AccessibleName = "双文件每步间隔（毫秒）";
+        _pairIntervalMs.AccessibleName = "顺序模板每步间隔（毫秒）";
         _pairWaitDrain = new CheckBox
         {
-            Text = "双文件每步先等队列清空",
+            Text = "顺序模板每步先等队列清空",
             AutoSize = true,
             Checked = cfg.CoverPairWaitDrainEachStep,
             Margin = new Padding(0, 2, 0, 2),
@@ -64,7 +64,7 @@ public sealed class SettingsForm : Form
             AutoSize = true,
             Padding = new Padding(8, 2, 8, 2),
             Margin = new Padding(0, 2, 0, 2),
-            AccessibleName = "编辑双文件输出顺序模板",
+            AccessibleName = "编辑封面内容输出顺序模板",
         };
         sequenceButton.Click += (_, _) => EditSequenceTemplates();
 
@@ -111,12 +111,12 @@ public sealed class SettingsForm : Form
                 "每份送出后等待本机打印队列清空的最长时间；超时会提示并继续下一份。默认 180 秒。"),
             ("WPS 卡死判定（秒）", _hang,
                 "单份多久没有进展就判定 WPS 卡死；会重启自己启动的 WPS 并重试当前这份。默认 120 秒。"),
-            ("双文件每步间隔（毫秒）", _pairIntervalMs,
-                "仅「封面/内容分打 → 来源：两个文件」：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
+            ("顺序模板每步间隔（毫秒）", _pairIntervalMs,
+                "「封面/内容分打」选用顺序模板时（同一文档或两个文件）：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
             ("", _pairWaitDrain,
-                "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。"),
-            ("双文件顺序模板", sequenceButton,
-                "管理「来源：两个文件」的可选输出顺序；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
+                "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。同一文档与两个文件通用。"),
+            ("顺序模板", sequenceButton,
+                "管理「封面/内容分打」的可选输出顺序（同一文档或两个文件通用）；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。同一文档时皮=第 1 页、内=第 2 页起；两个文件时皮=封皮文件、内=内容文件。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
         }), 0, 1);
 
         root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]

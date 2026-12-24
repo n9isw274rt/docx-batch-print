@@ -18,7 +18,7 @@ public sealed class CoverSequenceManagerForm : Form
     {
         _templates = CloneTemplates(templates);
 
-        Text = "双文件输出顺序模板";
+        Text = "封面/内容输出顺序模板";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -32,7 +32,7 @@ public sealed class CoverSequenceManagerForm : Form
             AutoSize = true,
             MaximumSize = new Size(610, 0),
             ForeColor = SystemColors.GrayText,
-            Text = "用于「封面/内容分打 → 来源：两个文件」。一个「皮」= 1 份封皮文件，一个「内」= 1 份内容文件；份数由模板统计。修改先保存在本页列表，点「确定」才写回设置。",
+            Text = "用于「封面/内容分打」。一个「皮」= 1 份封皮，一个「内」= 1 份内容，份数由模板统计。同一文档：皮=第 1 页、内=第 2 页起（至少 2 页）；两个文件：皮=封皮文件、内=内容文件。修改先保存在本页列表，点「确定」才写回设置。",
             Margin = new Padding(0, 0, 0, 8),
         };
 
@@ -165,7 +165,7 @@ public sealed class CoverSequenceManagerForm : Form
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             ForeColor = SystemColors.GrayText,
-            Text = "未选择模板时使用内置默认：先补 P−N 份封皮，再循环 N 次（封皮 → 内容）。",
+            Text = "未选择模板时用默认规则：同一文档第 1 页封皮、其余内容（P≥N）；两个文件先补 P−N 份封皮，再循环 N 次（封皮 → 内容）。",
             Margin = new Padding(0, 8, 8, 0),
         };
         var ok = SmallButton("确定");
