@@ -57,6 +57,7 @@ public sealed class MainForm : Form
     private Button _btnStop = null!;
     private Button _btnAdd = null!;
     private Button _btnClear = null!;
+    private Button _btnPreview = null!;
     private Button _btnPurge = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
@@ -788,11 +789,16 @@ public sealed class MainForm : Form
         _btnClear.Margin = new Padding(0, 0, 0, 4);
         _btnClear.Click += (_, _) => ClearList();
 
+        _btnPreview = RailButton("规则预览…");
+        _btnPreview.Margin = new Padding(0, 0, 0, 4);
+        _btnPreview.Enabled = false;
+        _btnPreview.Click += (_, _) => ShowPrintPreview();
+
         var rail = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 11,
+            RowCount = 12,
             Margin = new Padding(8, 0, 0, 0),
             Padding = new Padding(0, 0, 0, 6),
             BackColor = SystemColors.Control,
@@ -802,6 +808,7 @@ public sealed class MainForm : Form
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 停止
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 添加文件
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空列表
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 规则预览
         rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
@@ -850,12 +857,13 @@ public sealed class MainForm : Form
         rail.Controls.Add(_btnStop, 0, 1);
         rail.Controls.Add(_btnAdd, 0, 2);
         rail.Controls.Add(_btnClear, 0, 3);
-        rail.Controls.Add(railSep, 0, 5);
-        rail.Controls.Add(btnAbout, 0, 6);
-        rail.Controls.Add(btnSettings, 0, 7);
-        rail.Controls.Add(btnLogDir, 0, 8);
-        rail.Controls.Add(_btnDetails, 0, 9);
-        rail.Controls.Add(_btnPurge, 0, 10);
+        rail.Controls.Add(_btnPreview, 0, 4);
+        rail.Controls.Add(railSep, 0, 6);
+        rail.Controls.Add(btnAbout, 0, 7);
+        rail.Controls.Add(btnSettings, 0, 8);
+        rail.Controls.Add(btnLogDir, 0, 9);
+        rail.Controls.Add(_btnDetails, 0, 10);
+        rail.Controls.Add(_btnPurge, 0, 11);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -1511,6 +1519,7 @@ public sealed class MainForm : Form
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
+        menu.Items.Add("规则与页数预览(&V)…", null, (_, _) => ShowPrintPreview());
         menu.Opening += (_, _) =>
         {
             var hasSelection = _list.SelectedItems.Count > 0;
@@ -1519,6 +1528,7 @@ public sealed class MainForm : Form
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
                 if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !_running;
+                else if (text.StartsWith("规则")) item.Enabled = !_running && _list.Items.Count > 0;
                 else item.Enabled = !_running && hasSelection;
             }
         };
@@ -2432,6 +2442,37 @@ public sealed class MainForm : Form
         }
     }
 
+    /// <summary>只读预览当前列表/模式/顺序模板下的计划与页数估算（Word 属性页数为估算）。</summary>
+    private void ShowPrintPreview()
+    {
+        if (_running) return;
+        var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        if (paths.Count == 0)
+        {
+            MessageBox.Show(this, "列表是空的，先添加文件再预览。", "规则预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var template = SelectedModeIndex == 1 ? SelectedCoverTemplate : null;
+        var tuning = ResolvePrinterTuning(Selected?.Name ?? _cfg.Printer);
+        var input = new PrintPreviewInput(
+            SelectedModeIndex,
+            CoverSourceIndex,
+            (int)_numCoverCopies.Value,
+            (int)_numContentCopies.Value,
+            template?.Name,
+            template?.Pattern,
+            (int)_numPageCoverPages.Value,
+            (int)_numPageCoverCopies.Value,
+            (int)_numPageContentCopies.Value,
+            (int)_numCopies.Value,
+            (_txtPages.Text ?? string.Empty).Trim(),
+            (int)_numInterval.Value,
+            tuning.CoverPairWaitDrainEachStep,
+            Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000));
+        using var dlg = new PrintPreviewForm(PrintPreviewBuilder.Build(paths, input));
+        dlg.ShowDialog(this);
+    }
+
     private void OpenSettings()
     {
         using var dlg = new SettingsForm(_cfg, Selected?.Name);
@@ -2542,6 +2583,7 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
+            _btnPreview.Enabled = hasItems;
             _btnAdd.Enabled = true;
         }
         RefreshCoverFileUi();
@@ -2554,6 +2596,7 @@ public sealed class MainForm : Form
         _btnStop.Enabled = running;
         _btnAdd.Enabled = !running;
         _btnClear.Enabled = !running;
+        _btnPreview.Enabled = !running && _list.Items.Count > 0;
         _btnPurge.Enabled = !running;
         _cboPrinter.Enabled = !running;
         _numCopies.Enabled = !running;
@@ -2915,6 +2958,7 @@ public sealed class MainForm : Form
             var hasItems = _list.Items.Count > 0;
             _btnStart.Enabled = hasItems;
             _btnClear.Enabled = hasItems;
+            _btnPreview.Enabled = hasItems;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
