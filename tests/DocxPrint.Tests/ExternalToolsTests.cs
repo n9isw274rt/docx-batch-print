@@ -68,17 +68,27 @@ public class ExternalToolsTests
     [Fact]
     public void PdfOverride_ExistingFileIsUsed_InvalidOverrideIsRejected()
     {
-        var temp = Path.GetTempFileName();
+        var dir = Path.Combine(Path.GetTempPath(), "DocxPrintPdfTest-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var temp = Path.Combine(dir, "PDFXEdit.exe");
+        File.WriteAllText(temp, string.Empty);
         try
         {
             Assert.Equal(Path.GetFullPath(temp), PdfXChangeCli.FindEditorPath(temp));
             var probe = ExternalTools.ProbePdf(new ExternalToolSettings("", "", "", "", temp));
             Assert.True(probe.Available);
             Assert.Equal("PDF-XChange Editor", probe.DisplayName);
+
+            var arbitrary = Path.Combine(dir, "Other.exe");
+            File.WriteAllText(arbitrary, string.Empty);
+            Assert.Null(PdfXChangeCli.FindEditorPath(arbitrary));
+            var wrongExe = ExternalTools.ProbePdf(new ExternalToolSettings("", "", "", "", arbitrary));
+            Assert.False(wrongExe.Available);
+            Assert.Contains("PDF-XChange", wrongExe.Detail);
         }
         finally
         {
-            try { File.Delete(temp); } catch { }
+            try { Directory.Delete(dir, recursive: true); } catch { }
         }
 
         var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".exe");
@@ -86,6 +96,16 @@ public class ExternalToolsTests
         var bad = ExternalTools.ProbePdf(new ExternalToolSettings("", "", "", "", missing));
         Assert.False(bad.Available);
         Assert.Contains("不存在", bad.Detail);
+    }
+
+    [Fact]
+    public void UnknownCustomProgId_WithoutProcessName_IsReportedAsWatchdogNotReady()
+    {
+        var settings = new ExternalToolSettings("No.Such.DocxPrint.CustomWord", "", "", "", "");
+        var probe = ExternalTools.ProbeWord(settings);
+        Assert.False(probe.Available);
+        Assert.Equal(string.Empty, probe.ProcessName);
+        Assert.False(probe.WatchdogReady);
     }
 
     [Fact]

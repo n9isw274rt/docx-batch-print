@@ -20,7 +20,8 @@ public sealed record PrintPreviewInput(
     string DailyPages,
     int DailyIntervalSec,
     bool WaitDrainEachStep,
-    int StepIntervalMs);
+    int StepIntervalMs,
+    bool DualSwapped = false);
 
 /// <summary>只读打印规则/页数估算预览；不会启动 WPS/PDF 工具，也不打印。</summary>
 public static class PrintPreviewBuilder
@@ -72,7 +73,17 @@ public static class PrintPreviewBuilder
         }
         sb.AppendLine();
 
-        if (input.ModeIndex == 0)
+        var blockers = input.ModeIndex == 0 ? new List<PreviewFileInfo>() : infos.Where(i => !PrintFileKinds.IsWord(i.Path)).ToList();
+        if (blockers.Count > 0)
+        {
+            sb.AppendLine("【无法按当前模式打印】");
+            sb.AppendLine($"当前模式「{ModeName(input.ModeIndex)}」只支持 .docx / .doc；以下文件不支持，点「开始打印」会直接拒绝整个列表：");
+            foreach (var blocker in blockers)
+                sb.AppendLine($"  · {Path.GetFileName(blocker.Path)}（{blocker.Kind}）");
+            sb.AppendLine("未生成规则与页数估算。请改用「日常打印」或移除这些文件。");
+            sb.AppendLine();
+        }
+        else if (input.ModeIndex == 0)
             BuildDaily(sb, infos, input);
         else if (input.ModeIndex == 1)
             BuildCover(sb, infos, input);
@@ -92,8 +103,34 @@ public static class PrintPreviewBuilder
         sb.AppendLine("【规则】日常打印");
         sb.AppendLine($"每份文件 {input.DailyCopies} 份；页范围 {(string.IsNullOrWhiteSpace(input.DailyPages) ? "全部" : input.DailyPages)}；间隔 {input.DailyIntervalSec} 秒/份。");
         sb.AppendLine("Word/PDF 按页范围打印；表格按所选工作表整表打印（页范围按工作表序号解析）。");
+        var pagesText = (input.DailyPages ?? string.Empty).Trim();
+        if (pagesText.Length > 0)
+        {
+            var known = infos.Where(i => i.Pages.HasValue).ToList();
+            if (known.Count == 0)
+            {
+                sb.AppendLine("页范围估算：当前文件无法轻量读取页数（表格/旧格式），以实际打印为准。");
+                return;
+            }
+            var total = 0;
+            var anyUnknown = false;
+            foreach (var info in infos)
+            {
+                if (info.Pages is not int pages) { anyUnknown = true; continue; }
+                var ranges = PrintPlanBuilder.ParsePageRanges(pagesText, pages, out var error);
+                if (ranges is null)
+                {
+                    sb.AppendLine($"页范围无效（{Path.GetFileName(info.Path)}，按 {pages} 页估算）：{error}");
+                    return;
+                }
+                total += ranges.Sum(r => r.Kind == PageRangeKind.All ? pages : r.To - r.From + 1) * input.DailyCopies;
+            }
+            sb.AppendLine($"按页范围「{pagesText}」的估算：共 {total} 页" +
+                          (anyUnknown ? "（不含无法读取页数的文件/表格）" : "（DOCX 按文件属性页数，仅估算）") + "。");
+            return;
+        }
         if (infos.Count > 0 && infos.All(i => i.Pages.HasValue && i.Kind is "PDF" or "DOCX"))
-            sb.AppendLine($"全部页未裁剪的粗估：{infos.Sum(i => i.Pages!.Value) * input.DailyCopies} 页（有限定页范围时以实际选择为准）。");
+            sb.AppendLine($"全部页未裁剪的粗估：{infos.Sum(i => i.Pages!.Value) * input.DailyCopies} 页。");
         else
             sb.AppendLine("页数估算：部分文件无法预览页数（表格或页数未知），以实际打印为准。");
     }
@@ -104,7 +141,18 @@ public static class PrintPreviewBuilder
         if (input.CoverSourceIndex == 1)
         {
             sb.AppendLine("【规则】封面/内容分打 · 来源：两个文件");
-            var pairs = CoverFilePairer.PairMany(infos.Select(i => i.Path).ToList(), false, out var pairError);
+            IReadOnlyList<CoverFilePair>? pairs;
+            string? pairError;
+            if (infos.Count == 2)
+            {
+                var pair = CoverFilePairer.Pair(infos[0].Path, infos[1].Path, input.DualSwapped);
+                pairError = pair is null ? "无法自动配成封皮/内容（需要两个不同的 Word 文档）。" : null;
+                pairs = pair is null ? null : new[] { pair };
+            }
+            else
+            {
+                pairs = CoverFilePairer.PairMany(infos.Select(i => i.Path).ToList(), input.DualSwapped, out pairError);
+            }
             if (pairs is null)
             {
                 sb.AppendLine($"当前列表无法自动配对：{pairError}");

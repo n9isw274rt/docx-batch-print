@@ -42,8 +42,8 @@ public class PrintPreviewTests
         return path;
     }
 
-    private static PrintPreviewInput Daily(int copies) =>
-        new(0, 0, 1, 1, null, null, 1, 1, 1, copies, "", 0, true, 1000);
+    private static PrintPreviewInput Daily(int copies, string pages = "") =>
+        new(0, 0, 1, 1, null, null, 1, 1, 1, copies, pages, 0, true, 1000);
 
     [Fact]
     public void ReadFileInfo_ReadsDocxPropertyPagesXlsxSheetsAndPdfPages()
@@ -150,6 +150,61 @@ public class PrintPreviewTests
             var input = new PrintPreviewInput(1, 0, 6, 3, "坏模板", "皮A内", 1, 1, 1, 1, "", 0, true, 1000);
             var report = PrintPreviewBuilder.Build(new[] { doc }, input);
             Assert.Contains("无效", report);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void DualFilePreview_HonorsDualSwappedAndFlipsRolesAndEstimate()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var cover = MakeDocx(dir, "封皮.docx", 1);
+            var content = MakeDocx(dir, "内容.docx", 4);
+            var input = new PrintPreviewInput(1, 1, 6, 3, "6皮3内（3-2-1）", "皮皮皮内皮皮内皮内",
+                1, 1, 1, 1, "", 0, true, 1000, DualSwapped: true);
+            var report = PrintPreviewBuilder.Build(new[] { cover, content }, input);
+
+            Assert.Contains("封皮：内容.docx；内容：封皮.docx", report);
+            Assert.Contains("6×4 + 3×1 = 27 页", report);
+            Assert.DoesNotContain("6×1 + 3×4", report);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void Preview_CoverModeWithPdf_ReportsListWouldBeRejected()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var doc = MakeDocx(dir, "正文.docx", 4);
+            var pdf = MakePdf(dir, "附件.pdf", 2);
+            var input = new PrintPreviewInput(1, 0, 6, 3, null, null, 1, 1, 1, 1, "", 0, true, 1000);
+            var report = PrintPreviewBuilder.Build(new[] { doc, pdf }, input);
+
+            Assert.Contains("无法按当前模式打印", report);
+            Assert.Contains("附件.pdf", report);
+            Assert.DoesNotContain("6×1 + 3×3 = 15 页", report);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void DailyPreview_PageRangeSelectsSubsetAndRejectsInvalidRange()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var pdf = MakePdf(dir, "a.pdf", 3);
+            var selected = PrintPreviewBuilder.Build(new[] { pdf }, Daily(2, "2-3"));
+            Assert.Contains("按页范围「2-3」的估算：共 4 页", selected);
+            Assert.DoesNotContain("全部页未裁剪的粗估", selected);
+
+            var invalid = PrintPreviewBuilder.Build(new[] { pdf }, Daily(2, "9"));
+            Assert.Contains("页范围无效", invalid);
+            Assert.DoesNotContain("共 0 页", invalid);
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }

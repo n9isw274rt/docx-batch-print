@@ -148,6 +148,20 @@ public sealed class AppSettings
 
     public static string FilePath => Path.Combine(DataDir, "settings.json");
 
+    /// <summary>只读快照：不迁移、不备份、不写盘；文件缺失/损坏/无法读取时返回默认值。供诊断/关于页使用。</summary>
+    public static AppSettings ReadSnapshot()
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return new AppSettings();
+            var settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
+            if (settings is null) return new AppSettings();
+            settings.NormalizeForUse();
+            return settings;
+        }
+        catch { return new AppSettings(); }
+    }
+
     public static AppSettings Load()
     {
         LastLoadNotice = null;

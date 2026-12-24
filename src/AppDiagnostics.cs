@@ -53,7 +53,7 @@ public static class AppDiagnostics
     /// </summary>
     public static string WpsText()
     {
-        var progId = ExternalTools.ResolveWordProgId(AppSettings.Load().ExternalWordProgId);
+        var progId = ExternalTools.ResolveWordProgId(AppSettings.ReadSnapshot().ExternalWordProgId);
         var registered = ExternalTools.IsRegistered(progId);
         var version = ReadWpsVersion();
 

@@ -92,6 +92,7 @@ public sealed class MainForm : Form
     private CancellationTokenSource? _statusCts;
     private int _statusSeq;
     private bool _allowClose;
+    private bool _settingsImportedPendingRestart;
     private int _runTotal;
     private int _runDone;
 
@@ -936,7 +937,7 @@ public sealed class MainForm : Form
         {
             if (_lblUpdateStatus.Tag is not UpdateInfo info) return;
             _cfg.SkippedVersion = info.Version.ToString();
-            _cfg.Save();
+            PersistConfig();
             ClearPendingUpdate(deleteTemp: true);
             SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText, clickable: true);
             Log($"已跳过版本 {info.Tag}。");
@@ -1009,11 +1010,12 @@ public sealed class MainForm : Form
     private void OnModeRadioChanged(object? sender, EventArgs e)
     {
         if (sender is RadioButton { Checked: false }) return;
+        if (_batchRunning) return;
 
         ApplyModeUi(log: true);
         // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
         _cfg.PrintMode = SelectedModeIndex;
-        _cfg.Save();
+        PersistConfig();
     }
 
     /// <summary>切换模式时只切换参数面板和提示；三段始终占位，顶部高度不变，列表不跳动。</summary>
@@ -1045,9 +1047,10 @@ public sealed class MainForm : Form
     private void OnCoverSourceChanged(object? sender, EventArgs e)
     {
         if (_cboCoverSource is null || _cboCoverSource.SelectedIndex < 0) return;
+        if (_batchRunning) return;
         _dualSwap = false;
         _cfg.CoverSource = CoverSourceIndex;
-        _cfg.Save();
+        PersistConfig();
         RefreshCoverFileUi();
         if (_lblModeHint is not null)
             Log(CoverSourceIndex == 1 ? "封面来源切换为两个文件（封皮 + 内容）。" : "封面来源切换为同一文档（第 1 页作封皮）。");
@@ -1124,22 +1127,22 @@ public sealed class MainForm : Form
 
     private void SelectCoverSequence(string id)
     {
-        if (_running || string.Equals(_cfg.CoverSequenceTemplateId, id, StringComparison.Ordinal)) return;
+        if (_running || _batchRunning || string.Equals(_cfg.CoverSequenceTemplateId, id, StringComparison.Ordinal)) return;
         if (id.Length > 0 && GetValidCoverTemplate(id) is null) return;
         _cfg.CoverSequenceTemplateId = id;
-        _cfg.Save();
+        PersistConfig();
         RefreshCoverFileUi();
         Log($"封面/内容输出顺序：{CoverSequenceDisplayName(SelectedCoverTemplate)}。");
     }
 
     private void ManageCoverSequences()
     {
-        if (_running) return;
+        if (_running || _batchRunning) return;
         using var dlg = new CoverSequenceManagerForm(_cfg.CoverSequenceTemplates);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
         NormalizeCoverSequenceState();
-        _cfg.Save();
+        PersistConfig();
         RefreshCoverFileUi();
         Log($"顺序模板已保存：{_cfg.CoverSequenceTemplates.Count} 条；当前顺序：{CoverSequenceDisplayName(SelectedCoverTemplate)}。");
     }
@@ -1161,7 +1164,7 @@ public sealed class MainForm : Form
 
     private void SwapCoverRoles()
     {
-        if (_running) return;
+        if (_running || _batchRunning) return;
         _dualSwap = !_dualSwap;
         RefreshCoverFileUi();
         if (_list is not null && _list.Items.Count == 2)
@@ -1198,7 +1201,7 @@ public sealed class MainForm : Form
         if (_lnkCoverSequence is not null)
         {
             _lnkCoverSequence.Visible = coverActive;
-            _lnkCoverSequence.Enabled = !_running;
+            _lnkCoverSequence.Enabled = !_running && !_batchRunning;
             var sequenceName = selectedTemplate is null ? "默认规则" : CoverSequenceDisplayName(selectedTemplate);
             _lnkCoverSequence.Text = $"顺序：{ShortName(sequenceName, 14)} ▾";
             _modeHintTip?.SetToolTip(_lnkCoverSequence, BuildCoverSequenceTooltip());
@@ -1244,7 +1247,7 @@ public sealed class MainForm : Form
         if (_btnSwapCover is not null)
         {
             _btnSwapCover.Visible = dualActive;
-            _btnSwapCover.Enabled = dualActive && canPair && _list.Items.Count == 2 && !_running;
+            _btnSwapCover.Enabled = dualActive && canPair && _list.Items.Count == 2 && !_running && !_batchRunning;
         }
         UpdateModeHint();
     }
@@ -1523,13 +1526,14 @@ public sealed class MainForm : Form
         menu.Opening += (_, _) =>
         {
             var hasSelection = _list.SelectedItems.Count > 0;
+            var busy = _running || _batchRunning;
             foreach (ToolStripItem item in menu.Items)
             {
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
-                if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !_running;
-                else if (text.StartsWith("规则")) item.Enabled = !_running && _list.Items.Count > 0;
-                else item.Enabled = !_running && hasSelection;
+                if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !busy;
+                else if (text.StartsWith("规则")) item.Enabled = !busy && _list.Items.Count > 0;
+                else item.Enabled = !busy && hasSelection;
             }
         };
         _list.ContextMenuStrip = menu;
@@ -1827,7 +1831,7 @@ public sealed class MainForm : Form
 
     private void OnItemDrag(object? sender, ItemDragEventArgs e)
     {
-        if (_running) return;
+        if (_running || _batchRunning) return;
         if (e.Item is not ListViewItem item) return;
         _list.DoDragDrop(new DataObject(RowDragFormat, item.Index), DragDropEffects.Move);
     }
@@ -1886,7 +1890,7 @@ public sealed class MainForm : Form
     /// <summary>点击列标题排序：再点一次切换升序/降序（目前只对「文件名」列生效）。</summary>
     private void OnColumnClick(object? sender, ColumnClickEventArgs e)
     {
-        if (_running) { Log("打印中，不能排序。"); return; }
+        if (_running || _batchRunning) { Log("打印中，不能排序。"); return; }
         if (e.Column != 0) return;
 
         if (_sortColumn == 0) _sortAscending = !_sortAscending;
@@ -1969,7 +1973,7 @@ public sealed class MainForm : Form
 
     private void AddFilesDialog()
     {
-        if (_running) { Log("打印中，先停止再添加文件。"); return; }
+        if (_running || _batchRunning) { Log("打印中，先停止再添加文件。"); return; }
         using var dlg = new OpenFileDialog
         {
             Multiselect = true,
@@ -1981,6 +1985,7 @@ public sealed class MainForm : Form
 
     private void AddPaths(IEnumerable<string> paths)
     {
+        if (_running || _batchRunning) return;
         var added = 0;
         var skipped = 0;
 
@@ -2043,7 +2048,7 @@ public sealed class MainForm : Form
 
     private void RemoveSelected()
     {
-        if (_running) { Log("打印中，先停止再改列表。"); return; }
+        if (_running || _batchRunning) { Log("打印中，先停止再改列表。"); return; }
         if (_list.SelectedItems.Count == 0) return;
 
         foreach (ListViewItem item in _list.SelectedItems.Cast<ListViewItem>().ToList())
@@ -2056,7 +2061,7 @@ public sealed class MainForm : Form
 
     private void ClearList()
     {
-        if (_running) { Log("打印中，先停止再清空列表。"); return; }
+        if (_running || _batchRunning) { Log("打印中，先停止再清空列表。"); return; }
         if (_list.Items.Count == 0) return;
 
         var count = _list.Items.Count;
@@ -2178,7 +2183,7 @@ public sealed class MainForm : Form
             {
                 // 手动检查重新看到已跳过版本：清除跳过记录，避免“稍后”后自动检查又把它当跳过
                 _cfg.SkippedVersion = string.Empty;
-                _cfg.Save();
+                PersistConfig();
             }
 
             var isNew = _pendingUpdate is null || _pendingUpdate.Tag != info.Tag;
@@ -2408,7 +2413,7 @@ public sealed class MainForm : Form
                 if (dlg.Skipped)
                 {
                     _cfg.SkippedVersion = info.Version.ToString();
-                    _cfg.Save();
+                    PersistConfig();
                     ClearPendingUpdate(deleteTemp: true);
                     SetUpdateStatus($"已跳过 {info.Tag}", SystemColors.GrayText, clickable: true);
                     Log($"已跳过版本 {info.Tag}。");
@@ -2445,7 +2450,7 @@ public sealed class MainForm : Form
     /// <summary>只读预览当前列表/模式/顺序模板下的计划与页数估算（Word 属性页数为估算）。</summary>
     private void ShowPrintPreview()
     {
-        if (_running) return;
+        if (_running || _batchRunning) return;
         var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
         if (paths.Count == 0)
         {
@@ -2468,15 +2473,25 @@ public sealed class MainForm : Form
             (_txtPages.Text ?? string.Empty).Trim(),
             (int)_numInterval.Value,
             tuning.CoverPairWaitDrainEachStep,
-            Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000));
+            Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000),
+            _dualSwap);
         using var dlg = new PrintPreviewForm(PrintPreviewBuilder.Build(paths, input));
         dlg.ShowDialog(this);
     }
 
     private void OpenSettings()
     {
+        if (_running || _batchRunning) return;
         using var dlg = new SettingsForm(_cfg, Selected?.Name);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var result = dlg.ShowDialog(this);
+        if (dlg.SettingsImported)
+        {
+            // The imported settings are already on disk. Until restart, never let the old in-memory _cfg overwrite them.
+            _settingsImportedPendingRestart = true;
+            Log("设置文件已导入：重启前不再写回设置文件；请关闭并重新启动程序后生效。");
+            return;
+        }
+        if (result != DialogResult.OK) return;
 
         dlg.ApplyTuningTo(_cfg);
         _cfg.StatusRefreshSec = dlg.StatusRefreshSec;
@@ -2487,7 +2502,7 @@ public sealed class MainForm : Form
         _cfg.LogRetentionDays = dlg.LogRetentionDays;
         _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
         _cfg.AutoInstallUpdate = dlg.AutoInstallUpdate;
-        _cfg.Save();
+        PersistConfig();
         ApplyTimerIntervals();
         CleanupOldLogs();
         RefreshCoverFileUi();
@@ -2592,26 +2607,27 @@ public sealed class MainForm : Form
     private void SetRunningUi(bool running)
     {
         _running = running;
-        _btnStart.Enabled = !running;
+        var locked = running || _batchRunning;
+        _btnStart.Enabled = !locked;
         _btnStop.Enabled = running;
-        _btnAdd.Enabled = !running;
-        _btnClear.Enabled = !running;
-        _btnPreview.Enabled = !running && _list.Items.Count > 0;
-        _btnPurge.Enabled = !running;
-        _cboPrinter.Enabled = !running;
-        _numCopies.Enabled = !running;
-        _numInterval.Enabled = !running;
-        _txtPages.Enabled = !running;
-        _rbModeDaily.Enabled = !running;
-        _rbModeCover.Enabled = !running;
-        _rbModePage.Enabled = !running;
-        _numCoverCopies.Enabled = !running;
-        _numContentCopies.Enabled = !running;
-        _numPageCoverPages.Enabled = !running;
-        _numPageCoverCopies.Enabled = !running;
-        _numPageContentCopies.Enabled = !running;
-        _cboCoverSource.Enabled = !running;
-        _btnRefresh.Enabled = !running;
+        _btnAdd.Enabled = !locked;
+        _btnClear.Enabled = !locked;
+        _btnPreview.Enabled = !locked && _list.Items.Count > 0;
+        _btnPurge.Enabled = !locked;
+        _cboPrinter.Enabled = !locked;
+        _numCopies.Enabled = !locked;
+        _numInterval.Enabled = !locked;
+        _txtPages.Enabled = !locked;
+        _rbModeDaily.Enabled = !locked;
+        _rbModeCover.Enabled = !locked;
+        _rbModePage.Enabled = !locked;
+        _numCoverCopies.Enabled = !locked;
+        _numContentCopies.Enabled = !locked;
+        _numPageCoverPages.Enabled = !locked;
+        _numPageCoverCopies.Enabled = !locked;
+        _numPageContentCopies.Enabled = !locked;
+        _cboCoverSource.Enabled = !locked;
+        _btnRefresh.Enabled = !locked;
         RefreshCoverFileUi();
 
         if (running)
@@ -2665,6 +2681,7 @@ public sealed class MainForm : Form
         if (_running) return;
         if (_batchRunning && overrideFilePair is null) return;
         _lastRunAllOk = false;
+        var isRemainder = overridePairPlan is not null || overrideSameDocPlan is not null;
 
         var items = subset is { Count: > 0 }
             ? subset.ToList()
@@ -2887,6 +2904,8 @@ public sealed class MainForm : Form
             var contentName = Path.GetFileName(coverPairJob.ContentPath);
             var order = coverSequenceTemplate is not null
                 ? $"顺序模板「{CoverSequenceDisplayName(coverSequenceTemplate)}」：{CoverSequenceParser.DescribeSteps(plan.Steps)}"
+                : isRemainder
+                    ? $"补打剩余步骤：{CoverSequenceParser.DescribeSteps(plan.Steps)}"
                 : plan.ExtraCoverCopies > 0
                     ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
                     : $"（封皮 → 内容）×{plan.ContentCopies}";
@@ -2979,7 +2998,7 @@ public sealed class MainForm : Form
 
     private void PrintSelectedOnly()
     {
-        if (_running) return;
+        if (_running || _batchRunning) return;
         if (_list.SelectedItems.Count == 0) { Log("先选中要打印的行（Ctrl/Shift 可多选）。"); return; }
         _ = StartPrintingAsync(_list.SelectedItems.Cast<ListViewItem>().ToList());
     }
@@ -3003,6 +3022,7 @@ public sealed class MainForm : Form
             return;
         Log($"批量配对：{pairs.Count} 对 → {string.Join("；", pairs.Select(p => $"{Path.GetFileName(p.CoverPath)} + {Path.GetFileName(p.ContentPath)}"))}");
         _batchRunning = true;
+        SetRunningUi(false); // 批量期间持续锁定界面（每对结束的 SetRunningUi(false) 也会因 _batchRunning 保持锁定）
         var failedAt = -1;
         try
         {
@@ -3030,6 +3050,7 @@ public sealed class MainForm : Form
         finally
         {
             _batchRunning = false;
+            SetRunningUi(false);
         }
 
         if (failedAt >= 0)
@@ -3237,6 +3258,14 @@ public sealed class MainForm : Form
     {
         if (_allowClose) { SaveSettings(); return; }
 
+        if (_batchRunning)
+        {
+            MessageBox.Show(this, "正在批量打印，请等当前这一对结束，或先点「停止」结束后再关闭。", "批量打印中",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            e.Cancel = true;
+            return;
+        }
+
         if (_running)
         {
             if (MessageBox.Show($"正在打印（{_runDone}/{_runTotal}）。退出会中断后面的文件，当前这份仍会送出。\r\n确定退出？",
@@ -3273,6 +3302,7 @@ public sealed class MainForm : Form
 
     private void SaveSettings()
     {
+        if (_settingsImportedPendingRestart) return;
         _cfg.Printer = Selected?.Name ?? _cfg.Printer;
         _cfg.PrintMode = SelectedModeIndex;
         _cfg.Copies = (int)_numCopies.Value;
@@ -3302,6 +3332,12 @@ public sealed class MainForm : Form
         else if (_logHeight > 0)
             _cfg.LogHeight = _logHeight;
 
+        PersistConfig();
+    }
+
+    private void PersistConfig()
+    {
+        if (_settingsImportedPendingRestart) return;
         _cfg.Save();
     }
 

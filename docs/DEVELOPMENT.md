@@ -2,6 +2,22 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 审计修复（v1.5.2，2026-12-25）
+
+- 基线：独立子智能体 `auditor` 对 v1.5.1（`a59b7f8`）只读审计，主代理复核。本轮只做 bugfix，不新增功能、不改配置格式（`SchemaVersion` 仍为 2），版本走 `v1.5.2` 完整发布流程。
+- **导入设置覆盖（高）**：`SettingsForm.ImportSettingsFile` 安装成功后置 `SettingsImported=true`；`MainForm.OpenSettings` 发现该标记后置 `_settingsImportedPendingRestart` 并直接返回（不改 `_cfg`）；MainForm 内 9 处 `_cfg.Save()` 全部改走 `PersistConfig()`，`SaveSettings()` 在待重启标记下提前 return。这样导入后用户关闭主窗、切模式/封皮来源/模板/跳过版本等任何旧配置保存都不会覆盖磁盘上刚导入的文件；`OnFormClosing` 的 `_allowClose` 路径同受保护。
+- **规则预览忽略互换（中）**：`PrintPreviewInput` 末尾新增可选 `bool DualSwapped=false`；`MainForm.ShowPrintPreview` 传 `_dualSwap`；`BuildCover` 在恰好 2 个文件时用 `CoverFilePairer.Pair(infos[0], infos[1], input.DualSwapped)`（多对仍用 `PairMany(..., input.DualSwapped)`，UI 多对时该值为 false）。单测 `DualSwapped` 互换后角色与“6×4+3×1=27 页”估算翻转。
+- **导入校验过宽（中）**：`SettingsTransfer` 用反射收集公开实例属性，`Parse` 要求根对象至少含一个已知字段（不再接受 `{"Foo":1}` / package.json 之类）；反序列化用 `PropertyNameCaseInsensitive=true`，字段名大小写不同也能读取。仍拒绝非对象/空对象/更高版本。测试含无已知字段拒绝与大小写兼容。
+- **自定义 ProgID 看门狗（中）**：`ExternalTools.DefaultProcessName` 对未知 ProgID 读取 `HKCR\<ProgID>\CLSID` → `HKCR\CLSID\{clsid}\LocalServer32`，从可执行路径推导进程名（排除 rundll32）；`ExternalToolStatus` 末尾加可选 `WatchdogReady`（默认 true），`ProbeWord/ProbeSpreadsheet` 在已注册但进程名为空时 `WatchdogReady=false` 并在 Detail 说明卡死时无法自动重启/停止；`ExternalToolsForm` 用 DarkOrange 显示该状态，确定时弹二次确认（仍允许保存但明确提示）。自动 WPS/KET/Office 预设不受影响。
+- **停止不生效的调试组合（低）**：`RunCore` 的双文件步骤循环与同文档步骤循环开头都加 `if (ct.IsCancellationRequested) { interrupted/seqInterrupted = "stop"; break; }`，即使“每步等队列清空”关闭且步间隔 0，也会在下一步前停。
+- **补打剩余（默认规则 + 日志）**：双文件默认规则（`CoverPairPlanBuilder`）同样有步骤计划，继续支持补打；`StartPrintingAsync` 增加 `isRemainder`（overridePairPlan/overrideSameDocPlan 非空），pair 日志在 `coverSequenceTemplate==null && isRemainder` 时输出 `补打剩余步骤：{DescribeSteps(plan.Steps)}`，不再用 `ExtraCoverCopies/ContentCopies` 反推空/错顺序。README/AGENTS 更新为“双文件默认规则与模板、同文档模板支持补打”；同文档未选模板不自动补打。
+- **规则预览资格与日常页范围（低）**：`PrintPreviewBuilder.Build` 在 mode≠0 时先检查 `PrintFileKinds.IsWord`，有非 Word 文件直接输出“无法按当前模式打印 / 只支持 .docx / .doc / 未生成估算”，不调用 BuildCover/BuildPageGrouped。`BuildDaily` 有 `DailyPages` 时对每个可读页数的 PDF/DOCX 用 `PrintPlanBuilder.ParsePageRanges(pagesText, pages, out error)` 计算所选页数×份数，显示“按页范围…的估算”；非法范围输出“页范围无效”，不显示全页总数。无页数文件（表格/旧格式）仍提示以实际打印为准。
+- **Excel 别名（低）**：`WpsSpreadsheetPrint.FormatActivePrinter(name, alias, progId)` 用 ProgID 含 `excel`（忽略大小写）判定 `on`，其余用“在”；`TryGetActivePrinter` 调用它。单测覆盖 `Excel.Application.16` / 含 Excel 的自定义 ProgID、KET、null。
+- **诊断纯读 & PDF 路径身份（低）**：`AppSettings.ReadSnapshot()` 仅反序列化/规范化内存对象，缺失/损坏返回默认，不迁移、不备份、不写盘；`AppDiagnostics.WpsText()` 改用它。`PdfXChangeCli.IsPdfXChangeEditor(path)` 要求存在且文件名 `PDFXEdit.exe` 或 `FileVersionInfo` 的 OriginalFilename/ProductName/FileDescription 明确为 PDFXEdit / PDF-XChange Editor；`FindEditorPath(override)` 用它，不再把任意 exe 当 PDF 工具；自动检测分支保持。单测用临时目录下 `PDFXEdit.exe` 通过、`Other.exe` 拒绝。
+- **批量期间 UI 锁定（低）**：`SetRunningUi` 以 `locked = running || _batchRunning` 控制所有输入/按钮（`_btnStop` 仍仅 `running` 时可用）；`StartBatchCoverPairAsync` 在 `_batchRunning=true` 后先 `SetRunningUi(false)` 锁定，finally `_batchRunning=false; SetRunningUi(false)` 解锁；`RefreshCoverFileUi` 的链接/互换、`OnFormClosing`（批量时提示并取消关闭）、`OnModeRadioChanged/OnCoverSourceChanged/SwapCoverRoles/ManageCoverSequences/AddFilesDialog/AddPaths/RemoveSelected/ClearList/OpenSettings/ShowPrintPreview` 及列表右键菜单全部同时检查 `_running || _batchRunning`。每对之间的 `SetRunningUi(false)` 不再恢复控件；全部成功仍自动清空。
+- 测试：从 302 增至 **313**（新增/更新：PDF override 身份、未知 ProgID 的 WatchdogReady、导入未知 JSON/大小写、预览互换/模式资格/页范围、Excel 别名的多组合等）。Debug 构建 0 警告，313 通过。
+- 验证证据：① UiSmoke（离屏 STA）实测导入保护：设置页面改变/保存后，把 `_settingsImportedPendingRestart` 置 true 再调用 `SaveSettings` + `PersistConfig`，`settings.json` 字节完全未变（`IMPORT GUARD settingsUnchanged=True bytes=1203`）；批量锁定态 `SetRunningUi(false)` 时开始/添加/预览/停止按钮均禁用，释放 `_batchRunning` 后重新启用（`BATCH LOCK startEnabled=False addEnabled=False previewEnabled=False stopEnabled=False` → `BATCH UNLOCK startEnabled=True addEnabled=True previewEnabled=True`）。② DualProbe（priPrinter，`DOCXPRINT_NOWAIT=1` 即每步等队列关闭且步间隔 0，`cancel=2500`）：引擎在 3.5s 报告 `已送封皮 5/6 份、内容 2/3 份`，余量 `皮×1 → 内×1`，说明循环顶部取消检查生效（旧代码该组合会继续送完）；不需要等待队列。③ FlowSmoke 真实 4 文件批量在锁定修改后仍成功：第 1 对 11.9s、第 2 对 11.8s，总 28.6s，自动清空 4 个文件。测试后用户设置恢复为 HP 等原值。
+
 ## 最终验证快照（2026-12-25）
 
 - 范围/提交：相对 `origin/main`（`c6d95bf`）本地共 12 个提交，从 `796f59e`（封皮+内容双文件）到 `6118093`（规则/页数预览）。仅本地提交，**未 push、未改版本号 1.5.0、未发版**；未跟踪的 `prototype/` 与 `docs/design/ui-redesign-mockups.html` 保持不提交。

@@ -53,6 +53,17 @@ public class DailyFeaturesTests
         Assert.NotNull(error);
     }
 
+    [Theory]
+    [InlineData("Excel.Application", "HP on Ne01:")]
+    [InlineData("Excel.Application.16", "HP on Ne01:")]
+    [InlineData("My.Excel.Application", "HP on Ne01:")]
+    [InlineData("KET.Application", "HP 在 Ne01:")]
+    [InlineData(null, "HP 在 Ne01:")]
+    public void WpsSpreadsheet_ActivePrinterAlias_UsesOnForAnyExcelProgId(string? progId, string expected)
+    {
+        Assert.Equal(expected, WpsSpreadsheetPrint.FormatActivePrinter("HP", "Ne01:", progId));
+    }
+
     [Fact]
     public void WpsSpreadsheet_WorksheetJobs_UseSheetIndexesNotPrintPages()
     {

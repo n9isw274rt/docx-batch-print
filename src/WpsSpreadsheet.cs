@@ -65,10 +65,14 @@ public static class WpsSpreadsheetPrint
             error = $"无法把表格程序的打印机切换为「{name}」：Windows 没有该打印机的 Ne 端口别名。";
             return false;
         }
-        var excel = string.Equals(progId?.Trim(), "Excel.Application", StringComparison.OrdinalIgnoreCase);
-        activePrinter = excel ? $"{name} on {alias}" : $"{name} 在 {alias}";
+        activePrinter = FormatActivePrinter(name, alias, progId);
         return true;
     }
+
+    public static string FormatActivePrinter(string printerName, string alias, string? progId) =>
+        (progId ?? string.Empty).Contains("excel", StringComparison.OrdinalIgnoreCase)
+            ? $"{printerName} on {alias}"
+            : $"{printerName} 在 {alias}";
 
     /// <summary>从注册表 Devices 值（如 "winspool,Ne01:"）或独立别名解析出 NeXX:。</summary>
     public static string? ParsePortAlias(string? deviceValue)

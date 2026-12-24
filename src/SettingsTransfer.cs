@@ -6,6 +6,10 @@ namespace DocxPrint;
 public static class SettingsTransfer
 {
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions ImportJson = new() { PropertyNameCaseInsensitive = true };
+    private static readonly HashSet<string> KnownSettingNames = new(
+        typeof(AppSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
 
     public static AppSettings Clone(AppSettings source)
     {
@@ -39,8 +43,13 @@ public static class SettingsTransfer
                     error = "不是有效的 DocxPrint 设置文件：文件为空对象。";
                     return null;
                 }
+                if (!doc.RootElement.EnumerateObject().Any(p => KnownSettingNames.Contains(p.Name)))
+                {
+                    error = "不是 DocxPrint 设置文件：没有识别到任何已知设置字段（例如 Printer、SchemaVersion）。";
+                    return null;
+                }
             }
-            var settings = JsonSerializer.Deserialize<AppSettings>(json);
+            var settings = JsonSerializer.Deserialize<AppSettings>(json, ImportJson);
             if (settings is null)
             {
                 error = "设置文件为空。";

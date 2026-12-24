@@ -105,6 +105,23 @@ public static class PdfPageCounter
 /// </summary>
 public static class PdfXChangeCli
 {
+    /// <summary>手动覆盖路径必须是存在的 PDFXEdit.exe，或其版本信息明确表明是 PDF-XChange Editor；不把任意 exe 当作 PDF 工具。</summary>
+    public static bool IsPdfXChangeEditor(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (!File.Exists(full)) return false;
+            if (string.Equals(Path.GetFileName(full), "PDFXEdit.exe", StringComparison.OrdinalIgnoreCase)) return true;
+            var info = FileVersionInfo.GetVersionInfo(full);
+            return (info.OriginalFilename ?? string.Empty).Contains("PDFXEdit", StringComparison.OrdinalIgnoreCase) ||
+                   (info.ProductName ?? string.Empty).Contains("PDF-XChange Editor", StringComparison.OrdinalIgnoreCase) ||
+                   (info.FileDescription ?? string.Empty).Contains("PDF-XChange", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
     public static string? FindEditorPath(string? overridePath = null)
     {
         if (!string.IsNullOrWhiteSpace(overridePath))
@@ -112,7 +129,7 @@ public static class PdfXChangeCli
             try
             {
                 var custom = Path.GetFullPath(overridePath.Trim().Trim('"'));
-                return File.Exists(custom) ? custom : null;
+                return IsPdfXChangeEditor(custom) ? custom : null;
             }
             catch
             {

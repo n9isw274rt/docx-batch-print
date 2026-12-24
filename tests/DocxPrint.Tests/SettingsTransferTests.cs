@@ -47,6 +47,25 @@ public class SettingsTransferTests
     }
 
     [Fact]
+    public void Parse_UnknownJsonObject_IsRejectedInsteadOfBecomingDefaults()
+    {
+        var settings = SettingsTransfer.Parse("""{"name":"package","version":"1.0.0","scripts":{"test":"x"}}""", out var error);
+        Assert.Null(settings);
+        Assert.Contains("没有识别到任何已知设置字段", error);
+    }
+
+    [Fact]
+    public void Parse_KnownPropertyNames_AreCaseInsensitive()
+    {
+        var settings = SettingsTransfer.Parse("""{"printer":"HP 测试","timeoutsec":123}""", out var error);
+        Assert.Null(error);
+        Assert.NotNull(settings);
+        Assert.Equal("HP 测试", settings!.Printer);
+        Assert.Equal(123, settings.TimeoutSec);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, settings.SchemaVersion);
+    }
+
+    [Fact]
     public void Parse_NewerSchema_IsRejectedWithClearError()
     {
         var json = JsonSerializer.Serialize(new AppSettings { SchemaVersion = AppSettings.CurrentSchemaVersion + 1 });

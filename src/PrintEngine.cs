@@ -242,6 +242,7 @@ public static class PrintEngine
                 var steps = coverPair.Plan.Steps;
                 for (var si = 0; si < steps.Count && !failedStep && interrupted.Length == 0; si++)
                 {
+                    if (ct.IsCancellationRequested) { interrupted = "stop"; break; }
                     var step = steps[si];
                     var isCover = step.Role == CoverFileRole.Cover;
                     var slot = isCover ? cover : content;
@@ -522,6 +523,7 @@ public static class PrintEngine
                     var seqInterrupted = string.Empty;
                     for (var si = 0; si < sequenceSteps.Count && !seqFailed && seqInterrupted.Length == 0; si++)
                     {
+                        if (ct.IsCancellationRequested) { seqInterrupted = "stop"; break; }
                         var step = sequenceSteps[si];
                         var isCover = step.Role == CoverFileRole.Cover;
                         var sent = false;

@@ -243,10 +243,10 @@ public sealed class ExternalToolsForm : Form
         var settings = Settings;
         var word = ExternalTools.ProbeWord(settings);
         _wordStatus.Text = $"{word.Effective}\r\n{(word.Available ? "可用" : "不可用")} · {word.Detail}";
-        _wordStatus.ForeColor = word.Available ? Color.DarkGreen : Color.Firebrick;
+        _wordStatus.ForeColor = !word.Available ? Color.Firebrick : word.WatchdogReady ? Color.DarkGreen : Color.DarkOrange;
         var sheet = ExternalTools.ProbeSpreadsheet(settings);
         _sheetStatus.Text = $"{sheet.Effective}\r\n{(sheet.Available ? "可用" : "不可用")} · {sheet.Detail}";
-        _sheetStatus.ForeColor = sheet.Available ? Color.DarkGreen : Color.Firebrick;
+        _sheetStatus.ForeColor = !sheet.Available ? Color.Firebrick : sheet.WatchdogReady ? Color.DarkGreen : Color.DarkOrange;
         var pdf = ExternalTools.ProbePdf(settings);
         _pdfStatus.Text = $"{(pdf.Available ? "可用" : "不可用")} · {pdf.Effective}\r\n{pdf.Detail}";
         _pdfStatus.ForeColor = pdf.Available ? Color.DarkGreen : Color.Firebrick;
@@ -269,14 +269,20 @@ public sealed class ExternalToolsForm : Form
         var word = ExternalTools.ProbeWord(settings);
         var sheet = ExternalTools.ProbeSpreadsheet(settings);
         var pdf = ExternalTools.ProbePdf(settings);
+        var watchdogWarnings = new List<string>();
+        if (word.Available && !word.WatchdogReady)
+            watchdogWarnings.Add($"Word（{word.Effective}）：进程名未知，卡死时无法自动重启/强制停止；请手填进程名。");
+        if (sheet.Available && !sheet.WatchdogReady)
+            watchdogWarnings.Add($"表格（{sheet.Effective}）：进程名未知，卡死时无法自动重启/强制停止；请手填进程名。");
         if ((!word.Available && settings.WordProgId.Length > 0) ||
             (!sheet.Available && settings.SpreadsheetProgId.Length > 0) ||
-            (!pdf.Available && settings.PdfEditorPath.Length > 0))
+            (!pdf.Available && settings.PdfEditorPath.Length > 0) || watchdogWarnings.Count > 0)
         {
-            if (MessageBox.Show(this, "有手动填写的 ProgID 或路径当前不可用。仍然保存吗？\r\n\r\n" +
+            if (MessageBox.Show(this, "有手动填写的 ProgID 或路径当前不可用，或无法确定卡死时用于恢复的进程名。仍然保存吗？\r\n\r\n" +
                     $"Word：{word.Effective}（{(word.Available ? "可用" : "不可用")}）\r\n" +
                     $"表格：{sheet.Effective}（{(sheet.Available ? "可用" : "不可用")}）\r\n" +
-                    $"PDF：{pdf.Effective}（{(pdf.Available ? "可用" : "不可用")}）",
+                    $"PDF：{pdf.Effective}（{(pdf.Available ? "可用" : "不可用")}）" +
+                    (watchdogWarnings.Count > 0 ? "\r\n\r\n" + string.Join("\r\n", watchdogWarnings) : string.Empty),
                     "外部工具", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
         }

@@ -655,6 +655,7 @@ public sealed class SettingsForm : Form
             MessageBox.Show(this, installError, "导入设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        SettingsImported = true;
         var backupText = backup is null ? "原设置文件不存在，无需备份。" : $"原设置已备份：{backup}";
         MessageBox.Show(this,
             $"设置已导入：{dlg.FileName}\r\n{backupText}\r\n\r\n请关闭并重新启动本程序后生效。",
@@ -692,4 +693,5 @@ public sealed class SettingsForm : Form
     public int LogRetentionDays => (int)_logDays.Value;
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;
+    public bool SettingsImported { get; private set; }
 }

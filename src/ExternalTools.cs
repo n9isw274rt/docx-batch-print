@@ -1,3 +1,5 @@
+using Microsoft.Win32;
+
 namespace DocxPrint;
 
 /// <summary>外部工具设置（全部留空 = 自动检测；用户覆盖值保存在 settings.json）。</summary>
@@ -30,7 +32,8 @@ public sealed record ExternalToolStatus(
     string ProcessName,
     string DisplayName,
     bool Available,
-    string Detail);
+    string Detail,
+    bool WatchdogReady = true);
 
 /// <summary>
 /// 外部程序/COM 后端的解析与自动检测。所有检测只读注册表/文件系统，不启动 WPS、Word 或其他程序。
@@ -93,7 +96,41 @@ public static class ExternalTools
             id.Contains("kwps", StringComparison.OrdinalIgnoreCase)) return "wps";
         if (string.Equals(id, WordProgId, StringComparison.OrdinalIgnoreCase) ||
             id.Contains("word.application", StringComparison.OrdinalIgnoreCase)) return "WINWORD";
-        return string.Empty;
+        return ProcessNameFromProgId(id);
+    }
+
+    /// <summary>自定义 ProgID 的兜底：从 HKCR\CLSID\{...}\LocalServer32 的 exe 路径推导进程名（只读注册表）。</summary>
+    private static string ProcessNameFromProgId(string progId)
+    {
+        try
+        {
+            using var prog = Registry.ClassesRoot.OpenSubKey(progId);
+            if (prog is null) return string.Empty;
+            var clsid = prog.GetValue(null) as string;
+            if (string.IsNullOrWhiteSpace(clsid))
+            {
+                using var clsidKey = prog.OpenSubKey("CLSID");
+                clsid = clsidKey?.GetValue(null) as string;
+            }
+            if (string.IsNullOrWhiteSpace(clsid)) return string.Empty;
+            using var server = Registry.ClassesRoot.OpenSubKey($@"CLSID\{clsid.Trim()}\LocalServer32");
+            var command = (server?.GetValue(null) as string)?.Trim();
+            if (string.IsNullOrWhiteSpace(command)) return string.Empty;
+            string path;
+            if (command.StartsWith('"'))
+            {
+                var end = command.IndexOf('"', 1);
+                path = end > 1 ? command[1..end] : command.Trim('"');
+            }
+            else
+            {
+                var space = command.IndexOfAny(new[] { ' ', '\t' });
+                path = space > 0 ? command[..space] : command;
+            }
+            var exe = Path.GetFileNameWithoutExtension(path.Trim());
+            return string.Equals(exe, "rundll32", StringComparison.OrdinalIgnoreCase) ? string.Empty : exe;
+        }
+        catch { return string.Empty; }
     }
 
     public static bool IsRegistered(string? progId) =>
@@ -123,7 +160,9 @@ public static class ExternalTools
         var detail = registered
             ? $"已注册；进程名：{(process.Length > 0 ? process : "（未推导，可手填）")}"
             : "COM 未注册：请安装 WPS / Microsoft Word，或在上面填写可用的 ProgID。";
-        return new ExternalToolStatus(progId, process, WordDisplayName(progId), registered, detail);
+        if (registered && process.Length == 0)
+            detail += "；进程名未知：卡死时无法自动重启或强制停止，请手填进程名";
+        return new ExternalToolStatus(progId, process, WordDisplayName(progId), registered, detail, process.Length > 0);
     }
 
     public static ExternalToolStatus ProbeSpreadsheet(ExternalToolSettings settings)
@@ -134,7 +173,9 @@ public static class ExternalTools
         var detail = registered
             ? $"已注册；进程名：{(process.Length > 0 ? process : "（未推导，可手填）")}"
             : "COM 未注册：请安装 WPS 表格 / Microsoft Excel，或在上面填写可用的 ProgID。";
-        return new ExternalToolStatus(progId, process, SpreadsheetDisplayName(progId), registered, detail);
+        if (registered && process.Length == 0)
+            detail += "；进程名未知：卡死时无法自动重启或强制停止，请手填进程名";
+        return new ExternalToolStatus(progId, process, SpreadsheetDisplayName(progId), registered, detail, process.Length > 0);
     }
 
     public static ExternalToolStatus ProbePdf(ExternalToolSettings settings)
