@@ -8,7 +8,7 @@ public sealed class DeviceDetailsForm : Form
     private readonly TextBox _text;
     private readonly Label _hint;
 
-    public DeviceDetailsForm(string printerName, PrinterStatusSnapshot snapshot)
+    public DeviceDetailsForm(string printerName, PrinterStatusSnapshot snapshot, PrinterEntry? printer = null)
     {
         Text = "打印机详情";
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -85,6 +85,22 @@ public sealed class DeviceDetailsForm : Form
             Margin = new Padding(6, 0, 0, 0),
         };
         copy.Click += (_, _) => CopyDetails();
+        Button? diagnostics = null;
+        if (printer is not null)
+        {
+            diagnostics = new Button
+            {
+                Text = "打印链路诊断…",
+                AutoSize = true,
+                Margin = new Padding(6, 0, 0, 0),
+            };
+            var targetPrinter = printer;
+            diagnostics.Click += (_, _) =>
+            {
+                using var form = new PrintChainDiagnosticsForm(targetPrinter, snapshot);
+                form.ShowDialog(this);
+            };
+        }
         _hint = new Label
         {
             Text = "只读探测；关闭后点“刷新”可重新获取。",
@@ -96,6 +112,7 @@ public sealed class DeviceDetailsForm : Form
         bottom.Controls.Add(close);
         bottom.Controls.Add(openWeb);
         bottom.Controls.Add(copy);
+        if (diagnostics is not null) bottom.Controls.Add(diagnostics);
         bottom.Controls.Add(_hint);
         root.Controls.Add(header, 0, 0);
         root.Controls.Add(_text, 0, 1);

@@ -202,6 +202,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 测试：`SettingsTransferTests.PrinterProfiles_OverrideGlobalTuningPerPrinter_AndRoundTrip`（大小写不敏感匹配、无档回退全局、JSON 往返）、`Clone_IsDeepForPrinterProfiles`。总测试 **278** 通过。UiSmoke 离屏实测：`SettingsForm(cfg,"HP Test")` 显示 checked=True/timeout=300；`ApplyTuningTo` 后全局 timeout 仍 180、profile timeout=300/step=1200/grace=1500/waitDrain=False；取消勾选后控件恢复全局 180，`ApplyTuningTo` 删除 HP Test 档、全局 hang=100。三页截图与 `docs/screenshot-settings-advanced.png` 更新。真机出纸/真实 HP profile 未测（沿用原打印机环境问题）。
 - **仍未完成**：重试次数、失败后等待等剩余魔数配置化；P2（打印链路诊断、部分失败补打、批量配对、规则预览）及最终整体验收。
 
+## 打印链路诊断（P2a，2026-12-25）
+
+- 新增 `PrintChainDiagnostics.cs`（`DiagnoseAsync`、`Advice`、`ChainNetworkProbe`）与 `PrintChainDiagnosticsForm.cs`（760×600，可缩放，只读）：从 `DeviceDetailsForm` 底部新增「打印链路诊断…」进入（`DeviceDetailsForm` 构造新增可选 `PrinterEntry? printer`；MainForm 打开详情时传 `printer`，旧调用兼容）。
+- 报告内容：时间、打印机名称/驱动/端口（虚拟或本机）、Windows 队列状态位与本地作业数；Print Spooler `spoolsv` 是否运行 + 启动类型（注册表 `Start`）；设备状态快照（可打印性、设备、耗材/纸盒/告警、型号、Web URL；无快照时提示先刷新）；当前 `Spooler.GetJobs` 列表（ID、文档、状态 hex、页数/已打）；仅对非虚拟端口：用 `PrinterStatusProbe.TryResolvePjlHost` 从端口注册表解析 host，只读并行探测 Ping 1.5s、TCP 9100（RAW 打印通道）、631（IPP）、80（HTTP），每项 1.5s 超时；不发送打印数据、不改队列/配置。建议规则（纯函数 `Advice`）：Spooler 停、暂停、Windows 离线但 9100 可达（提示取消“脱机使用”）、能 ping 但 9100 不通（强调 Web 活着不等于打印通道正常）、9100 通且队列有旧作业（取消旧作业/重启 Spooler/打印机断电 15–30 秒）、卡纸/缺纸/错误位、虚拟打印机提示；无明显异常则建议重启打印机/驱动/固件。
+- 界面：顶部标题、只读多行文本框（可复制/滚动）、底部自右向左 关闭/复制报告/重新检测/状态标签；`Shown` 自动检测，CTS 在关闭/重复打开时取消；无异步跨线程 UI 更新（await 回 UI 上下文）。
+- 测试/验证：`PrintChainDiagnosticsTests.cs` 7 项覆盖 Spooler 停、Windows 离线但 9100 可达、ping 通但 9100 不通、端口通且有旧作业、全部可达空队列、卡纸/缺纸/错误位、虚拟打印机提示。总测试 **285** 通过，Debug 0 警告。UiSmoke 对 `192.168.2.36` 真机只读实测：Spooler 运行中/自动，Ping 通，RAW 9100 通，IPP 631 通，HTTP 80 通；当前系统链路异常点已消失（之前 9100 卡顿期间现象不再），真实队列名读取为空队列、UI 报告 466 字符、状态“检测完成”。截图 `docs/screenshot-chain-diagnostics.png`。注意 UiSmoke 用 fake 打印机名导致队列读取失败是预期（真实 MainForm 用真实名），不为诊断去清队列或打印。未在真机卡顿复现期验证建议文本（纯逻辑测试覆盖）。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

@@ -1678,7 +1678,7 @@ public sealed class MainForm : Form
         var printer = Selected;
         if (snapshot is null || printer is null ||
             !string.Equals(_lastSnapshotPrinterName, printer.Name, StringComparison.Ordinal)) return;
-        using var form = new DeviceDetailsForm(printer.Name, snapshot);
+        using var form = new DeviceDetailsForm(printer.Name, snapshot, printer);
         form.ShowDialog(this);
     }
 
