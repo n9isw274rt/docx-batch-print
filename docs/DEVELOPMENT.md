@@ -165,6 +165,21 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **完成日志**：`CoverTemplatePlanNote` = `封皮 {P}×1 + 内容 {N}×{L−1} = {P+N×(L−1)} 页`；`OnJobUpdate` 顺序 `DualCoverPlanNote → CoverTemplatePlanNote → CoverPlanNote`。`_runCoverPageSequence` 仅本轮有效，`rule=null`、不触发日常/旧封面说明。
 - **验证**：Debug/Release 构建 0 警告；`dotnet test -c Release` 253 通过（CoverPairTests 增加「报审」两种顺序/带括号样例；CoverSequenceTests 仍覆盖解析）。`FlowSmoke`（离屏 MainForm + priPrinter，实际操作 `StartPrintingAsync`）：4 页同文档 `同一文档测试-封面内容.docx`，选来源同一文档 + 模板 6皮3内（3-2-1）→ 日志 `开始打印 1 个文件 … 顺序模板「6皮3内（3-2-1）」：皮×3 → 内×1 → 皮×2 → 内×1 → 皮×1 → 内×1；皮=第 1 页、内=第 2 页起；每步等队列清空，步间隔 1000ms`，`完成（封皮 6×1 + 内容 3×3 = 15 页）`，`成功 1，失败 0，跳过 0，用时 12.1s`，列表自动清空；1 页同文档用同一模板 → Failed「文档只有 1 页，无法按同文档顺序模板区分封皮（第 1 页）和内容（第 2 页起）；至少需要 2 页。」，弹「有 1 份失败」完成框，不自动清空（冒烟未操作该模态框，确认日志后清理）。两文件模板回归仍通过（`DualProbe` 和 MainForm 端到端）。真实 HP 仍未验证（打印机环境问题）。
 
+## 外部工具配置化（P0，2026-12-25 凌晨）
+
+**动机**：把 WPS / PDF-XChange 的 ProgID、进程名、可执行路径从打印引擎/对话框里的字面量搬到可保存的配置；仍保留开箱即用的自动检测。
+
+- 新增 `src/ExternalTools.cs`：`ExternalToolSettings`（5 个覆盖字段）与只读 `ExternalTools.ProbeWord/ProbeSpreadsheet/ProbePdf`、`Resolve*`、`WordDisplayName/SpreadsheetDisplayName`。自动顺序：
+  - Word：`KWPS.Application` → `Word.Application` → 都未注册时返回 `KWPS.Application`（启动时明确报缺组件）；进程名 `wps` / `WINWORD`。
+  - 表格：`KET.Application` → `Excel.Application` → 两者都无则 `KET.Application`；进程名 `et` / `EXCEL`。自定义 ProgID 可另填进程名。
+  - PDF：`PdfXChangeCli.FindEditorPath(opt.PdfEditorPath)`；非空覆盖时只接受存在的完整文件（不静默回退自动检测），空则走原有 `.pdf` UserChoice → App Paths → 常见安装目录。
+- `AppSettings` 新增 `ExternalWordProgId` / `ExternalWordProcessName` / `ExternalSpreadsheetProgId` / `ExternalSpreadsheetProcessName` / `ExternalPdfEditorPath`（均默认空=自动；旧配置兼容）。`PrintOptions` 末尾追加 5 个可选参数，`MainForm.StartPrintingAsync` 原样传入 `_cfg`，`RunCore`/`RunSpreadsheetTask`/`RunPdfTask` 解析使用。
+- 引擎参数化：`CreateApp(progId,out)`、`RestartApp(app,progId,processName)`、`SnapshotProcessPids(wordProcess)`（Word 路径不再写死 `"wps"`）；`RunSpreadsheetTask` 的 ProgID/进程名/错误文案通过 resolution；`WpsSpreadsheetPrint.TryGetActivePrinter(printer, progId, …)` 对 `Excel.Application` 生成「打印机名 on NeXX:」，其他仍「打印机名 在 NeXX:」（旧 2 参重载仍保留给旧测试）。`PdfXChangeCli.FindEditorPath(string? overridePath=null)`。`AppDiagnostics.WpsText` 改为按解析的 Word ProgID 报告（WPS 仍显示版本，Word 仅已注册/未注册）。
+- UI：`ExternalToolsForm`（640×500）三块：Word（ProgID/进程名/检测状态）、表格（同）、PDF-XChange 路径（文本框+浏览…）；`检测当前`/`全部恢复自动`/确定/取消。检测只读注册表与文件，不启动 WPS/Word/PDF。手动覆盖不可用时红字提示，确定时仍不可用则 Yes/No 二次确认，允许保存但不能自动清空错值。`SettingsForm` 在「打印与队列」增加「外部工具…」行（ClientSize 560×860），只暂存 work copy，点确定才由 MainForm `ApplyTo(_cfg)` 保存并记录外部工具检测状态日志；取消不写回；恢复默认清空覆盖。
+- 测试：`tests/DocxPrint.Tests/ExternalToolsTests.cs`（覆盖与 From/Apply 去空格/去引号、ProgID→进程名映射、显式进程名、PDF 覆盖存在的临时文件与不存在路径、ProbeWord 与实际注册表一致、JSON 往返）；`dotnet test` 共 266 项通过，Debug/Release 0 警告。离屏 STA 冒烟：SettingsForm 560×860 正常、外部工具按钮可见；ExternalToolsForm 自动检测 KWPS/KET、PDF 路径存在、填入不存在路径后状态 `不可用 · C:\不存在\PDFXEdit.exe` 红字；截图 `docs/screenshot-external-tools.png`、`docs/screenshot-settings.png`。默认 WPS/PDF-XChange 引擎路径与 253 项旧测试保持通过。
+- **真机外链回归（FlowSmoke + priPrinter，显式覆盖值）**：Word 两文件 `6皮3内（3-2-1）`（`ExternalWordProgId=KWPS.Application`、进程 `wps`）→ 成功 2、失败 0、用时 11.8s、自动清空；表格 `sample.xlsx`（`ExternalSpreadsheetProgId=KET.Application`、进程 `et`，程序会自动解析成 WPS）→ 完成 1 个工作表、成功 1、用时 2.8s；PDF `sample.pdf`（`ExternalPdfEditorPath=D:\Program Files\PDFEditor\PDFXEdit.exe`）→ 完成 3 页、成功 1、用时 5.1s。说明配置值确实进入引擎并被三种后端实际使用。
+- **未验证/限制**：Microsoft Word / Excel 后端在本机未实测（仅解析、映射、代码走同 COM 接口）；Excel 的 ActivePrinter `on NeXX:` 与 WPS 的别名差异按 VBA 习惯实现，需真机确认；PDF 仅支持 PDF-XChange Editor 兼容命令行，不是任意 PDF 软件通用后端；Office 安装/激活/弹窗问题仍需人工排查。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

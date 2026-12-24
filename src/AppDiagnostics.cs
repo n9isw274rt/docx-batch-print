@@ -49,12 +49,18 @@ public static class AppDiagnostics
     public static string RuntimeText() => RuntimeInformation.FrameworkDescription;
 
     /// <summary>
-    /// WPS 是否可用只看 KWPS.Application 注册；版本只读注册表，不启动 WPS，也不影响打印。
+    /// 是否可用只看当前 Word 后端 ProgID 的注册；WPS 版本只读注册表，不启动程序。
     /// </summary>
     public static string WpsText()
     {
-        var registered = Type.GetTypeFromProgID("KWPS.Application") is not null;
+        var progId = ExternalTools.ResolveWordProgId(AppSettings.Load().ExternalWordProgId);
+        var registered = ExternalTools.IsRegistered(progId);
         var version = ReadWpsVersion();
+
+        if (!string.Equals(progId, ExternalTools.WpsWordProgId, StringComparison.OrdinalIgnoreCase))
+            return registered
+                ? $"{ExternalTools.WordDisplayName(progId)}（{progId}，版本未知）"
+                : $"未检测到 {ExternalTools.WordDisplayName(progId)}（{progId} 未注册）";
 
         if (version is not null)
             return registered

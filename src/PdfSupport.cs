@@ -105,8 +105,21 @@ public static class PdfPageCounter
 /// </summary>
 public static class PdfXChangeCli
 {
-    public static string? FindEditorPath()
+    public static string? FindEditorPath(string? overridePath = null)
     {
+        if (!string.IsNullOrWhiteSpace(overridePath))
+        {
+            try
+            {
+                var custom = Path.GetFullPath(overridePath.Trim().Trim('"'));
+                return File.Exists(custom) ? custom : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         // 优先用户当前的 .pdf 默认程序（UserChoice 指向 Applications\PDFXEdit.exe）
         try
         {

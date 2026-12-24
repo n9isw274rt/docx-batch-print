@@ -45,23 +45,28 @@ public static class WpsSpreadsheetPrint
         return jobs;
     }
 
-    public static bool TryGetActivePrinter(string printerName, out string activePrinter, out string? error)
+    public static bool TryGetActivePrinter(string printerName, out string activePrinter, out string? error) =>
+        TryGetActivePrinter(printerName, "KET.Application", out activePrinter, out error);
+
+    /// <summary>WPS 表格（ET）要求「打印机名 在 NeXX:」；Microsoft Excel 使用「打印机名 on NeXX:」。</summary>
+    public static bool TryGetActivePrinter(string printerName, string? progId, out string activePrinter, out string? error)
     {
         activePrinter = string.Empty;
         error = null;
         if (string.IsNullOrWhiteSpace(printerName))
         {
-            error = "打印机名称为空，无法用 WPS 表格直接打印。";
+            error = "打印机名称为空，无法用表格程序直接打印。";
             return false;
         }
         var name = printerName.Trim();
         var alias = FindDeviceAlias(name);
         if (alias is null)
         {
-            error = $"无法把 WPS 表格的打印机切换为「{name}」：Windows 没有该打印机的 Ne 端口别名。";
+            error = $"无法把表格程序的打印机切换为「{name}」：Windows 没有该打印机的 Ne 端口别名。";
             return false;
         }
-        activePrinter = $"{name} 在 {alias}";
+        var excel = string.Equals(progId?.Trim(), "Excel.Application", StringComparison.OrdinalIgnoreCase);
+        activePrinter = excel ? $"{name} on {alias}" : $"{name} 在 {alias}";
         return true;
     }
 

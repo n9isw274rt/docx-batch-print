@@ -19,7 +19,12 @@ public sealed record PrintOptions(
     int HangSeconds,
     int IntervalSec = 0,
     int CoverPairStepIntervalMs = 1000,
-    bool CoverPairWaitDrainEachStep = true);
+    bool CoverPairWaitDrainEachStep = true,
+    string WordProgId = "",
+    string WordProcessName = "",
+    string SpreadsheetProgId = "",
+    string SpreadsheetProcessName = "",
+    string PdfEditorPath = "");
 
 /// <summary>
 /// 双文件封面/内容分打的一组任务：CoverIndex/ContentIndex 是列表行索引（用于进度/状态）；
@@ -65,8 +70,11 @@ public static class PrintEngine
 
         var needWord = coverPair is not null || coverPageSequence is not null ||
                        tasks.Any(t => PrintFileKinds.TryGetKind(t.Path, out var kind) && kind == PrintFileKind.Word);
-        if (needWord && Type.GetTypeFromProgID("KWPS.Application") is null)
-            throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
+        var wordProgId = ExternalTools.ResolveWordProgId(opt.WordProgId);
+        var wordProcess = ExternalTools.ResolveWordProcessName(opt.WordProcessName, wordProgId);
+        var wordLabel = ExternalTools.WordDisplayName(wordProgId);
+        if (needWord && Type.GetTypeFromProgID(wordProgId) is null)
+            throw new InvalidOperationException($"没有找到 {ExternalTools.WordDisplayName(wordProgId)}（{wordProgId}），无法打印 docx；请检查 设置 → 外部工具。");
 
         dynamic? app = null;
         var preExistingDocs = 1;
@@ -81,15 +89,15 @@ public static class PrintEngine
         void EnsureWordApp()
         {
             if (app is not null) return;
-            var before = SnapshotWpsPids();
-            app = CreateApp(out _);
-            ownedWpsPids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
+            var before = SnapshotProcessPids(wordProcess);
+            app = CreateApp(wordProgId, out _);
+            ownedWpsPids = SnapshotProcessPids(wordProcess).Where(id => !before.Contains(id)).ToHashSet();
             // 读不到文档数时按“用户正在使用”处理，宁可少杀也不误杀
             try { preExistingDocs = (int)app.Documents.Count; }
             catch { preExistingDocs = 1; }
             ownsInstance = preExistingDocs == 0 && ownedWpsPids.Count > 0;
             if (!TrySetPrinter(app, opt))
-                throw new InvalidOperationException($"无法把 WPS 的打印机切换为「{opt.PrinterName}」。");
+                throw new InvalidOperationException($"无法把 {ExternalTools.WordDisplayName(wordProgId)} 的打印机切换为「{opt.PrinterName}」。");
             watchdog.Arm(ownedWpsPids, ownsInstance);
         }
 
@@ -147,9 +155,9 @@ public static class PrintEngine
                 {
                     if (!watchdog.Fired) return;
                     progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Printing, cover.Pages, TimeSpan.Zero,
-                        $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
+                        $"{wordLabel} 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
                     CloseSlots();
-                    var restarted = RestartApp(app);
+                    var restarted = RestartApp(app, wordProgId, wordProcess);
                     if (restarted.App is null)
                         throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
                     app = restarted.App;
@@ -430,9 +438,9 @@ public static class PrintEngine
                     if (!watchdog.Fired) return;
 
                     progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, TimeSpan.Zero,
-                        $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
+                        $"{wordLabel} 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
 
-                    var restarted = RestartApp(app);
+                    var restarted = RestartApp(app, wordProgId, wordProcess);
                     if (restarted.App is null)
                         throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
 
@@ -793,9 +801,10 @@ public static class PrintEngine
             if (ranges is null)
                 return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, rangeError ?? "页码范围无效");
 
-            var editor = PdfXChangeCli.FindEditorPath();
+            var editor = PdfXChangeCli.FindEditorPath(opt.PdfEditorPath);
             if (editor is null)
-                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "没有找到默认 PDF 工具 PDF-XChange Editor，无法打印 PDF。");
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed,
+                    "没有找到 PDF-XChange Editor，无法打印 PDF；请检查 设置 → 外部工具 中的 PDF 路径。");
 
             progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
             var paced = opt.IntervalSec > 0;
@@ -913,26 +922,31 @@ public static class PrintEngine
         dynamic? et = null;
         dynamic? wb = null;
         var owns = false;
+        var sheetLabel = ExternalTools.SpreadsheetDisplayName(
+            ExternalTools.ResolveSpreadsheetProgId(opt.SpreadsheetProgId));
         try
         {
             if (ct.IsCancellationRequested) return new TaskOutcome(JobState.Skipped, 0, sw.Elapsed, "已取消");
             if (task.Rule is { SplitCover: true })
                 return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "封面/内容分打和封皮按页分打目前只支持 docx 文档。");
 
-            var prog = Type.GetTypeFromProgID("KET.Application");
+            var sheetProgId = ExternalTools.ResolveSpreadsheetProgId(opt.SpreadsheetProgId);
+            var sheetProcess = ExternalTools.ResolveSpreadsheetProcessName(opt.SpreadsheetProcessName, sheetProgId);
+            var prog = Type.GetTypeFromProgID(sheetProgId);
             if (prog is null)
-                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, "没有找到 WPS 表格（KET.Application），无法打印表格。");
-            if (!WpsSpreadsheetPrint.TryGetActivePrinter(opt.PrinterName, out var activePrinter, out var printerError))
-                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, printerError ?? "无法切换 WPS 表格的打印机。");
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed,
+                    $"没有找到 {sheetLabel}（{sheetProgId}），无法打印表格；请检查 设置 → 外部工具。");
+            if (!WpsSpreadsheetPrint.TryGetActivePrinter(opt.PrinterName, sheetProgId, out var activePrinter, out var printerError))
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed, printerError ?? $"无法切换 {sheetLabel} 的打印机。");
 
             progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, TimeSpan.Zero, "正在送印…"));
-            var before = SnapshotProcessPids("et");
+            var before = SnapshotProcessPids(sheetProcess);
             et = Activator.CreateInstance(prog)!;
             try { et.Visible = false; } catch { }
             try { et.DisplayAlerts = false; } catch { }
             try { et.ScreenUpdating = false; } catch { }
             try { et.AutomationSecurity = 3; } catch { } // msoAutomationSecurityForceDisable
-            var pids = SnapshotProcessPids("et").Where(id => !before.Contains(id)).ToHashSet();
+            var pids = SnapshotProcessPids(sheetProcess).Where(id => !before.Contains(id)).ToHashSet();
             int preExisting;
             try { preExisting = (int)et.Workbooks.Count; } catch { preExisting = 1; }
             owns = preExisting == 0 && pids.Count > 0;
@@ -954,7 +968,7 @@ public static class PrintEngine
             catch (Exception ex)
             {
                 return new TaskOutcome(JobState.Failed, pages, sw.Elapsed,
-                    $"无法把 WPS 表格的打印机切换为「{opt.PrinterName}」：{ex.Message}");
+                    $"无法把 {sheetLabel} 的打印机切换为「{opt.PrinterName}」：{ex.Message}");
             }
             wd.Beat();
             if (ct.IsCancellationRequested)
@@ -999,7 +1013,7 @@ public static class PrintEngine
                     {
                         wd.Beat();
                         error = wd.Fired
-                            ? $"WPS 表格超过 {opt.HangSeconds}s 无响应，已强制终止。"
+                            ? $"{sheetLabel} 超过 {opt.HangSeconds}s 无响应，已强制终止。"
                             : "表格打印失败：" + ex.Message;
                         if (wd.Fired) break;
                     }
@@ -1046,8 +1060,8 @@ public static class PrintEngine
         {
             if (wd.Fired)
                 return new TaskOutcome(JobState.Failed, pages, sw.Elapsed,
-                    $"WPS 表格超过 {opt.HangSeconds}s 无响应，已强制终止。");
-            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, "WPS 表格打印失败：" + ex.Message);
+                    $"{sheetLabel} 超过 {opt.HangSeconds}s 无响应，已强制终止。");
+            return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, $"{sheetLabel} 打印失败：" + ex.Message);
         }
         finally
         {
@@ -1111,28 +1125,14 @@ public static class PrintEngine
             pages.To.ToString(CultureInfo.InvariantCulture));
     }
 
-    private static HashSet<int> SnapshotWpsPids()
-    {
-        var set = new HashSet<int>();
-        try
-        {
-            foreach (var p in Process.GetProcessesByName("wps"))
-            {
-                try { set.Add(p.Id); } catch { }
-                finally { p.Dispose(); }
-            }
-        }
-        catch { }
-        return set;
-    }
-
-    private static dynamic CreateApp(out DateTime createdAt)
+    private static dynamic CreateApp(string progId, out DateTime createdAt)
     {
         createdAt = DateTime.Now;
-        var progId = Type.GetTypeFromProgID("KWPS.Application")
-                     ?? throw new InvalidOperationException("没有找到 WPS Office，无法打印 docx。");
+        var type = Type.GetTypeFromProgID(progId)
+                   ?? throw new InvalidOperationException(
+                       $"没有找到 {ExternalTools.WordDisplayName(progId)}（{progId}），无法打印 docx；请检查 设置 → 外部工具。");
 
-        dynamic app = Activator.CreateInstance(progId)!;
+        dynamic app = Activator.CreateInstance(type)!;
         try
         {
             app.Visible = false;
@@ -1148,20 +1148,20 @@ public static class PrintEngine
 
     private sealed record RestartResult(object? App, HashSet<int> Pids, string? Error);
 
-    /// <summary>WPS 被强杀后重建实例；失败返回 App=null，由调用方中止整批。</summary>
-    private static RestartResult RestartApp(object? oldApp)
+    /// <summary>Word 后端被强杀后重建实例；失败返回 App=null，由调用方中止整批。</summary>
+    private static RestartResult RestartApp(object? oldApp, string progId, string processName)
     {
-        var before = SnapshotWpsPids();
+        var before = SnapshotProcessPids(processName);
         try { if (oldApp is not null) Marshal.FinalReleaseComObject(oldApp); } catch { }
         try
         {
-            var app = CreateApp(out _);
-            var pids = SnapshotWpsPids().Where(id => !before.Contains(id)).ToHashSet();
+            var app = CreateApp(progId, out _);
+            var pids = SnapshotProcessPids(processName).Where(id => !before.Contains(id)).ToHashSet();
             return new RestartResult(app, pids, null);
         }
         catch (Exception ex)
         {
-            return new RestartResult(null, new HashSet<int>(), "WPS 重启失败：" + ex.Message);
+            return new RestartResult(null, new HashSet<int>(), $"{ExternalTools.WordDisplayName(progId)} 重启失败：{ex.Message}");
         }
     }
 

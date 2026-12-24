@@ -60,6 +60,21 @@ public sealed class AppSettings
     /// <summary>当前选中的自定义顺序模板 Id；空字符串 = 内置默认规则（先补 P−N 份封皮，再循环 N 次 封皮→内容）。</summary>
     public string CoverSequenceTemplateId { get; set; } = string.Empty;
 
+    /// <summary>外部 Word COM 后端 ProgID 覆盖；空=自动（优先 KWPS.Application，未注册时 Word.Application）。</summary>
+    public string ExternalWordProgId { get; set; } = string.Empty;
+
+    /// <summary>Word 后端进程名（WPS=wps，Word=WINWORD）；空=按 ProgID 自动推导。</summary>
+    public string ExternalWordProcessName { get; set; } = string.Empty;
+
+    /// <summary>外部表格 COM 后端 ProgID 覆盖；空=自动（优先 KET.Application，未注册时 Excel.Application）。</summary>
+    public string ExternalSpreadsheetProgId { get; set; } = string.Empty;
+
+    /// <summary>表格后端进程名（WPS=et，Excel=EXCEL）；空=按 ProgID 自动推导。</summary>
+    public string ExternalSpreadsheetProcessName { get; set; } = string.Empty;
+
+    /// <summary>PDF-XChange Editor 可执行文件路径覆盖；空=自动检测。</summary>
+    public string ExternalPdfEditorPath { get; set; } = string.Empty;
+
     /// <summary>新「封皮按页分打」模式：前几页为封皮（默认 3）。</summary>
     public int PageCoverPages { get; set; } = 3;
 

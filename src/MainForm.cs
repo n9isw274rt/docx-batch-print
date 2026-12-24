@@ -2411,6 +2411,7 @@ public sealed class MainForm : Form
         _cfg.CoverPairStepIntervalMs = dlg.CoverPairStepIntervalMs;
         _cfg.CoverPairWaitDrainEachStep = dlg.CoverPairWaitDrainEachStep;
         _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
+        dlg.ExternalToolsSettings.ApplyTo(_cfg);
         NormalizeCoverSequenceState();
         _cfg.LogRetentionDays = dlg.LogRetentionDays;
         _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
@@ -2425,6 +2426,11 @@ public sealed class MainForm : Form
             $"顺序模板 {_cfg.CoverSequenceTemplates.Count} 条（当前：{CoverSequenceDisplayName(SelectedCoverTemplate)}），" +
             $"日志保留 {(_cfg.LogRetentionDays == 0 ? "永久" : _cfg.LogRetentionDays + " 天")}，" +
             $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(autoDownload ? "开" : "关")}。");
+        var externalSettings = ExternalToolSettings.From(_cfg);
+        var wordProbe = ExternalTools.ProbeWord(externalSettings);
+        var sheetProbe = ExternalTools.ProbeSpreadsheet(externalSettings);
+        var pdfProbe = ExternalTools.ProbePdf(externalSettings);
+        Log($"外部工具：Word {(wordProbe.Available ? wordProbe.Effective : wordProbe.Effective + "（不可用）")}，表格 {(sheetProbe.Available ? sheetProbe.Effective : sheetProbe.Effective + "（不可用）")}，PDF {(pdfProbe.Available ? pdfProbe.Effective : pdfProbe.Effective + "（不可用）")}。");
     }
 
     /// <summary>
@@ -2653,15 +2659,17 @@ public sealed class MainForm : Form
         }
 
         var hasPdf = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var k) && k == PrintFileKind.Pdf);
-        if (hasPdf && PdfXChangeCli.FindEditorPath() is null)
+        var pdfEditorPath = PdfXChangeCli.FindEditorPath(_cfg.ExternalPdfEditorPath);
+        if (hasPdf && pdfEditorPath is null)
         {
-            MessageBox.Show("没有找到默认 PDF 工具（PDF-XChange Editor），无法打印 PDF。",
+            MessageBox.Show("没有找到 PDF-XChange Editor，无法打印 PDF。\r\n请在「设置 → 外部工具」中检查或填写 PDF-XChange 路径。",
                 "缺少 PDF 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        if (hasSpreadsheet && Type.GetTypeFromProgID("KET.Application") is null)
+        var spreadsheetProgId = ExternalTools.ResolveSpreadsheetProgId(_cfg.ExternalSpreadsheetProgId);
+        if (hasSpreadsheet && Type.GetTypeFromProgID(spreadsheetProgId) is null)
         {
-            MessageBox.Show("没有找到 WPS 表格（KET.Application），无法打印 xlsx/xls 表格。",
+            MessageBox.Show($"没有找到 {ExternalTools.SpreadsheetDisplayName(spreadsheetProgId)}（{spreadsheetProgId}），无法打印 xlsx/xls 表格。\r\n请在「设置 → 外部工具」中检查。",
                 "缺少表格组件", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -2689,7 +2697,10 @@ public sealed class MainForm : Form
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
         var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText,
             _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec,
-            _cfg.CoverPairStepIntervalMs, _cfg.CoverPairWaitDrainEachStep);
+            _cfg.CoverPairStepIntervalMs, _cfg.CoverPairWaitDrainEachStep,
+            _cfg.ExternalWordProgId, _cfg.ExternalWordProcessName,
+            _cfg.ExternalSpreadsheetProgId, _cfg.ExternalSpreadsheetProcessName,
+            _cfg.ExternalPdfEditorPath);
 
         _counted.Clear();
         _runTotal = tasks.Count;

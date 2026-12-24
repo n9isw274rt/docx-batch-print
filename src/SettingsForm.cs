@@ -11,10 +11,12 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _autoInstall;
     private readonly Label _status;
     private readonly List<CoverSequenceTemplate> _sequenceTemplates;
+    private ExternalToolSettings _externalTools;
 
     public SettingsForm(AppSettings cfg)
     {
         _sequenceTemplates = CloneTemplates(cfg.CoverSequenceTemplates);
+        _externalTools = ExternalToolSettings.From(cfg);
 
         Text = "设置";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -23,7 +25,7 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 800);
+        ClientSize = new Size(560, 860);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
@@ -67,6 +69,15 @@ public sealed class SettingsForm : Form
             AccessibleName = "编辑封面内容输出顺序模板",
         };
         sequenceButton.Click += (_, _) => EditSequenceTemplates();
+        var externalToolsButton = new Button
+        {
+            Text = "外部工具…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(0, 2, 0, 2),
+            AccessibleName = "配置外部工具",
+        };
+        externalToolsButton.Click += (_, _) => EditExternalTools();
 
         var root = new TableLayoutPanel
         {
@@ -117,6 +128,8 @@ public sealed class SettingsForm : Form
                 "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。同一文档与两个文件通用。"),
             ("顺序模板", sequenceButton,
                 "管理「封面/内容分打」的可选输出顺序（同一文档或两个文件通用）；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。同一文档时皮=第 1 页、内=第 2 页起；两个文件时皮=封皮文件、内=内容文件。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
+            ("外部工具", externalToolsButton,
+                "自动检测并覆盖 Word / 表格的 COM ProgID、进程名，以及 PDF-XChange Editor 路径；点按钮打开检测与编辑对话框，里面的修改需回本页点「确定」才保存。"),
         }), 0, 1);
 
         root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]
@@ -314,6 +327,7 @@ public sealed class SettingsForm : Form
         _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
         _sequenceTemplates.Clear();
         _sequenceTemplates.AddRange(CloneTemplates(d.CoverSequenceTemplates));
+        _externalTools = ExternalToolSettings.From(d);
         _logDays.Value = d.LogRetentionDays;
         _autoCheck.Checked = d.AutoCheckUpdate;
         _autoInstall.Checked = d.AutoInstallUpdate;
@@ -330,6 +344,15 @@ public sealed class SettingsForm : Form
         _sequenceTemplates.AddRange(dlg.CoverSequenceTemplates);
         _status.ForeColor = SystemColors.GrayText;
         _status.Text = $"顺序模板已更新为 {_sequenceTemplates.Count} 条；点「确定」保存后生效。";
+    }
+
+    private void EditExternalTools()
+    {
+        using var dlg = new ExternalToolsForm(_externalTools);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _externalTools = dlg.Settings;
+        _status.ForeColor = SystemColors.GrayText;
+        _status.Text = "外部工具设置已更新；点「确定」保存后生效。";
     }
 
     private static List<CoverSequenceTemplate> CloneTemplates(IReadOnlyList<CoverSequenceTemplate>? source) =>
@@ -356,6 +379,7 @@ public sealed class SettingsForm : Form
     public int CoverPairStepIntervalMs => (int)_pairIntervalMs.Value;
     public bool CoverPairWaitDrainEachStep => _pairWaitDrain.Checked;
     public List<CoverSequenceTemplate> CoverSequenceTemplates => CloneTemplates(_sequenceTemplates);
+    public ExternalToolSettings ExternalToolsSettings => _externalTools;
     public int LogRetentionDays => (int)_logDays.Value;
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;
