@@ -163,4 +163,30 @@ public class CoverPairTests
         Assert.NotNull(loaded);
         Assert.Equal(1, loaded!.CoverSource);
     }
+
+    [Fact]
+    public void Settings_DefaultCoverPairPacing_IsOneSecondAfterQueueDrain()
+    {
+        var s = new AppSettings();
+        Assert.Equal(1000, s.CoverPairStepIntervalMs);
+        Assert.True(s.CoverPairWaitDrainEachStep);
+
+        var opt = new PrintOptions("printer", string.Empty, 1, string.Empty, 180, 120);
+        Assert.Equal(1000, opt.CoverPairStepIntervalMs);
+        Assert.True(opt.CoverPairWaitDrainEachStep);
+    }
+
+    [Fact]
+    public void Settings_CoverPairPacing_RoundTripsThroughJson()
+    {
+        var json = JsonSerializer.Serialize(new AppSettings
+        {
+            CoverPairStepIntervalMs = 1500,
+            CoverPairWaitDrainEachStep = false,
+        });
+        var loaded = JsonSerializer.Deserialize<AppSettings>(json);
+        Assert.NotNull(loaded);
+        Assert.Equal(1500, loaded!.CoverPairStepIntervalMs);
+        Assert.False(loaded.CoverPairWaitDrainEachStep);
+    }
 }

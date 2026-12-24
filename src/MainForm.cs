@@ -2200,6 +2200,8 @@ public sealed class MainForm : Form
 
         _cfg.TimeoutSec = dlg.TimeoutSec;
         _cfg.HangSeconds = dlg.HangSeconds;
+        _cfg.CoverPairStepIntervalMs = dlg.CoverPairStepIntervalMs;
+        _cfg.CoverPairWaitDrainEachStep = dlg.CoverPairWaitDrainEachStep;
         _cfg.LogRetentionDays = dlg.LogRetentionDays;
         _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
         _cfg.AutoInstallUpdate = dlg.AutoInstallUpdate;
@@ -2208,6 +2210,7 @@ public sealed class MainForm : Form
 
         var autoDownload = _cfg.AutoCheckUpdate && _cfg.AutoInstallUpdate;
         Log($"设置已保存：队列超时 {_cfg.TimeoutSec}s，卡死判定 {_cfg.HangSeconds}s，" +
+            $"双文件每步间隔 {_cfg.CoverPairStepIntervalMs}ms（每步等队列 {(_cfg.CoverPairWaitDrainEachStep ? "开" : "关")}），" +
             $"日志保留 {(_cfg.LogRetentionDays == 0 ? "永久" : _cfg.LogRetentionDays + " 天")}，" +
             $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(autoDownload ? "开" : "关")}。");
     }
@@ -2440,7 +2443,9 @@ public sealed class MainForm : Form
         }
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
-        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText, _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec);
+        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText,
+            _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec,
+            _cfg.CoverPairStepIntervalMs, _cfg.CoverPairWaitDrainEachStep);
 
         _counted.Clear();
         _runTotal = tasks.Count;
@@ -2478,7 +2483,8 @@ public sealed class MainForm : Form
             var order = plan.ExtraCoverCopies > 0
                 ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
                 : $"（封皮 → 内容）×{plan.ContentCopies}";
-            Log($"开始打印 1 组（2 个文件）→ {printer.Name}（封面/内容双文件：{coverName}（封皮）×{plan.CoverCopies}、{contentName}（内容）×{plan.ContentCopies}；{order}）");
+            Log($"开始打印 1 组（2 个文件）→ {printer.Name}（封面/内容双文件：{coverName}（封皮）×{plan.CoverCopies}、{contentName}（内容）×{plan.ContentCopies}；{order}；" +
+                $"{(_cfg.CoverPairWaitDrainEachStep ? "每步等队列清空" : "不等队列")}，步间隔 {_cfg.CoverPairStepIntervalMs}ms）");
         }
         else
         {

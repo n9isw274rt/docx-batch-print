@@ -114,16 +114,19 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 **引擎（`PrintEngine.cs`）**
 
-- `RunAsync(..., CoverPairJob? coverPair = null)` / `RunCore` 专用分支：`EnsureWordApp` 一次，打开两个 `WordDocSlot`（各自 `ComputeStatistics(2)` 页数；≤0 则失败），报告两行 `Printing`；按 `Plan.Steps` 顺序对对应文档 `PrintOut(..., Copies=step.Copies, Collate=true)`；段间不等待，最后一次 `WaitDrain`。每步重试/看门狗与现有 Word 路径一致（WPS 重启后两文档重开）；重试失败时 `CloseSlots` + WaitDrain，标记两行 Failed 并写已送封皮/内容份数；取消只在开始前生效（已开始的步骤送完，沿用封面模式语义）。
+- `RunAsync(..., CoverPairJob? coverPair = null)` / `RunCore` 专用分支：`EnsureWordApp` 一次，打开两个 `WordDocSlot`（各自 `ComputeStatistics(2)` 页数；≤0 则失败），报告两行 `Printing`；按 `Plan.Steps` 顺序对对应文档 `PrintOut(..., Copies=step.Copies, Collate=true)`。**步间节流（2026-12-24 真机卡死修复）**：每个中间步骤 `PrintOut` 后默认 `WaitDrain` 等本机队列清空，再用 `SleepMilliseconds(opt.CoverPairStepIntervalMs)` 等步间隔（默认 1000ms，可设 0）才送下一步；进度显示 `间隔等待 1s…`；最后一步后再做最终 `WaitDrain`。`CoverPairWaitDrainEachStep=false` 仅供调试（跳过中间 WaitDrain，仍等待步间隔）。`SleepMilliseconds` 每 ≤50ms 检查取消并 `watchdog.Beat()`。每步重试/看门狗与现有 Word 路径一致（WPS 重启后两文档重开）；重试失败时 `CloseSlots` + WaitDrain，标记两行 Failed 并写已送封皮/内容份数。
+- **停止语义修正**：`WaitDrain` 遇取消仍返回 true（通用 helper 未改），但双文件分支在中间步等待/间隔/最终等待后都检查 `ct.IsCancellationRequested`：在等队列或步间隔时停止 → 两行 Failed，消息写明 `已送达封皮 x/P、内容 y/N，后续未送；已送出作业仍会打印；请检查队列后手动补打`；最终队列等待时停止 → 两行 Failed `全部步骤已送出但未确认队列清空`。只有队列确认清空且未取消才 Done/ok=2/自动清空。此前真机测试在 09:17:06 / 09:18:51 点停止却记成功并自动清空，就是误用了 `WaitDrain` 的取消返回值。
 - 两文件同时打开可保持连续 `PrintOut` 的队列顺序；`Collate=true` 让多份封皮各自完整（多页封皮按套，不按页分组）。`PrintSummary` 按两行计（成功 2 / 失败 2 / 跳过 2），与 `_runTotal=2`、`_runDone`、自动清空条件一致。
 
 **验证**
 
-- `tests/DocxPrint.Tests/CoverPairTests.cs`：6/3、4/3、3/3、6/1 顺序与合并步骤；`P<N`/0/负数拒绝；`PhysicalPages`；`封皮/报验/封面/内容/正文` 关键词、反推、列表顺序、手动互换、同名拒绝、大小写；`AppSettings.CoverSource` 默认 0。`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 全部通过（数量以实际输出为准）。
-- **真实 WPS + priPrinter**（`out/DualProbe`，不入库）：封皮 `【封皮】测试.docx` 1 页、内容 `内容测试.docx` 4 页；交换参数顺序仍识别正确；`DualProbe priPrinter 内容测试.docx 【封皮】测试.docx 6 3` 输出 `plan: 封皮×4 | 内容×1 | 封皮×1 | 内容×1 | 封皮×1 | 内容×1`，`DONE ok=2 failed=0 skipped=0 elapsed=5.93s`，两行页数 1/4；`priPrinter Files` 新作业生成顺序（毫秒时间戳）为 `封皮→内容→封皮→内容→封皮→内容`，与计划步骤一致。2 皮 1 内另测 `plan: 封皮×2 | 内容×1` 成功。
+- `tests/DocxPrint.Tests/CoverPairTests.cs`：6/3、4/3、3/3、6/1 顺序与合并步骤；`P<N`/0/负数拒绝；`PhysicalPages`；`封皮/报验/封面/内容/正文` 关键词、反推、列表顺序、手动互换、同名拒绝、大小写；`AppSettings.CoverSource` 默认 0；`CoverPairStepIntervalMs` 默认 1000 / `CoverPairWaitDrainEachStep` 默认 true 及自定义往返。`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 全部通过（数量以实际输出为准）。
+- **真实 WPS + priPrinter（未节流时）**（`out/DualProbe`，不入库）：封皮 `【封皮】测试.docx` 1 页、内容 `内容测试.docx` 4 页；交换参数顺序仍识别正确；`DualProbe priPrinter 内容测试.docx 【封皮】测试.docx 6 3` 输出 `plan: 封皮×4 | 内容×1 | 封皮×1 | 内容×1 | 封皮×1 | 内容×1`，`DONE ok=2 failed=0 skipped=0 elapsed=5.93s`，两行页数 1/4；`priPrinter Files` 新作业生成顺序（毫秒时间戳）为 `封皮→内容→封皮→内容→封皮→内容`，与计划步骤一致。2 皮 1 内另测 `plan: 封皮×2 | 内容×1` 成功。
+- **步间隔 1000ms + 每步等队列（节流后实测）**：`DualProbe ... 6 3` 进度在每一步后显示 `间隔等待 1s…`，时间点约 1.77s→2.78s、3.40s→4.41s、4.84s→5.85s、6.43s→7.43s、7.89s→8.90s，`DONE ok=2 failed=0 skipped=0 elapsed=11.85s`；2 皮 1 内 `elapsed=5.92s`（含一次 1s 间隔与最终 2.5s 队列宽限）。WPS 实际卡死测试未重跑；真机旧固件卡顿原因按“每步等队列+1s”处理。
+- **停止修正实测**：`DualProbe ... 6 3 swap cancel=4000` → 约 4.08s 时两行 Failed，消息 `已请求停止：双文件分套已送封皮 4/6 份、内容 1/3 份，后续未送…`，`ok=0 failed=2 skipped=0`；`cancel=9500`（最后一步已送出、在最终队列等待时停止）→ 约 9.56s 两行 Failed「全部步骤已送出，但未确认本机队列清空…」，`ok=0 failed=2`；不再把中途/最终等待取消记成功或自动清空。真实 GUI 设置页经 CUA 打开验证：新增两项显示默认 `1000` / 勾选，点「确定」后 `settings.json` 持久化 `CoverPairStepIntervalMs=1000`、`CoverPairWaitDrainEachStep=true`，运行日志记录 `双文件每步间隔 1000ms（每步等队列 开）`；`docs/screenshot-settings.png` 已更新（576×719）。`OpenSettings` ↔ `MainForm` 已接入两项读取与保存（`PrintOptions` 传入引擎）。
 - **失败分支**：`DualProbe` 用不存在的内容路径 → 两行 Failed（`文档打开失败。`），summary `ok=0 failed=2 skipped=0`，无异常。
 - **真实 GUI**：880×520 与 1000×700 截图检查行徽标、来源下拉、互换、提示行；CUA 点「互换」验证角色/提示/日志互换，再点恢复；真实界面在 priPrinter 上跑 6/3 全流程，日志 `[2] 【封皮】测试.docx：完成（封皮 6 份 × 1 页 = 6 页）`、`[1] 内容测试.docx：完成（内容 3 份 × 4 页 = 12 页）`、`[完成] 成功 2，失败 0，跳过 0，用时 5.9s`、`全部打印完成，已自动清空列表（2 个文件）…`；列表清空后提示变为待配对且互换按钮禁用。截图 `docs/screenshot-cover-files.png`（真实 HP 状态；测试文档不实际出纸）。测试后已恢复用户设置（原 6 皮 3 内 / 同一文档默认）。
-- **未验证**：真实物理出纸顺序（priPrinter 仅验证作业提交顺序与页数；旧模式已说明虚拟打印不等于真机物理顺序）；取消发生在步骤中途时仍会把已开始的步骤送完，这是封面模式既有语义。
+- **未验证**：真实物理出纸顺序（priPrinter 仅验证作业提交顺序与页数；旧模式已说明虚拟打印不等于真机物理顺序）；节流后未再上真机打印，仅以 priPrinter 验证节拍和取消语义；WPS 真机卡死是否完全消失需实机复测。
 
 ## 日常打印：间隔与页范围（2026-12-21）
 

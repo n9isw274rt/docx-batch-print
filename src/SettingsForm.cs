@@ -4,6 +4,8 @@ public sealed class SettingsForm : Form
 {
     private readonly NumericUpDown _timeout;
     private readonly NumericUpDown _hang;
+    private readonly NumericUpDown _pairIntervalMs;
+    private readonly CheckBox _pairWaitDrain;
     private readonly NumericUpDown _logDays;
     private readonly CheckBox _autoCheck;
     private readonly CheckBox _autoInstall;
@@ -18,12 +20,21 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 560);
+        ClientSize = new Size(560, 680);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
         _hang = Number(cfg.HangSeconds, 10, 3600, 10);
         _hang.AccessibleName = "WPS 卡死判定（秒）";
+        _pairIntervalMs = Number(cfg.CoverPairStepIntervalMs, 0, 60000, 100);
+        _pairIntervalMs.AccessibleName = "双文件每步间隔（毫秒）";
+        _pairWaitDrain = new CheckBox
+        {
+            Text = "双文件每步先等队列清空",
+            AutoSize = true,
+            Checked = cfg.CoverPairWaitDrainEachStep,
+            Margin = new Padding(0, 2, 0, 2),
+        };
         _logDays = Number(cfg.LogRetentionDays, 0, 3650, 5);
         _logDays.AccessibleName = "日志保留天数";
 
@@ -87,6 +98,10 @@ public sealed class SettingsForm : Form
                 "每份送出后等待本机打印队列清空的最长时间；超时会提示并继续下一份。默认 180 秒。"),
             ("WPS 卡死判定（秒）", _hang,
                 "单份多久没有进展就判定 WPS 卡死；会重启自己启动的 WPS 并重试当前这份。默认 120 秒。"),
+            ("双文件每步间隔（毫秒）", _pairIntervalMs,
+                "仅「封面/内容分打 → 来源：两个文件」：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
+            ("", _pairWaitDrain,
+                "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。"),
         }), 0, 1);
 
         root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]
@@ -280,6 +295,8 @@ public sealed class SettingsForm : Form
         var d = new AppSettings();
         _timeout.Value = d.TimeoutSec;
         _hang.Value = d.HangSeconds;
+        _pairIntervalMs.Value = d.CoverPairStepIntervalMs;
+        _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
         _logDays.Value = d.LogRetentionDays;
         _autoCheck.Checked = d.AutoCheckUpdate;
         _autoInstall.Checked = d.AutoInstallUpdate;
@@ -303,6 +320,8 @@ public sealed class SettingsForm : Form
 
     public int TimeoutSec => (int)_timeout.Value;
     public int HangSeconds => (int)_hang.Value;
+    public int CoverPairStepIntervalMs => (int)_pairIntervalMs.Value;
+    public bool CoverPairWaitDrainEachStep => _pairWaitDrain.Checked;
     public int LogRetentionDays => (int)_logDays.Value;
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;

@@ -30,6 +30,18 @@ public sealed class AppSettings
     /// </summary>
     public int CoverSource { get; set; }
 
+    /// <summary>
+    /// 双文件封面/内容分套：每一步送印并（默认）等队列清空后，再等待多久才送下一步（毫秒）。
+    /// 默认 1000；0=不额外等待。范围 0–60000，设置页可调。
+    /// </summary>
+    public int CoverPairStepIntervalMs { get; set; } = 1000;
+
+    /// <summary>
+    /// 双文件分套每一步送印后是否先等本机队列清空，再等待 <see cref="CoverPairStepIntervalMs"/>。
+    /// 默认 true；关闭仅供调试，可能再次快速堆积作业。
+    /// </summary>
+    public bool CoverPairWaitDrainEachStep { get; set; } = true;
+
     /// <summary>新「封皮按页分打」模式：前几页为封皮（默认 3）。</summary>
     public int PageCoverPages { get; set; } = 3;
 
@@ -97,5 +109,3 @@ public sealed class AppSettings
         catch { }
     }
 }
-
-

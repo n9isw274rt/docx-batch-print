@@ -17,7 +17,9 @@ public sealed record PrintOptions(
     string Pages,
     int TimeoutSec,
     int HangSeconds,
-    int IntervalSec = 0);
+    int IntervalSec = 0,
+    int CoverPairStepIntervalMs = 1000,
+    bool CoverPairWaitDrainEachStep = true);
 
 /// <summary>
 /// 双文件封面/内容分打的一组任务：CoverIndex/ContentIndex 是列表行索引（用于进度/状态）；
@@ -205,14 +207,23 @@ public static class PrintEngine
                     return new PrintSummary(ok, failed, skipped, total.Elapsed);
                 }
 
+                if (ct.IsCancellationRequested)
+                {
+                    CloseSlots();
+                    skipped += 2;
+                    ReportPairTerminal(JobState.Skipped, "已取消");
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                }
+
                 progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Printing, cover.Pages, sw.Elapsed, null));
                 progress.Report(new JobUpdate(coverPair.ContentIndex, JobState.Printing, content.Pages, sw.Elapsed, null));
 
                 var coverSent = 0;
                 var contentSent = 0;
                 var failedStep = false;
+                var interrupted = string.Empty;   // "stop" / "drain"
                 var steps = coverPair.Plan.Steps;
-                for (var si = 0; si < steps.Count && !failedStep; si++)
+                for (var si = 0; si < steps.Count && !failedStep && interrupted.Length == 0; si++)
                 {
                     var step = steps[si];
                     var isCover = step.Role == CoverFileRole.Cover;
@@ -251,22 +262,68 @@ public static class PrintEngine
                     }
                     if (isCover) coverSent += step.Copies;
                     else contentSent += step.Copies;
+
+                    // 双文件分套默认每一步都先等队列清空，再按间隔等待下一步（避免老固件短时间连收多个作业）。
+                    if (si < steps.Count - 1)
+                    {
+                        if (opt.CoverPairWaitDrainEachStep)
+                        {
+                            var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                            if (ct.IsCancellationRequested) { interrupted = "stop"; break; }
+                            if (!drainedThis) { interrupted = "drain"; break; }
+                        }
+                        if (opt.CoverPairStepIntervalMs > 0)
+                        {
+                            var nextStep = steps[si + 1];
+                            var nextIsCover = nextStep.Role == CoverFileRole.Cover;
+                            var nextRow = nextIsCover ? coverPair.CoverIndex : coverPair.ContentIndex;
+                            var nextPages = nextIsCover ? cover.Pages : content.Pages;
+                            var sec = (opt.CoverPairStepIntervalMs / 1000.0)
+                                .ToString("0.###", CultureInfo.InvariantCulture) + "s";
+                            progress.Report(new JobUpdate(nextRow, JobState.Printing, nextPages, sw.Elapsed,
+                                $"间隔等待 {sec}…"));
+                            if (!SleepMilliseconds(opt.CoverPairStepIntervalMs, ct, watchdog))
+                            {
+                                interrupted = "stop";
+                                break;
+                            }
+                        }
+                    }
                 }
                 CloseSlots();
 
-                if (failedStep)
+                if (failedStep || interrupted.Length > 0)
                 {
-                    var detail = $"双文件分套中断：已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份";
-                    if (!string.IsNullOrEmpty(pairError)) detail += "；错误：" + pairError;
-                    var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
-                    if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
-                    detail += "（请检查打印机/队列后手动补打剩余份数）";
+                    string detail;
+                    if (failedStep)
+                    {
+                        detail = $"双文件分套中断：已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份";
+                        if (!string.IsNullOrEmpty(pairError)) detail += "；错误：" + pairError;
+                        var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                        if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                        detail += "（请检查打印机/队列后手动补打剩余份数）";
+                    }
+                    else if (interrupted == "drain")
+                    {
+                        detail = $"双文件分套中断：某一步送印后队列 {opt.TimeoutSec}s 未清空（已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份）；请检查打印机/队列后手动补打剩余份数。";
+                    }
+                    else
+                    {
+                        detail = $"已请求停止：双文件分套已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份，后续未送（已送出作业仍会打印；请检查队列后手动补打剩余份数）。";
+                    }
                     failed += 2;
                     ReportPairTerminal(JobState.Failed, detail);
                     return new PrintSummary(ok, failed, skipped, total.Elapsed);
                 }
 
                 var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                if (ct.IsCancellationRequested)
+                {
+                    failed += 2;
+                    ReportPairTerminal(JobState.Failed,
+                        "已请求停止：双文件分套的全部步骤已送出，但未确认本机队列清空（已送出作业仍会打印；请检查打印机/队列，未自动清空）。");
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                }
                 var warn = drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
                 ok += 2;
                 progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Done, cover.Pages, sw.Elapsed, warn));
@@ -867,6 +924,21 @@ public static class PrintEngine
             watchdog.Beat();
             if (ct.IsCancellationRequested) return false;
             if (ct.WaitHandle.WaitOne(100)) return false;
+        }
+        return !ct.IsCancellationRequested;
+    }
+
+    /// <summary>双文件分套的毫秒级步间等待：可被停止打断，并持续喂看门狗避免 WPS 被误判卡死。</summary>
+    private static bool SleepMilliseconds(int milliseconds, CancellationToken ct, HangWatchdog watchdog)
+    {
+        if (milliseconds <= 0) return !ct.IsCancellationRequested;
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < milliseconds)
+        {
+            watchdog.Beat();
+            if (ct.IsCancellationRequested) return false;
+            var remaining = (int)Math.Max(1, milliseconds - sw.ElapsedMilliseconds);
+            if (ct.WaitHandle.WaitOne(Math.Min(50, remaining))) return false;
         }
         return !ct.IsCancellationRequested;
     }
