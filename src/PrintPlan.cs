@@ -26,6 +26,138 @@ public sealed record PrintRule(PrintMode Mode, int CoverPages, int CoverCopies, 
         new(PrintMode.PageGroupedCover, coverPages, coverCopies, contentCopies);
 }
 
+/// <summary>封面/内容分打：封皮的来源（同一文档第 1 页 / 两个独立文件）。</summary>
+public enum CoverInputSource
+{
+    SameDocument = 0,
+    TwoFiles = 1,
+}
+
+public enum CoverFileRole
+{
+    Cover,
+    Content,
+}
+
+/// <summary>双文件分套的一个连续送印段：整份文件 × Copies 份（逐份/整份 Collate）。</summary>
+public sealed record CoverPairStep(CoverFileRole Role, int Copies);
+
+/// <summary>
+/// 双文件「封皮 + 内容」的输出计划；与旧的同一文档封面模式保持相同的实物顺序：
+/// 先补 P−N 份封皮，再循环 N 次（封皮→内容），即 P=6,N=3 时为
+/// 封×4、内容、封皮、内容、封皮、内容（等价于 封,封,封,封,内,封,内,封,内）。
+/// </summary>
+public sealed record CoverPairPlan(
+    int CoverCopies,
+    int ContentCopies,
+    int ExtraCoverCopies,
+    IReadOnlyList<CoverPairStep> Steps)
+{
+    public int PhysicalPages(int coverPages, int contentPages) =>
+        CoverCopies * coverPages + ContentCopies * contentPages;
+}
+
+public static class CoverPairPlanBuilder
+{
+    /// <summary>
+    /// 校验并生成双文件分套计划：要求 P、N 都 ≥1 且 P ≥ N；
+    /// 相邻同角色份数合并（减少 PrintOut 调用但保持物理顺序不变）。
+    /// </summary>
+    public static CoverPairPlan? Build(int coverCopies, int contentCopies, out string? error)
+    {
+        error = null;
+        if (coverCopies < 1 || contentCopies < 1)
+        {
+            error = "封皮份数和内容份数都必须大于 0。";
+            return null;
+        }
+        if (coverCopies < contentCopies)
+        {
+            error = $"封皮份数（{coverCopies}）不能小于内容份数（{contentCopies}）。";
+            return null;
+        }
+
+        var extra = coverCopies - contentCopies;
+        var steps = new List<CoverPairStep>();
+        void Add(CoverFileRole role, int copies)
+        {
+            if (steps.Count > 0 && steps[^1].Role == role)
+                steps[^1] = steps[^1] with { Copies = steps[^1].Copies + copies };
+            else
+                steps.Add(new CoverPairStep(role, copies));
+        }
+
+        if (extra > 0) Add(CoverFileRole.Cover, extra);
+        for (var i = 0; i < contentCopies; i++)
+        {
+            Add(CoverFileRole.Cover, 1);
+            Add(CoverFileRole.Content, 1);
+        }
+        return new CoverPairPlan(coverCopies, contentCopies, extra, steps);
+    }
+}
+
+public sealed record CoverFilePair(string CoverPath, string ContentPath, string Basis);
+
+/// <summary>
+/// 双文件角色识别：文件名带「封皮」「报验」「封面」或 cover 的认作封皮；
+/// 带「内容」「正文」「内文」或 content/body 的可作反推；都识别不出时按列表顺序（第 1 个封皮）。
+/// 用户可点「互换」覆盖自动结果。
+/// </summary>
+public static class CoverFilePairer
+{
+    private static readonly string[] CoverKeywords = { "封皮", "报验", "封面", "cover" };
+    private static readonly string[] ContentKeywords = { "内容", "正文", "内文", "content", "body" };
+
+    public static bool IsCoverFileName(string path) =>
+        ContainsAny(Path.GetFileNameWithoutExtension(path ?? string.Empty), CoverKeywords);
+
+    public static bool IsContentFileName(string path) =>
+        ContainsAny(Path.GetFileNameWithoutExtension(path ?? string.Empty), ContentKeywords);
+
+    public static CoverFilePair? Pair(string firstPath, string secondPath, bool swapped = false)
+    {
+        if (string.IsNullOrWhiteSpace(firstPath) || string.IsNullOrWhiteSpace(secondPath) ||
+            string.Equals(firstPath, secondPath, StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var c0 = IsCoverFileName(firstPath);
+        var c1 = IsCoverFileName(secondPath);
+        var n0 = IsContentFileName(firstPath);
+        var n1 = IsContentFileName(secondPath);
+
+        bool coverIsFirst;
+        string basis;
+        if (c0 != c1)
+        {
+            coverIsFirst = c0;
+            basis = "按文件名识别";
+        }
+        else if (n0 != n1)
+        {
+            coverIsFirst = !n0;
+            basis = "按文件名识别";
+        }
+        else
+        {
+            coverIsFirst = true;
+            basis = "按列表顺序";
+        }
+        if (swapped)
+        {
+            coverIsFirst = !coverIsFirst;
+            basis = "已手动互换";
+        }
+        return new CoverFilePair(
+            coverIsFirst ? firstPath : secondPath,
+            coverIsFirst ? secondPath : firstPath,
+            basis);
+    }
+
+    private static bool ContainsAny(string text, string[] keys) =>
+        keys.Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase));
+}
+
 public enum PageRangeKind
 {
     All,

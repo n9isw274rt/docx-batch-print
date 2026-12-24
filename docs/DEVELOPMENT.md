@@ -96,6 +96,35 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 封面模式日志/tooltip：`封皮 P + 内容 N×(L-1) = 实际页数`；列表页数列仍是逻辑页数。
 - 测试：`tests/DocxPrint.Tests/PrintPlanTests.cs`；Phase 0 实测记录见设计文档 6.4；真实打印机单面物理顺序仍需真机验证（Xerox 离线时不得拿 priPrinter/PDF 冒充）。
 
+## 封面/内容分打：封皮 + 内容两个文件（2026-12-24）
+
+**需求契约**：用户要沿用原模式的实物顺序（6 皮 3 内 = 封,封,封,封,内,封,内,封,内），输入是恰好一个封皮文件 + 一个内容文件。文件名带「封皮」「报验」的认作封皮（并兼容「封面」/`cover`）；P、N 仍要求 ≥1 且 `P >= N`，两个文件各自整份打印（封皮文件可多页、内容文件可多页，不按页拆分），需单面。
+
+**纯逻辑（`PrintPlan.cs`）**
+
+- `CoverInputSource { SameDocument=0, TwoFiles=1 }` 保存于 `AppSettings.CoverSource`（默认 0，旧配置缺省回退同一文档；切换即存）。`CoverFilePairer.Pair(a,b,swapped)`：先按封皮关键词、再按内容关键词反推，仍不确定按列表顺序（第 1 个封皮）；`Basis` 标记识别/顺序/手动互换。`IsCoverFileName` 关键词 `封皮/报验/封面/cover`（忽略大小写），`IsContentFileName` `内容/正文/内文/content/body`；同名两文件拒绝。
+- `CoverPairPlanBuilder.Build(P,N)` 校验并生成 `CoverPairStep[]`（`Role` + `Copies`）：先补 `P-N` 份封皮，再 `N` 次 `[封皮×1, 内容×1]`，相邻同角色合并。6 皮 3 内 → `封皮×4, 内容×1, 封皮×1, 内容×1, 封皮×1, 内容×1` = 实物 `封,封,封,封,内,封,内,封,内`；4 皮 3 内 → `封皮×2, 内容×1, 封皮×1, 内容×1, 封皮×1, 内容×1`；3 皮 3 内交替。`PhysicalPages = P×封皮页数 + N×内容页数`。
+
+**UI（`MainForm`）**
+
+- 参数行：`来源 [同一文档 / 两个文件]` ComboBox、`封皮 [P] 份`、`内容 [N] 份`、`互换` 按钮（仅双文件模式可见；`_dualSwap` 仅当前批有效，列表变动/清空/来源切换复位）。为保 880×520：来源宽 `Sc(80)`，互换 `AutoSizeMode=GrowAndShrink`（约 54px），整行仍放得下。
+- 双文件时列表行前加角色前缀 `封皮｜` / `内容｜`；其他模式恢复纯文件名。提示行实时显示 `已配对：封皮文件（封皮）×P、内容文件（内容）×N；输出：先补 (P−N) 张封皮，再（封皮 → 内容）×N；请使用单面打印。`；列表不是恰好 2 个 Word、无法配对或 `P<N` 时提示红字，开始打印前弹框拒绝。
+- 默认沿用同一文档；选择来源、切换模式或互换后调用 `RefreshCoverFileUi()` 统一刷新徽标、按钮与提示。`StartPrintingAsync` 对双文件校验并创建 `CoverPairJob`（两行索引、`CoverPairPlan`）；对“打印选中项”也可用选中的恰好两个 Word（`_dualSwap` 只在列表恰好 2 个时生效）。
+- 日志：开始 `开始打印 1 组（2 个文件）→ 打印机（封面/内容双文件：…（封皮）×6、…（内容）×3；先补 3 张封皮，再（封皮 → 内容）×3）`；完成 `DualCoverPlanNote` 分别写 `封皮 6 份 × 1 页 = 6 页`、`内容 3 份 × 4 页 = 12 页`。成功两行 Done（summary ok=2）→ 自动清空；失败/取消/队列超时告警不清空。
+
+**引擎（`PrintEngine.cs`）**
+
+- `RunAsync(..., CoverPairJob? coverPair = null)` / `RunCore` 专用分支：`EnsureWordApp` 一次，打开两个 `WordDocSlot`（各自 `ComputeStatistics(2)` 页数；≤0 则失败），报告两行 `Printing`；按 `Plan.Steps` 顺序对对应文档 `PrintOut(..., Copies=step.Copies, Collate=true)`；段间不等待，最后一次 `WaitDrain`。每步重试/看门狗与现有 Word 路径一致（WPS 重启后两文档重开）；重试失败时 `CloseSlots` + WaitDrain，标记两行 Failed 并写已送封皮/内容份数；取消只在开始前生效（已开始的步骤送完，沿用封面模式语义）。
+- 两文件同时打开可保持连续 `PrintOut` 的队列顺序；`Collate=true` 让多份封皮各自完整（多页封皮按套，不按页分组）。`PrintSummary` 按两行计（成功 2 / 失败 2 / 跳过 2），与 `_runTotal=2`、`_runDone`、自动清空条件一致。
+
+**验证**
+
+- `tests/DocxPrint.Tests/CoverPairTests.cs`：6/3、4/3、3/3、6/1 顺序与合并步骤；`P<N`/0/负数拒绝；`PhysicalPages`；`封皮/报验/封面/内容/正文` 关键词、反推、列表顺序、手动互换、同名拒绝、大小写；`AppSettings.CoverSource` 默认 0。`dotnet build -c Release -warnaserror` 0 警告，`dotnet test -c Release` 全部通过（数量以实际输出为准）。
+- **真实 WPS + priPrinter**（`out/DualProbe`，不入库）：封皮 `【封皮】测试.docx` 1 页、内容 `内容测试.docx` 4 页；交换参数顺序仍识别正确；`DualProbe priPrinter 内容测试.docx 【封皮】测试.docx 6 3` 输出 `plan: 封皮×4 | 内容×1 | 封皮×1 | 内容×1 | 封皮×1 | 内容×1`，`DONE ok=2 failed=0 skipped=0 elapsed=5.93s`，两行页数 1/4；`priPrinter Files` 新作业生成顺序（毫秒时间戳）为 `封皮→内容→封皮→内容→封皮→内容`，与计划步骤一致。2 皮 1 内另测 `plan: 封皮×2 | 内容×1` 成功。
+- **失败分支**：`DualProbe` 用不存在的内容路径 → 两行 Failed（`文档打开失败。`），summary `ok=0 failed=2 skipped=0`，无异常。
+- **真实 GUI**：880×520 与 1000×700 截图检查行徽标、来源下拉、互换、提示行；CUA 点「互换」验证角色/提示/日志互换，再点恢复；真实界面在 priPrinter 上跑 6/3 全流程，日志 `[2] 【封皮】测试.docx：完成（封皮 6 份 × 1 页 = 6 页）`、`[1] 内容测试.docx：完成（内容 3 份 × 4 页 = 12 页）`、`[完成] 成功 2，失败 0，跳过 0，用时 5.9s`、`全部打印完成，已自动清空列表（2 个文件）…`；列表清空后提示变为待配对且互换按钮禁用。截图 `docs/screenshot-cover-files.png`（真实 HP 状态；测试文档不实际出纸）。测试后已恢复用户设置（原 6 皮 3 内 / 同一文档默认）。
+- **未验证**：真实物理出纸顺序（priPrinter 仅验证作业提交顺序与页数；旧模式已说明虚拟打印不等于真机物理顺序）；取消发生在步骤中途时仍会把已开始的步骤送完，这是封面模式既有语义。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

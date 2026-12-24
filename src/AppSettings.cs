@@ -24,6 +24,12 @@ public sealed class AppSettings
     /// <summary>旧「封面/内容分打」模式：内容份数（默认 3）。</summary>
     public int ContentCopies { get; set; } = 3;
 
+    /// <summary>
+    /// 「封面/内容分打」的封皮来源：0=同一文档第 1 页（默认），1=两个独立文件（封皮 + 内容）。
+    /// 仅该模式生效；旧配置缺省为 0。
+    /// </summary>
+    public int CoverSource { get; set; }
+
     /// <summary>新「封皮按页分打」模式：前几页为封皮（默认 3）。</summary>
     public int PageCoverPages { get; set; } = 3;
 
@@ -91,6 +97,5 @@ public sealed class AppSettings
         catch { }
     }
 }
-
 
 

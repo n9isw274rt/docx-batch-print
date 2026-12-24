@@ -19,6 +19,17 @@ public sealed record PrintOptions(
     int HangSeconds,
     int IntervalSec = 0);
 
+/// <summary>
+/// 双文件封面/内容分打的一组任务：CoverIndex/ContentIndex 是列表行索引（用于进度/状态）；
+/// Plan 给出整份文件 × 份数的连续送印顺序（先补 P−N 份封皮，再循环 N 次 封皮→内容）。
+/// </summary>
+public sealed record CoverPairJob(
+    int CoverIndex,
+    string CoverPath,
+    int ContentIndex,
+    string ContentPath,
+    CoverPairPlan Plan);
+
 public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elapsed);
 
 /// <summary>
@@ -28,12 +39,12 @@ public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elap
 public static class PrintEngine
 {
     public static Task<PrintSummary> RunAsync(IReadOnlyList<PrintTask> tasks, PrintOptions opt,
-        IProgress<JobUpdate> progress, CancellationToken ct)
+        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null)
     {
         var tcs = new TaskCompletionSource<PrintSummary>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
-            try { tcs.SetResult(RunCore(tasks, opt, progress, ct)); }
+            try { tcs.SetResult(RunCore(tasks, opt, progress, ct, coverPair)); }
             catch (Exception ex) { tcs.SetException(ex); }
         })
         { IsBackground = true, Name = "DocxPrint.Engine" };
@@ -43,7 +54,7 @@ public static class PrintEngine
     }
 
     private static PrintSummary RunCore(IReadOnlyList<PrintTask> tasks, PrintOptions opt,
-        IProgress<JobUpdate> progress, CancellationToken ct)
+        IProgress<JobUpdate> progress, CancellationToken ct, CoverPairJob? coverPair = null)
     {
         var total = Stopwatch.StartNew();
         int ok = 0, failed = 0, skipped = 0, consecutiveFailures = 0;
@@ -79,6 +90,190 @@ public static class PrintEngine
 
         try
         {
+            if (coverPair is not null)
+            {
+                EnsureWordApp();
+                var sw = Stopwatch.StartNew();
+                var cover = new WordDocSlot(coverPair.CoverPath);
+                var content = new WordDocSlot(coverPair.ContentPath);
+                string? pairError = null;
+
+                void CloseSlot(WordDocSlot slot)
+                {
+                    if (slot.Doc is null) return;
+                    try { slot.Doc.Close(0); } catch { }
+                    try { Marshal.FinalReleaseComObject((object)slot.Doc); } catch { }
+                    slot.Doc = null;
+                }
+
+                void CloseSlots()
+                {
+                    CloseSlot(cover);
+                    CloseSlot(content);
+                }
+
+                bool OpenSlot(WordDocSlot slot)
+                {
+                    if (slot.Doc is not null) return true;
+                    try
+                    {
+                        watchdog.Beat();
+                        slot.Doc = app!.Documents.Open(slot.Path, false, true, false);
+                        watchdog.Beat();
+                        slot.Pages = 0;
+                        try
+                        {
+                            var p = (int)slot.Doc.ComputeStatistics(2);
+                            if (p > 0) slot.Pages = p;
+                        }
+                        catch { }
+                        watchdog.Beat();
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        pairError = ex.Message;
+                        CloseSlot(slot);
+                        return false;
+                    }
+                }
+
+                void RestartPairIfNeeded()
+                {
+                    if (!watchdog.Fired) return;
+                    progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Printing, cover.Pages, TimeSpan.Zero,
+                        $"WPS 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
+                    CloseSlots();
+                    var restarted = RestartApp(app);
+                    if (restarted.App is null)
+                        throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
+                    app = restarted.App;
+                    preExistingDocs = 0;
+                    ownedWpsPids = restarted.Pids;
+                    watchdog.Arm(restarted.Pids, restarted.Pids.Count > 0);
+                    if (!TrySetPrinter(app, opt))
+                        throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
+                }
+
+                void ReportPairTerminal(JobState state, string? message)
+                {
+                    progress.Report(new JobUpdate(coverPair.CoverIndex, state, cover.Pages, sw.Elapsed, message));
+                    progress.Report(new JobUpdate(coverPair.ContentIndex, state, content.Pages, sw.Elapsed, message));
+                }
+
+                var opened = false;
+                if (!ct.IsCancellationRequested)
+                {
+                    for (var attempt = 1; attempt <= 2 && !opened; attempt++)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        pairError = null;
+                        if (OpenSlot(cover) && OpenSlot(content))
+                        {
+                            opened = true;
+                            break;
+                        }
+                        CloseSlots();
+                        RestartPairIfNeeded();
+                    }
+                }
+
+                if (!opened)
+                {
+                    CloseSlots();
+                    if (ct.IsCancellationRequested)
+                    {
+                        skipped += 2;
+                        ReportPairTerminal(JobState.Skipped, "已取消");
+                    }
+                    else
+                    {
+                        failed += 2;
+                        ReportPairTerminal(JobState.Failed, pairError ?? "无法打开双文件文档。");
+                    }
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                }
+
+                if (cover.Pages <= 0 || content.Pages <= 0)
+                {
+                    var detail = cover.Pages <= 0
+                        ? "无法读取封皮文档页数，不能按封面/内容双文件分打。"
+                        : "无法读取内容文档页数，不能按封面/内容双文件分打。";
+                    failed += 2;
+                    CloseSlots();
+                    ReportPairTerminal(JobState.Failed, detail);
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                }
+
+                progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Printing, cover.Pages, sw.Elapsed, null));
+                progress.Report(new JobUpdate(coverPair.ContentIndex, JobState.Printing, content.Pages, sw.Elapsed, null));
+
+                var coverSent = 0;
+                var contentSent = 0;
+                var failedStep = false;
+                var steps = coverPair.Plan.Steps;
+                for (var si = 0; si < steps.Count && !failedStep; si++)
+                {
+                    var step = steps[si];
+                    var isCover = step.Role == CoverFileRole.Cover;
+                    var slot = isCover ? cover : content;
+                    var rowIndex = isCover ? coverPair.CoverIndex : coverPair.ContentIndex;
+                    var sent = false;
+                    for (var attempt = 1; attempt <= 2 && !sent; attempt++)
+                    {
+                        if (slot.Doc is null && !OpenSlot(slot))
+                        {
+                            CloseSlot(slot);
+                            RestartPairIfNeeded();
+                            continue;
+                        }
+                        try
+                        {
+                            progress.Report(new JobUpdate(rowIndex, JobState.Printing, slot.Pages, sw.Elapsed,
+                                attempt == 1 ? null : "重试一次…"));
+                            watchdog.Beat();
+                            // 整份、逐份排列（Collate=true）：封皮/内容各自整份连续重复。
+                            slot.Doc!.PrintOut(false, false, 0, "", "", "", 0, step.Copies, "", 0, false, true);
+                            watchdog.Beat();
+                            sent = true;
+                        }
+                        catch (Exception ex)
+                        {
+                            pairError = ex.Message;
+                            CloseSlot(slot);
+                            RestartPairIfNeeded();
+                        }
+                    }
+                    if (!sent)
+                    {
+                        failedStep = true;
+                        break;
+                    }
+                    if (isCover) coverSent += step.Copies;
+                    else contentSent += step.Copies;
+                }
+                CloseSlots();
+
+                if (failedStep)
+                {
+                    var detail = $"双文件分套中断：已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份";
+                    if (!string.IsNullOrEmpty(pairError)) detail += "；错误：" + pairError;
+                    var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                    if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                    detail += "（请检查打印机/队列后手动补打剩余份数）";
+                    failed += 2;
+                    ReportPairTerminal(JobState.Failed, detail);
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                }
+
+                var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                var warn = drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
+                ok += 2;
+                progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Done, cover.Pages, sw.Elapsed, warn));
+                progress.Report(new JobUpdate(coverPair.ContentIndex, JobState.Done, content.Pages, sw.Elapsed, warn));
+                return new PrintSummary(ok, failed, skipped, total.Elapsed);
+            }
+
             for (var ti = 0; ti < tasks.Count; ti++)
             {
                 var task = tasks[ti];
@@ -356,6 +551,14 @@ public static class PrintEngine
     }
 
     private sealed record TaskOutcome(JobState State, int Pages, TimeSpan Elapsed, string? Message);
+
+    private sealed class WordDocSlot
+    {
+        public WordDocSlot(string path) => Path = path;
+        public string Path { get; }
+        public dynamic? Doc { get; set; }
+        public int Pages { get; set; }
+    }
 
     /// <summary>
     /// 表格（xlsx/xls）走 WPS 表格直接 PrintOut；PDF 走默认 PDF-XChange Editor。

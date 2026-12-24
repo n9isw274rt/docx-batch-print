@@ -22,14 +22,18 @@ public sealed class MainForm : Form
     private FlowLayoutPanel _pageParams = null!;
     private Label _lblModeHint = null!;
     private ToolTip? _modeHintTip;
+    private ComboBox _cboCoverSource = null!;
+    private Button _btnSwapCover = null!;
     private NumericUpDown _numCoverCopies = null!;
     private NumericUpDown _numContentCopies = null!;
     private NumericUpDown _numPageCoverPages = null!;
     private NumericUpDown _numPageCoverCopies = null!;
     private NumericUpDown _numPageContentCopies = null!;
     private PrintRule? _runRule;
+    private CoverPairJob? _runCoverPair;
     private string _runDailyNote = string.Empty;
     private bool _runHadWarnings;
+    private bool _dualSwap;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
     private TableLayoutPanel _splitGrid = null!;
@@ -417,7 +421,19 @@ public sealed class MainForm : Form
             ParamLabel("间隔"), _numInterval, UnitLabel("秒", 6),
             ParamLabel("页范围"), _txtPages, UnitLabel("", 0));
 
-        // 旧封面参数
+        // 旧封面参数（同一文档第 1 页作封皮 / 两个独立文件）
+        var initialCoverSource = _cfg.CoverSource == 1 ? 1 : 0;
+        _cboCoverSource = new ComboBox
+        {
+            Anchor = AnchorStyles.Left,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = Sc(80),
+            Margin = new Padding(0, 3, 8, 0),
+            AccessibleName = "封皮来源",
+        };
+        _cboCoverSource.Items.AddRange(new object[] { "同一文档", "两个文件" });
+        _cboCoverSource.SelectedIndex = initialCoverSource;
+        _cboCoverSource.SelectedIndexChanged += OnCoverSourceChanged;
         _numCoverCopies = new NumericUpDown
         {
             Anchor = AnchorStyles.Left,
@@ -429,6 +445,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 3, 6, 0),
         };
         _numCoverCopies.MouseWheel += OnCopiesWheel;
+        _numCoverCopies.ValueChanged += (_, _) => UpdateModeHint();
         _numCoverCopies.AccessibleName = "封皮份数";
         _numContentCopies = new NumericUpDown
         {
@@ -441,10 +458,21 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 3, 6, 0),
         };
         _numContentCopies.MouseWheel += OnCopiesWheel;
+        _numContentCopies.ValueChanged += (_, _) => UpdateModeHint();
         _numContentCopies.AccessibleName = "内容份数";
+        _btnSwapCover = NewButton("互换", false);
+        _btnSwapCover.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _btnSwapCover.Anchor = AnchorStyles.Left;
+        _btnSwapCover.Margin = new Padding(2, 2, 0, 0);
+        _btnSwapCover.Padding = new Padding(6, 0, 6, 0);
+        _btnSwapCover.AccessibleName = "互换封皮和内容";
+        _btnSwapCover.Visible = false;
+        _btnSwapCover.Click += (_, _) => SwapCoverRoles();
         _coverParams = ParamFlow(
+            ParamLabel("来源"), _cboCoverSource,
             ParamLabel("封皮"), _numCoverCopies, UnitLabel("份"),
-            ParamLabel("内容"), _numContentCopies, UnitLabel("份", 0));
+            ParamLabel("内容"), _numContentCopies, UnitLabel("份", 0),
+            _btnSwapCover);
 
         // 新封面参数
         _numPageCoverPages = new NumericUpDown
@@ -515,6 +543,8 @@ public sealed class MainForm : Form
         _modeHintTip = new ToolTip();
         _modeHintTip.SetToolTip(_txtPages, "只打印指定页：docx/PDF 按打印页，Excel 表格按工作表序号并整表打印；如 3、2-5、1,3,5-7（留空=全部）。仅日常打印生效。");
         _modeHintTip.SetToolTip(_numInterval, "每份/每个作业之间的等待秒数（0=不等待，最大 600）。仅日常打印生效；设了间隔后每份单独送印，等队列清空再等待。");
+        _modeHintTip.SetToolTip(_cboCoverSource, "封皮来源：同一文档 = 第 1 页作封皮；两个文件 = 单独的封皮文件 + 内容文件（文件名带「封皮」「报验」「封面」的自动认作封皮）。仅封面/内容分打生效。");
+        _modeHintTip.SetToolTip(_btnSwapCover, "自动识别的封皮/内容角色不对时点这里互换。");
 
         settingsGrid.Controls.Add(lblMode, 0, 0);
         settingsGrid.Controls.Add(modeFlow, 1, 0);
@@ -906,6 +936,8 @@ public sealed class MainForm : Form
     /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打。</summary>
     private int SelectedModeIndex => _rbModePage.Checked ? 2 : _rbModeCover.Checked ? 1 : 0;
 
+    private int CoverSourceIndex => _cboCoverSource?.SelectedIndex == 1 ? 1 : 0;
+
     private string ModeName => SelectedModeIndex switch
     {
         1 => "封面/内容分打",
@@ -930,15 +962,88 @@ public sealed class MainForm : Form
         _dailyParams.Visible = mode == 0;
         _coverParams.Visible = mode == 1;
         _pageParams.Visible = mode == 2;
-        UpdateModeHint();
+        RefreshCoverFileUi();
 
         if (!log || _log is null) return;
         if (mode == 1)
-            Log($"切换为封面/内容分打：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
+            Log($"切换为封面/内容分打（封皮来源：{(CoverSourceIndex == 1 ? "两个文件" : "同一文档")}）：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
         else if (mode == 2)
             Log($"切换为封皮按页分打：前 {(int)_numPageCoverPages.Value} 页封皮，每页 {(int)_numPageCoverCopies.Value} 份，内容 {(int)_numPageContentCopies.Value} 份。");
         else
             Log("切换为日常打印。");
+    }
+
+    private void OnCoverSourceChanged(object? sender, EventArgs e)
+    {
+        if (_cboCoverSource is null || _cboCoverSource.SelectedIndex < 0) return;
+        _dualSwap = false;
+        _cfg.CoverSource = CoverSourceIndex;
+        _cfg.Save();
+        RefreshCoverFileUi();
+        if (_lblModeHint is not null)
+            Log(CoverSourceIndex == 1 ? "封面来源切换为两个文件（封皮 + 内容）。" : "封面来源切换为同一文档（第 1 页作封皮）。");
+    }
+
+    private void SwapCoverRoles()
+    {
+        if (_running) return;
+        _dualSwap = !_dualSwap;
+        RefreshCoverFileUi();
+        if (_list is not null && _list.Items.Count == 2)
+        {
+            var first = (string)_list.Items[0].Tag!;
+            var second = (string)_list.Items[1].Tag!;
+            var pair = CoverFilePairer.Pair(first, second, _dualSwap);
+            if (pair is not null)
+                Log($"已互换封皮/内容：封皮 → {Path.GetFileName(pair.CoverPath)}，内容 → {Path.GetFileName(pair.ContentPath)}。");
+        }
+    }
+
+    private bool CanPairDualCover()
+    {
+        if (_list is null || _list.Items.Count != 2) return false;
+        var first = (string)_list.Items[0].Tag!;
+        var second = (string)_list.Items[1].Tag!;
+        return PrintFileKinds.IsWord(first) && PrintFileKinds.IsWord(second) &&
+               CoverFilePairer.Pair(first, second, _dualSwap) is not null;
+    }
+
+    /// <summary>
+    /// 仅「封面/内容分打 + 两个文件」时：给两个文件加角色前缀，并显示/启用「互换」。
+    /// 其他模式恢复纯文件名，避免角色标识残留。
+    /// </summary>
+    private void RefreshCoverFileUi()
+    {
+        if (_list is null) return;
+        var dualActive = SelectedModeIndex == 1 && CoverSourceIndex == 1;
+        if (!dualActive || _list.Items.Count != 2) _dualSwap = false;
+        var canPair = dualActive && CanPairDualCover();
+        CoverFilePair? pair = null;
+        if (canPair)
+            pair = CoverFilePairer.Pair((string)_list.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
+
+        foreach (ListViewItem item in _list.Items)
+        {
+            var path = (string)item.Tag!;
+            item.Text = Path.GetFileName(path);
+        }
+        if (pair is not null)
+        {
+            foreach (ListViewItem item in _list.Items)
+            {
+                var path = (string)item.Tag!;
+                if (string.Equals(path, pair.CoverPath, StringComparison.OrdinalIgnoreCase))
+                    item.Text = "封皮｜" + Path.GetFileName(path);
+                else if (string.Equals(path, pair.ContentPath, StringComparison.OrdinalIgnoreCase))
+                    item.Text = "内容｜" + Path.GetFileName(path);
+            }
+        }
+        if (_btnSwapCover is not null)
+        {
+            _btnSwapCover.Visible = dualActive;
+            _btnSwapCover.Enabled = dualActive && canPair && !_running;
+        }
+        UpdateModeHint();
     }
 
     private void UpdateModeHint()
@@ -947,14 +1052,47 @@ public sealed class MainForm : Form
         var interval = _numInterval is null ? 0 : (int)_numInterval.Value;
         var pagesText = (_txtPages?.Text ?? string.Empty).Trim();
         var pagesHint = pagesText.Length == 0 ? "全部" : (pagesText.Length > 22 ? pagesText[..22] + "…" : pagesText);
+        var valid = true;
         var text = SelectedModeIndex switch
         {
+            1 when CoverSourceIndex == 1 => BuildDualFileHint(out valid),
             1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
             2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
             _ => $"间隔 {interval} 秒（每份/作业之间）；页范围：{pagesHint}（Word/PDF 按页，表格按工作表序号）。",
         };
+        _lblModeHint.ForeColor = valid ? SystemColors.GrayText : Color.Firebrick;
         _lblModeHint.Text = text;
         _modeHintTip?.SetToolTip(_lblModeHint, text);
+    }
+
+    private string BuildDualFileHint(out bool valid)
+    {
+        valid = false;
+        var coverCopies = _numCoverCopies is null ? 0 : (int)_numCoverCopies.Value;
+        var contentCopies = _numContentCopies is null ? 0 : (int)_numContentCopies.Value;
+        if (coverCopies < contentCopies)
+            return $"封皮份数（{coverCopies}）不能小于内容份数（{contentCopies}）；请调整份数，仅支持单面打印。";
+        if (!CanPairDualCover())
+        {
+            if (_list is { Items.Count: 2 })
+            {
+                var a = (string)_list.Items[0].Tag!;
+                var b = (string)_list.Items[1].Tag!;
+                if (PrintFileKinds.IsWord(a) && PrintFileKinds.IsWord(b))
+                    return "无法配对封皮/内容：请放入两个不同的 Word 文档。";
+            }
+            return "两个文件：列表放 1 个封皮 + 1 个内容（均为 docx/doc）；文件名带「封皮」「报验」「封面」的自动认作封皮；仅单面打印。";
+        }
+
+        var pair = CoverFilePairer.Pair((string)_list!.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
+        if (pair is null) return "无法配对封皮/内容，请放入两个不同的 Word 文档。";
+        valid = true;
+        var extra = coverCopies - contentCopies;
+        var order = extra > 0
+            ? $"先补 {extra} 张封皮，再（封皮 → 内容）×{contentCopies}"
+            : $"（封皮 → 内容）×{contentCopies}";
+        var prefix = _dualSwap ? "已互换" : "已配对";
+        return $"{prefix}：{Path.GetFileName(pair.CoverPath)}（封皮）×{coverCopies}、{Path.GetFileName(pair.ContentPath)}（内容）×{contentCopies}；输出：{order}；请使用单面打印。";
     }
 
     private Button NewButton(string text, bool enabled = true) => new()
@@ -1489,6 +1627,7 @@ public sealed class MainForm : Form
         _list.Focus();
         _sortColumn = -1;
         _list.Columns[0].Text = "文件名";
+        RefreshCoverFileUi();
         Log("已调整顺序。");
     }
 
@@ -1529,6 +1668,7 @@ public sealed class MainForm : Form
 
         _list.SelectedItems.Clear();
         _list.Columns[0].Text = ascending ? "文件名 ▲" : "文件名 ▼";
+        RefreshCoverFileUi();
     }
     [DllImport("shlwapi.dll", CharSet = CharSet.Unicode)]
     private static extern int StrCmpLogicalW(string x, string y);
@@ -2138,6 +2278,7 @@ public sealed class MainForm : Form
             _btnClear.Enabled = hasItems;
             _btnAdd.Enabled = true;
         }
+        RefreshCoverFileUi();
     }
 
     private void SetRunningUi(bool running)
@@ -2160,7 +2301,9 @@ public sealed class MainForm : Form
         _numPageCoverPages.Enabled = !running;
         _numPageCoverCopies.Enabled = !running;
         _numPageContentCopies.Enabled = !running;
+        _cboCoverSource.Enabled = !running;
         _btnRefresh.Enabled = !running;
+        RefreshCoverFileUi();
 
         if (running)
         {
@@ -2187,6 +2330,7 @@ public sealed class MainForm : Form
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
 
         PrintRule? rule = null;
+        CoverPairJob? coverPairJob = null;
         var mode = SelectedModeIndex;
         var pagesText = mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
         var intervalSec = mode == 0 ? (int)_numInterval.Value : 0;
@@ -2213,7 +2357,45 @@ public sealed class MainForm : Form
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            rule = PrintRule.Cover(cover, content);
+            if (CoverSourceIndex == 1)
+            {
+                if (items.Count != 2)
+                {
+                    MessageBox.Show(
+                        $"「封面/内容分打」选择「两个文件」时，需要恰好 2 个 Word 文档：1 个封皮 + 1 个内容（当前 {items.Count} 个）。\r\n请移除多余文件或分批打印。",
+                        "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                var firstPath = (string)items[0].Tag!;
+                var secondPath = (string)items[1].Tag!;
+                var pair = CoverFilePairer.Pair(firstPath, secondPath, _dualSwap);
+                if (pair is null)
+                {
+                    MessageBox.Show("无法把这两个文件配成「封皮 + 内容」，请使用两个不同的 Word 文档。",
+                        "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                var pairPlan = CoverPairPlanBuilder.Build(cover, content, out var pairPlanError);
+                if (pairPlan is null)
+                {
+                    MessageBox.Show(pairPlanError ?? "双文件分套参数无效。", "打印方案",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                var coverItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.CoverPath, StringComparison.OrdinalIgnoreCase));
+                var contentItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.ContentPath, StringComparison.OrdinalIgnoreCase));
+                if (coverItem is null || contentItem is null)
+                {
+                    MessageBox.Show("封皮/内容文件配对失败，请重新添加这两个文件。", "打印方案",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                coverPairJob = new CoverPairJob(coverItem.Index, pair.CoverPath, contentItem.Index, pair.ContentPath, pairPlan);
+            }
+            else
+            {
+                rule = PrintRule.Cover(cover, content);
+            }
         }
         else if (mode == 2)
         {
@@ -2264,6 +2446,7 @@ public sealed class MainForm : Form
         _runTotal = tasks.Count;
         _runDone = 0;
         _runRule = rule;
+        _runCoverPair = coverPairJob;
         _runHadWarnings = false;
         var rangeLabel = hasSpreadsheet ? "页/表范围" : "页范围";
         _runDailyNote = rule is null && (pagesText.Length > 0 || intervalSec > 0)
@@ -2287,6 +2470,16 @@ public sealed class MainForm : Form
             Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封皮按页分打：前 {rule.CoverPages} 页封皮，每页 {rule.CoverCopies} 份，内容 {rule.ContentCopies} 份）");
         else if (rule is { SplitCover: true })
             Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封面/内容：封皮 {rule.CoverCopies} 份、内容 {rule.ContentCopies} 份）");
+        else if (coverPairJob is not null)
+        {
+            var plan = coverPairJob.Plan;
+            var coverName = Path.GetFileName(coverPairJob.CoverPath);
+            var contentName = Path.GetFileName(coverPairJob.ContentPath);
+            var order = plan.ExtraCoverCopies > 0
+                ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
+                : $"（封皮 → 内容）×{plan.ContentCopies}";
+            Log($"开始打印 1 组（2 个文件）→ {printer.Name}（封面/内容双文件：{coverName}（封皮）×{plan.CoverCopies}、{contentName}（内容）×{plan.ContentCopies}；{order}）");
+        }
         else
         {
             var extras = new List<string>();
@@ -2299,7 +2492,7 @@ public sealed class MainForm : Form
         var progress = new Progress<JobUpdate>(OnJobUpdate);
         try
         {
-            _engineTask = PrintEngine.RunAsync(tasks, opt, progress, _cts.Token);
+            _engineTask = PrintEngine.RunAsync(tasks, opt, progress, _cts.Token, coverPairJob);
             var summary = await _engineTask;
 
             Log($"[完成] 成功 {summary.Ok}，失败 {summary.Failed}，跳过 {summary.Skipped}，用时 {summary.Elapsed.TotalSeconds:F1}s");
@@ -2373,8 +2566,8 @@ public sealed class MainForm : Form
                 item.SubItems[2].Text = "完成";
                 item.ForeColor = string.IsNullOrEmpty(u.Message) ? SystemColors.ControlText : Color.FromArgb(180, 95, 0);
                 if (!string.IsNullOrEmpty(u.Message)) _runHadWarnings = true;
-                var planNote = CoverPlanNote(u.PageCount);
-                if (planNote is null && _runRule is null && _runDailyNote.Length > 0)
+                var planNote = DualCoverPlanNote(u.Index, u.PageCount) ?? CoverPlanNote(u.PageCount);
+                if (planNote is null && _runRule is null && _runCoverPair is null && _runDailyNote.Length > 0)
                     planNote = _runDailyNote;
                 if (planNote is not null)
                 {
@@ -2439,6 +2632,17 @@ public sealed class MainForm : Form
         var oldContentPages = pageCount - 1;
         var oldPhysical = _runRule.CoverCopies + _runRule.ContentCopies * oldContentPages;
         return $"封皮 {_runRule.CoverCopies} + 内容 {_runRule.ContentCopies}×{oldContentPages} = {oldPhysical} 页";
+    }
+
+    /// <summary>双文件封面/内容分打：每行按自己的角色/份数/页数记录实际出纸张数。</summary>
+    private string? DualCoverPlanNote(int index, int pageCount)
+    {
+        if (_runCoverPair is not { } pair || pageCount <= 0) return null;
+        if (index == pair.CoverIndex)
+            return $"封皮 {pair.Plan.CoverCopies} 份 × {pageCount} 页 = {pair.Plan.CoverCopies * pageCount} 页";
+        if (index == pair.ContentIndex)
+            return $"内容 {pair.Plan.ContentCopies} 份 × {pageCount} 页 = {pair.Plan.ContentCopies * pageCount} 页";
+        return null;
     }
 
     // ------------------------------------------------------------------ 窗口
@@ -2552,6 +2756,7 @@ public sealed class MainForm : Form
         _cfg.DailyPages = (_txtPages.Text ?? string.Empty).Trim();
         _cfg.CoverCopies = (int)_numCoverCopies.Value;
         _cfg.ContentCopies = (int)_numContentCopies.Value;
+        _cfg.CoverSource = CoverSourceIndex;
         _cfg.PageCoverPages = (int)_numPageCoverPages.Value;
         _cfg.PageCoverCopies = (int)_numPageCoverCopies.Value;
         _cfg.PageContentCopies = (int)_numPageContentCopies.Value;
