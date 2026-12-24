@@ -39,7 +39,9 @@ public sealed record CoverPairJob(
     string ContentPath,
     CoverPairPlan Plan);
 
-public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elapsed);
+/// <summary>PartialCoverSent/PartialContentSent：模板分套中断时的已送出份数，用于计算「补打剩余」；PartialTaskIndex：同文档模板中断的具体任务索引。</summary>
+public sealed record PrintSummary(int Ok, int Failed, int Skipped, TimeSpan Elapsed,
+    int? PartialCoverSent = null, int? PartialContentSent = null, int? PartialTaskIndex = null);
 
 /// <summary>
 /// 打印引擎。WPS 的 COM 要求 STA：所有 COM 调用都跑在自建的 STA 线程上，
@@ -69,6 +71,8 @@ public static class PrintEngine
     {
         var total = Stopwatch.StartNew();
         int ok = 0, failed = 0, skipped = 0, consecutiveFailures = 0;
+        int? partialTaskIndex = null;
+        int? partialCoverSent = null, partialContentSent = null;
 
         var needWord = coverPair is not null || coverPageSequence is not null ||
                        tasks.Any(t => PrintFileKinds.TryGetKind(t.Path, out var kind) && kind == PrintFileKind.Word);
@@ -304,6 +308,8 @@ public static class PrintEngine
                     }
                 }
                 CloseSlots();
+                var partialCover = coverSent;
+                var partialContent = contentSent;
 
                 if (failedStep || interrupted.Length > 0)
                 {
@@ -326,7 +332,7 @@ public static class PrintEngine
                     }
                     failed += 2;
                     ReportPairTerminal(JobState.Failed, detail);
-                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed, partialCover, partialContent);
                 }
 
                 var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
@@ -335,7 +341,7 @@ public static class PrintEngine
                     failed += 2;
                     ReportPairTerminal(JobState.Failed,
                         "已请求停止：双文件分套的全部步骤已送出，但未确认本机队列清空（已送出作业仍会打印；请检查打印机/队列，未自动清空）。");
-                    return new PrintSummary(ok, failed, skipped, total.Elapsed);
+                    return new PrintSummary(ok, failed, skipped, total.Elapsed, partialCover, partialContent);
                 }
                 var warn = drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
                 ok += 2;
@@ -602,6 +608,12 @@ public static class PrintEngine
                             detail = $"已请求停止：同文档顺序模板已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份，后续未送（已送出作业仍会打印；请检查队列后手动补打剩余份数）。";
                         }
                         failed++;
+                        if (partialTaskIndex is null)
+                        {
+                            partialTaskIndex = task.Index;
+                            partialCoverSent = seqCoverSent;
+                            partialContentSent = seqContentSent;
+                        }
                         progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed, detail));
                         continue;
                     }
@@ -758,7 +770,7 @@ public static class PrintEngine
             try { if (app is not null) Marshal.FinalReleaseComObject((object)app); } catch { }
         }
 
-        return new PrintSummary(ok, failed, skipped, total.Elapsed);
+        return new PrintSummary(ok, failed, skipped, total.Elapsed, partialCoverSent, partialContentSent, partialTaskIndex);
     }
 
     private sealed record TaskOutcome(JobState State, int Pages, TimeSpan Elapsed, string? Message);

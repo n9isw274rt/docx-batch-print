@@ -153,4 +153,46 @@ public class CoverSequenceTests
         Assert.Equal("自定义顺序", template.Name);
         Assert.Equal("皮3 内 皮2 内 皮 内", template.Pattern);
     }
+
+    [Fact]
+    public void RemoveSentPrefix_AfterCompleteSteps_ComputesExactRemainder()
+    {
+        var plan = CoverSequenceParser.Parse("皮皮皮内皮皮内皮内", out _)!;
+
+        var remainder = CoverSequenceParser.RemoveSentPrefix(plan, 3, 1, out var error);
+
+        Assert.Null(error);
+        Assert.NotNull(remainder);
+        Assert.Equal(3, remainder!.CoverCopies);
+        Assert.Equal(2, remainder.ContentCopies);
+        Assert.Equal("皮×2 → 内×1 → 皮×1 → 内×1", CoverSequenceParser.DescribeSteps(remainder.Steps));
+        Assert.Equal(0, remainder.ExtraCoverCopies);
+    }
+
+    [Fact]
+    public void RemoveSentPrefix_AfterAllSteps_LeavesEmptyRemainder()
+    {
+        var plan = CoverSequenceParser.Parse("皮皮皮内皮皮内皮内", out _)!;
+
+        var remainder = CoverSequenceParser.RemoveSentPrefix(plan, 6, 3, out var error);
+
+        Assert.Null(error);
+        Assert.NotNull(remainder);
+        Assert.Equal(0, remainder!.CoverCopies);
+        Assert.Equal(0, remainder.ContentCopies);
+        Assert.Empty(remainder.Steps);
+    }
+
+    [Theory]
+    [InlineData(2, 0)]   // 皮×3 步骤中间
+    [InlineData(0, 1)]   // 不是从计划开头开始
+    [InlineData(7, 3)]   // 超出计划
+    [InlineData(-1, 0)]
+    public void RemoveSentPrefix_ImpossibleCounts_AreRejected(int coverSent, int contentSent)
+    {
+        var plan = CoverSequenceParser.Parse("皮皮皮内皮皮内皮内", out _)!;
+        var remainder = CoverSequenceParser.RemoveSentPrefix(plan, coverSent, contentSent, out var error);
+        Assert.Null(remainder);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
 }

@@ -179,6 +179,50 @@ public static class CoverSequenceParser
     public static string DescribeSteps(IEnumerable<CoverPairStep> steps) =>
         string.Join(" → ", steps.Select(s => $"{(s.Role == CoverFileRole.Cover ? "皮" : "内")}×{s.Copies}"));
 
+    /// <summary>
+    /// 根据已送出的封皮/内容份数，计算还差哪些步骤（只能跳过从计划开头开始的完整步骤）。
+    /// 返回的 plan 的 CoverCopies/ContentCopies 是剩余份数；全部送完时 Steps 为空。数量不是完整前缀时返回 null。
+    /// </summary>
+    public static CoverPairPlan? RemoveSentPrefix(CoverPairPlan plan, int coverSent, int contentSent, out string? error)
+    {
+        error = null;
+        if (coverSent < 0 || contentSent < 0 || coverSent > plan.CoverCopies || contentSent > plan.ContentCopies)
+        {
+            error = "已发送份数超出了原顺序计划。";
+            return null;
+        }
+        var coverLeft = coverSent;
+        var contentLeft = contentSent;
+        var remaining = new List<CoverPairStep>();
+        var started = false;
+        foreach (var step in plan.Steps)
+        {
+            if (started)
+            {
+                remaining.Add(step);
+                continue;
+            }
+            if (step.Role == CoverFileRole.Cover)
+            {
+                if (coverLeft >= step.Copies) { coverLeft -= step.Copies; continue; }
+                if (coverLeft != 0) { error = "已发送份数停在某个步骤中间，无法安全推算剩余顺序。"; return null; }
+            }
+            else
+            {
+                if (contentLeft >= step.Copies) { contentLeft -= step.Copies; continue; }
+                if (contentLeft != 0) { error = "已发送份数停在某个步骤中间，无法安全推算剩余顺序。"; return null; }
+            }
+            started = true;
+            remaining.Add(step);
+        }
+        if (coverLeft != 0 || contentLeft != 0)
+        {
+            error = "已发送份数不是从计划开头开始的完整步骤，无法安全推算剩余顺序。";
+            return null;
+        }
+        return new CoverPairPlan(plan.CoverCopies - coverSent, plan.ContentCopies - contentSent, 0, remaining);
+    }
+
     private static string Normalize(string pattern)
     {
         var chars = pattern.ToCharArray();

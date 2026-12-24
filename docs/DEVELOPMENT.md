@@ -209,6 +209,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 界面：顶部标题、只读多行文本框（可复制/滚动）、底部自右向左 关闭/复制报告/重新检测/状态标签；`Shown` 自动检测，CTS 在关闭/重复打开时取消；无异步跨线程 UI 更新（await 回 UI 上下文）。
 - 测试/验证：`PrintChainDiagnosticsTests.cs` 7 项覆盖 Spooler 停、Windows 离线但 9100 可达、ping 通但 9100 不通、端口通且有旧作业、全部可达空队列、卡纸/缺纸/错误位、虚拟打印机提示。总测试 **285** 通过，Debug 0 警告。UiSmoke 对 `192.168.2.36` 真机只读实测：Spooler 运行中/自动，Ping 通，RAW 9100 通，IPP 631 通，HTTP 80 通；当前系统链路异常点已消失（之前 9100 卡顿期间现象不再），真实队列名读取为空队列、UI 报告 466 字符、状态“检测完成”。截图 `docs/screenshot-chain-diagnostics.png`。注意 UiSmoke 用 fake 打印机名导致队列读取失败是预期（真实 MainForm 用真实名），不为诊断去清队列或打印。未在真机卡顿复现期验证建议文本（纯逻辑测试覆盖）。
 
+## 部分送出后的「补打剩余」（P2b，2026-12-25）
+
+- `PrintSummary` 新增可选字段 `PartialCoverSent` / `PartialContentSent` / `PartialTaskIndex`。双文件模板分支在进入失败/中断处理前记录 `coverSent/contentSent`（包括失败步骤、队列排空超时、停止；队列超时但全部步骤已送也记录，后续算出空剩余不提示）；同文档模板分支只记录**第一个**部分中断任务的 Index 和 `seqCoverSent/seqContentSent`，后续任务不覆盖。普通默认规则/表格/PDF/非模板路径暂不提供自动补打。
+- `CoverSequenceParser.RemoveSentPrefix(plan, coverSent, contentSent, out error)`（纯函数）：只接受从计划开头起完整步骤的份数前缀；减去已送步骤，返回 `CoverPairPlan(剩余封皮数, 剩余内容数, 0, 剩余步骤)`；全部送完返回空 Steps；份数落在步骤中间、开头不衔接、超量均返回 null+error。单测覆盖中途余下 `皮×2→内×1→皮×1→内×1`、全部送完空剩余、落在步骤中间/不衔接/超量。
+- `MainForm.StartPrintingAsync` 新增可选 `overridePairPlan` / `overrideSameDocPlan`（从补打请求进入时绕过模板重新解析，沿用当前模板名/顺序展示）；`BuildRemainderRequest` 从 summary 计算剩余，并把原始 ListViewItem 引用作为子集（同文档多文件只取中断的那个）。失败完成后，有可行剩余时 MessageBox 显示“还差封皮 X 份、内容 Y 份：步骤…”并问是否只补打剩余（默认是）；点「是」在 `finally` 恢复 UI 之后递归 `await StartPrintingAsync(请求子集, 剩余计划)`；点「否」/无剩余/无法推算时保留原日志和失败提示。成功补打后仍走原自动清空条件（完整列表补打成功会清空；单文件子集不会清空未参与的项）。停止/离线/交互打印机确认等原有校验仍会在补打前再问一次。
+- 验证：281→**291** 测试（新增 5 个剩余计划用例；`PrintSummary` 可选字段不破坏旧构造）。DualProbe 用真实双文件 + priPrinter + `cancel=4500` 取消：引擎在两行报 `已请求停止…已送封皮 5/6 份、内容 1/3 份`，`PARTIAL cover=5 content=1`，`RemoveSentPrefix` 得 `REMAINDER cover=1 content=2 steps=内×1 → 皮×1 → 内×1`（与 3-2-1 计划从第 3 步边界中断一致）。Release 构建 0 警告；未做人工点击“补打剩余”成功出纸的端到端验证（模态提示无头环境无法自动点，但引擎计数与纯函数已实测）。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

@@ -2555,7 +2555,39 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ 打印
 
-    private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset)
+    private sealed record RemainderPrintRequest(IReadOnlyList<ListViewItem> Items, CoverPairPlan? DualPlan,
+        CoverPairPlan? SameDocPlan, string Description);
+
+    /// <summary>只对顺序模板路径：根据引擎报告的已送出份数，计算从首个未完成步骤开始的剩余计划。</summary>
+    private static RemainderPrintRequest? BuildRemainderRequest(PrintSummary summary, IReadOnlyList<ListViewItem> runItems,
+        CoverPairJob? pair, CoverPairPlan? sameDocPlan)
+    {
+        if (summary.PartialCoverSent is not int coverSent || summary.PartialContentSent is not int contentSent)
+            return null;
+        if (pair is not null)
+        {
+            var remainder = CoverSequenceParser.RemoveSentPrefix(pair.Plan, coverSent, contentSent, out _);
+            if (remainder is null || remainder.Steps.Count == 0) return null;
+            var picked = runItems.Where(i => i.Index == pair.CoverIndex || i.Index == pair.ContentIndex)
+                .OrderBy(i => i.Index).ToList();
+            if (picked.Count != 2) return null;
+            var description = $"还差 封皮 {remainder.CoverCopies} 份、内容 {remainder.ContentCopies} 份：{CoverSequenceParser.DescribeSteps(remainder.Steps)}";
+            return new RemainderPrintRequest(picked, remainder, null, description);
+        }
+        if (sameDocPlan is not null && summary.PartialTaskIndex is int index)
+        {
+            var remainder = CoverSequenceParser.RemoveSentPrefix(sameDocPlan, coverSent, contentSent, out _);
+            if (remainder is null || remainder.Steps.Count == 0) return null;
+            var picked = runItems.Where(i => i.Index == index).ToList();
+            if (picked.Count != 1) return null;
+            var description = $"还差 封皮 {remainder.CoverCopies} 份、内容 {remainder.ContentCopies} 份：{CoverSequenceParser.DescribeSteps(remainder.Steps)}";
+            return new RemainderPrintRequest(picked, null, remainder, description);
+        }
+        return null;
+    }
+
+    private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset,
+        CoverPairPlan? overridePairPlan = null, CoverPairPlan? overrideSameDocPlan = null)
     {
         if (_running) return;
 
@@ -2617,7 +2649,12 @@ public sealed class MainForm : Form
                     return;
                 }
                 CoverPairPlan? pairPlan;
-                if (sequenceTemplate is not null)
+                if (overridePairPlan is not null)
+                {
+                    pairPlan = overridePairPlan;
+                    coverSequenceTemplate = sequenceTemplate;
+                }
+                else if (sequenceTemplate is not null)
                 {
                     coverSequenceTemplate = sequenceTemplate;
                     pairPlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out var patternError);
@@ -2650,7 +2687,12 @@ public sealed class MainForm : Form
             }
             else
             {
-                if (sequenceTemplate is not null)
+                if (overrideSameDocPlan is not null)
+                {
+                    coverSequenceTemplate = sequenceTemplate;
+                    coverPageSequencePlan = overrideSameDocPlan;
+                }
+                else if (sequenceTemplate is not null)
                 {
                     coverSequenceTemplate = sequenceTemplate;
                     coverPageSequencePlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out var sequenceError);
@@ -2786,6 +2828,7 @@ public sealed class MainForm : Form
         }
 
         var progress = new Progress<JobUpdate>(OnJobUpdate);
+        RemainderPrintRequest? reprint = null;
         try
         {
             _engineTask = PrintEngine.RunAsync(tasks, opt, progress, _cts.Token, coverPairJob, coverPageSequencePlan);
@@ -2793,7 +2836,22 @@ public sealed class MainForm : Form
 
             Log($"[完成] 成功 {summary.Ok}，失败 {summary.Failed}，跳过 {summary.Skipped}，用时 {summary.Elapsed.TotalSeconds:F1}s");
             if (summary.Failed > 0)
-                MessageBox.Show($"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            {
+                var remainder = BuildRemainderRequest(summary, items, coverPairJob, coverPageSequencePlan);
+                if (remainder is not null)
+                {
+                    Log($"可补打剩余：{remainder.Description}");
+                    if (MessageBox.Show(this,
+                            $"有 {summary.Failed} 份失败，详情见日志。\r\n\r\n已送出的部分不会重打；可只补打未送出的剩余份数：\r\n{remainder.Description}\r\n\r\n现在补打剩余吗？",
+                            "补打剩余", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                            MessageBoxDefaultButton.Button1) == DialogResult.Yes)
+                        reprint = remainder;
+                }
+                else
+                {
+                    MessageBox.Show(this, $"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
             else if (summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0)
             {
                 // 等本轮所有进度回调（逐文件完成日志）处理完，再自动清空；只清“整份列表都成功打印完”的情况。
@@ -2823,6 +2881,11 @@ public sealed class MainForm : Form
                 _bar.Value = Math.Min(_runTotal, _runDone);
                 _lblProgress.Text = $"{_runDone} / {_runTotal}";
             }
+        }
+        if (reprint is not null)
+        {
+            Log($"开始补打剩余：{reprint.Description}");
+            await StartPrintingAsync(reprint.Items, reprint.DualPlan, reprint.SameDocPlan);
         }
     }
 
