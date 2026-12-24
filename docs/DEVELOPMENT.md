@@ -188,6 +188,12 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 测试：`SettingsTransferTests.cs`（旧 JSON 无版本→当前版本、null 规范化、空/非对象/坏 JSON/更高版本拒绝、导出/导入往返全部关键字段、安装前备份+原子替换+无 tmp 残留、Clone 深拷贝独立性）；总测试 **275** 通过，Debug/Release 0 警告。实际设置文件从无版本迁移到 SchemaVersion=1，目录中产生 `settings.json.v0-20261225-001453.bak`。离屏 STA 冒烟：SettingsForm 560×930 布局完整、外部工具/导入导出按钮可见。真实导入/导出文件对话框由代码路径与 `SettingsTransfer` 单测覆盖，未做真实桌面点击（会话锁定/无人工操作）。
 - 限制/未完成（继续在后续轮）：设置页目前仍为长页未改 TabControl；更多时间/重试参数与按打印机配置档尚未接入；导入需重启；损坏恢复仅兜底默认值不尝试部分修复。
 
+## 设置分页与高级调度（P1b 部分，2026-12-25）
+
+- `SettingsForm` 由 560×930 长页改为 **560×700 三页 TabControl**：`打印与队列`（原队列/卡死/步间隔/顺序模板/外部工具）、`日志 · 更新 · 配置`（日志保留、配置导入导出、目录说明、更新开关）、`高级调度`（新增 4 个参数）。每页用 `TableLayoutPanel` + GroupBox 垂直 AutoSize，TabPage AutoScroll；footer/status/intro 仍在 Tab 外固定。`Group` 控件按页添加，Tab 不再把所有内容一次堆高。截图 `settings-seq-tab1/2/3.png`、`docs/screenshot-settings.png` 为 tab1（576×739）；UiSmoke 断言 Settings client=560×700 且按钮可见。
+- 新增 `AppSettings` + `PrintOptions` 参数：`QueueGraceMs=2500`、`QueuePollMs=250`、`StatusRefreshSec=10`、`UpdateCheckIntervalMin=30`。`WaitDrain(..., graceMs, pollMs)` 用 `Math.Clamp` 后作为空窗宽限/轮询睡眠；全部 11 处调用传 `opt.QueueGraceMs/QueuePollMs`（Word/模板/PDF/表格/分套路径）。MainForm 构造的 `_updateTimer`/`_statusTimer` 初值从配置读取；`OpenSettings` 复制四个新字段、`ApplyTimerIntervals()` 重设定时器 Interval（`Clamp` 5–1440 分 / 3–3600 秒），日志追加 `高级调度：…`。`SettingsForm` Reset/ApplyDialog/属性同步新字段。
+- 测试：`SettingsTransferTests.AdvancedSchedulingDefaults_AndRoundTrip` 检查默认值、`PrintOptions` 默认值、JSON 往返；总测试 **276** 通过，Debug 构建 0 警告。三页截图均正常显示（无截断）；恢复默认会包含新字段默认值。说明：`PrintAttempts`/失败重试次数/300ms 等其余魔数尚未配置化（后续）；**按打印机配置档尚未实现**（下一轮）。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

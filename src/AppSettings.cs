@@ -98,6 +98,18 @@ public sealed class AppSettings
     /// <summary>单份多久没进展就认为 WPS 卡死（秒）。看门狗会重启 WPS 并重试这一份。</summary>
     public int HangSeconds { get; set; } = 120;
 
+    /// <summary>刚送印时打印队列可能尚未出现作业的宽限（毫秒）；WaitDrain 用。默认 2500。</summary>
+    public int QueueGraceMs { get; set; } = 2500;
+
+    /// <summary>等待队列清空时的轮询间隔（毫秒）。默认 250。</summary>
+    public int QueuePollMs { get; set; } = 250;
+
+    /// <summary>前台空闲时自动刷新打印机状态的间隔（秒）。默认 10。</summary>
+    public int StatusRefreshSec { get; set; } = 10;
+
+    /// <summary>运行期间自动检查更新的间隔（分钟）。默认 30。</summary>
+    public int UpdateCheckIntervalMin { get; set; } = 30;
+
     /// <summary>日志保留天数，0 表示不清理。</summary>
     public int LogRetentionDays { get; set; } = 30;
 

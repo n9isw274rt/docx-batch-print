@@ -22,6 +22,7 @@
 - 封皮文件名自动识别新增「报审」关键词（如 `报审资料.docx` 会被认作封皮，可手动「互换」）
 - 外部工具配置化：新增「设置 → 外部工具…」对话框，自动检测并允许覆盖 Word / 表格 COM 后端（默认 WPS 的 `KWPS.Application` / `KET.Application`，未注册时自动回退 Microsoft `Word.Application` / `Excel.Application`；可编辑 ProgID 与进程名）以及 PDF-XChange Editor 路径；显示检测状态，只读注册表/文件、不启动程序；打印引擎的 Word/表格/PDF 后端均接入这些配置（Excel 后端使用 `on NeXX:` 别名格式，尚未在本机实测），外部工具设置随 `settings.json` 保存
 - 设置文件新增 `SchemaVersion`（当前 v1）与旧版迁移：无版本号的旧配置首次加载先备份为 `settings.json.v0-时间.bak` 再迁移写回；损坏/空 JSON 备份为 `settings.json.corrupt-时间.bak` 并用默认设置启动（启动日志记录提示）。「设置 → 日志与配置」新增 `导出全部设置…`（包含设置页未保存的修改、顺序模板与外部工具）与 `导入设置文件…`（校验 JSON、拒绝更高版本、覆盖前备份 `.before-import-时间.bak`、原子替换；导入需重启程序生效）
+- 设置界面改为三页 Tab（打印与队列 / 日志·更新·配置 / 高级调度），窗口从 930 高降到 700；新增高级调度参数并实际接入：队列空窗宽限（`QueueGraceMs`，默认 2500ms，0–10000）、队列轮询（`QueuePollMs`，默认 250ms，50–5000）、状态刷新（`StatusRefreshSec`，默认 10s，3–3600）、更新检查间隔（`UpdateCheckIntervalMin`，默认 30min，5–1440）。队列等待的宽限/轮询与状态、更新定时器不再写死
 
 ## [1.5.0] - 2026-12-21
 
@@ -400,6 +401,5 @@
 - 依赖 WPS Office 的 COM 接口，未安装 WPS 时无法工作
 - 清空他人的打印作业需要管理员权限
 - WPS 弹出模态对话框时（密码保护、损坏文件）会阻塞当前一份，暂无看门狗
-
 
 

@@ -146,4 +146,31 @@ public class SettingsTransferTests
         Assert.Equal("原始名字", source.CoverSequenceTemplates[0].Name);
         Assert.Equal(string.Empty, source.ExternalPdfEditorPath);
     }
+
+    [Fact]
+    public void AdvancedSchedulingDefaults_AndRoundTrip()
+    {
+        var defaults = new AppSettings();
+        Assert.Equal(2500, defaults.QueueGraceMs);
+        Assert.Equal(250, defaults.QueuePollMs);
+        Assert.Equal(10, defaults.StatusRefreshSec);
+        Assert.Equal(30, defaults.UpdateCheckIntervalMin);
+
+        var opt = new PrintOptions("printer", string.Empty, 1, string.Empty, 180, 120);
+        Assert.Equal(2500, opt.QueueGraceMs);
+        Assert.Equal(250, opt.QueuePollMs);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(new AppSettings
+        {
+            QueueGraceMs = 1200,
+            QueuePollMs = 100,
+            StatusRefreshSec = 25,
+            UpdateCheckIntervalMin = 60,
+        });
+        var loaded = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(json)!;
+        Assert.Equal(1200, loaded.QueueGraceMs);
+        Assert.Equal(100, loaded.QueuePollMs);
+        Assert.Equal(25, loaded.StatusRefreshSec);
+        Assert.Equal(60, loaded.UpdateCheckIntervalMin);
+    }
 }

@@ -20,6 +20,8 @@ public sealed record PrintOptions(
     int IntervalSec = 0,
     int CoverPairStepIntervalMs = 1000,
     bool CoverPairWaitDrainEachStep = true,
+    int QueueGraceMs = 2500,
+    int QueuePollMs = 250,
     string WordProgId = "",
     string WordProcessName = "",
     string SpreadsheetProgId = "",
@@ -279,7 +281,7 @@ public static class PrintEngine
                     {
                         if (opt.CoverPairWaitDrainEachStep)
                         {
-                            var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                            var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                             if (ct.IsCancellationRequested) { interrupted = "stop"; break; }
                             if (!drainedThis) { interrupted = "drain"; break; }
                         }
@@ -310,7 +312,7 @@ public static class PrintEngine
                     {
                         detail = $"双文件分套中断：已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份";
                         if (!string.IsNullOrEmpty(pairError)) detail += "；错误：" + pairError;
-                        var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                        var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                         if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                         detail += "（请检查打印机/队列后手动补打剩余份数）";
                     }
@@ -327,7 +329,7 @@ public static class PrintEngine
                     return new PrintSummary(ok, failed, skipped, total.Elapsed);
                 }
 
-                var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                var drained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                 if (ct.IsCancellationRequested)
                 {
                     failed += 2;
@@ -560,7 +562,7 @@ public static class PrintEngine
                         {
                             if (opt.CoverPairWaitDrainEachStep)
                             {
-                                var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                                var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                                 if (ct.IsCancellationRequested) { seqInterrupted = "stop"; break; }
                                 if (!drainedThis) { seqInterrupted = "drain"; break; }
                             }
@@ -587,7 +589,7 @@ public static class PrintEngine
                         {
                             detail = $"同文档顺序模板中断：已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份";
                             if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
-                            var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                            var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                             if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                             detail += "（请检查打印机/队列后手动补打剩余份数）";
                         }
@@ -604,7 +606,7 @@ public static class PrintEngine
                         continue;
                     }
 
-                    var seqDrained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                    var seqDrained = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                     if (ct.IsCancellationRequested)
                     {
                         failed++;
@@ -690,7 +692,7 @@ public static class PrintEngine
 
                     if (paced)
                     {
-                        var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                        var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                         if (!drainedThis)
                         {
                             drainTimedOut = true;
@@ -715,7 +717,7 @@ public static class PrintEngine
                 }
 
                 // 已送出的段仍需等队列排空，保持与下一行串行；设了间隔时每段后面已经等过队列。
-                var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog);
+                var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
 
                 if (submitted == plan.Segments.Count)
                 {
@@ -833,7 +835,7 @@ public static class PrintEngine
 
                 if (paced)
                 {
-                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog);
+                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
                     if (!drainedThis)
                     {
                         drainTimedOut = true;
@@ -853,7 +855,7 @@ public static class PrintEngine
                     ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
                     : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
 
-            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog);
+            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
             if (submitted == jobCount)
                 return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
                     drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
@@ -1023,7 +1025,7 @@ public static class PrintEngine
 
                 if (paced)
                 {
-                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd);
+                    var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd, opt.QueueGraceMs, opt.QueuePollMs);
                     if (!drainedThis)
                     {
                         drainTimedOut = true;
@@ -1043,7 +1045,7 @@ public static class PrintEngine
                     ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
                     : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
 
-            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd);
+            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd, opt.QueueGraceMs, opt.QueuePollMs);
             if (submitted == worksheetJobs.Count)
                 return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
                     drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
@@ -1189,8 +1191,11 @@ public static class PrintEngine
     /// 等待期间持续给看门狗心跳——等队列不是 COM 卡死，不能被误杀。
     /// 注意：等的是本机整台打印机队列（含其他人的作业）；共享打印机/他机作业的边界见 README。
     /// </summary>
-    private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog)
+    private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog,
+        int graceMs = 2500, int pollMs = 250)
     {
+        var grace = Math.Clamp(graceMs, 0, 30000);
+        var poll = Math.Clamp(pollMs, 50, 5000);
         var sw = Stopwatch.StartNew();
         var sawJob = false;
 
@@ -1202,13 +1207,13 @@ public static class PrintEngine
             var jobs = Spooler.GetJobs(printer);
             if (jobs is not null && jobs.Count == 0)
             {
-                if (sawJob || sw.Elapsed.TotalSeconds >= 2.5) return true;
-                Thread.Sleep(150);
+                if (sawJob || sw.ElapsedMilliseconds >= grace) return true;
+                Thread.Sleep(Math.Min(150, poll));
                 continue;
             }
 
             if (jobs is { Count: > 0 }) sawJob = true;
-            Thread.Sleep(250);
+            Thread.Sleep(poll);
         }
         return false;
     }

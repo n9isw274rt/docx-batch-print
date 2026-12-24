@@ -6,6 +6,10 @@ public sealed class SettingsForm : Form
     private readonly NumericUpDown _hang;
     private readonly NumericUpDown _pairIntervalMs;
     private readonly CheckBox _pairWaitDrain;
+    private readonly NumericUpDown _queueGraceMs;
+    private readonly NumericUpDown _queuePollMs;
+    private readonly NumericUpDown _statusRefreshSec;
+    private readonly NumericUpDown _updateIntervalMin;
     private readonly NumericUpDown _logDays;
     private readonly CheckBox _autoCheck;
     private readonly CheckBox _autoInstall;
@@ -27,7 +31,7 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 930);
+        ClientSize = new Size(560, 700);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
@@ -35,6 +39,14 @@ public sealed class SettingsForm : Form
         _hang.AccessibleName = "WPS 卡死判定（秒）";
         _pairIntervalMs = Number(cfg.CoverPairStepIntervalMs, 0, 60000, 100);
         _pairIntervalMs.AccessibleName = "顺序模板每步间隔（毫秒）";
+        _queueGraceMs = Number(cfg.QueueGraceMs, 0, 10000, 100);
+        _queueGraceMs.AccessibleName = "队列空窗宽限（毫秒）";
+        _queuePollMs = Number(cfg.QueuePollMs, 50, 5000, 50);
+        _queuePollMs.AccessibleName = "队列轮询（毫秒）";
+        _statusRefreshSec = Number(cfg.StatusRefreshSec, 3, 3600, 1);
+        _statusRefreshSec.AccessibleName = "打印机状态刷新（秒）";
+        _updateIntervalMin = Number(cfg.UpdateCheckIntervalMin, 5, 1440, 1);
+        _updateIntervalMin.AccessibleName = "更新检查间隔（分钟）";
         _pairWaitDrain = new CheckBox
         {
             Text = "顺序模板每步先等队列清空",
@@ -109,19 +121,103 @@ public sealed class SettingsForm : Form
         transferFlow.Controls.Add(exportSettingsButton);
         transferFlow.Controls.Add(importSettingsButton);
 
+        TabPage MakePage(string title, params Control[] groups)
+        {
+            var page = new TabPage(title)
+            {
+                AutoScroll = true,
+                BackColor = SystemColors.Control,
+                Padding = new Padding(6, 4, 6, 4),
+            };
+            var host = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                Margin = new Padding(0),
+                Padding = new Padding(0),
+            };
+            host.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            foreach (var group in groups)
+            {
+                host.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                host.Controls.Add(group);
+            }
+            page.Controls.Add(host);
+            return page;
+        }
+
+        var printGroup = Group("打印与队列", new (string Label, Control Control, string Hint)[]
+        {
+            ("队列等待超时（秒）", _timeout,
+                "每份送出后等待本机打印队列清空的最长时间；超时会提示并继续下一份。默认 180 秒。"),
+            ("WPS 卡死判定（秒）", _hang,
+                "单份多久没有进展就判定 WPS 卡死；会重启自己启动的 WPS 并重试当前这份。默认 120 秒。"),
+            ("顺序模板每步间隔（毫秒）", _pairIntervalMs,
+                "「封面/内容分打」选用顺序模板时（同一文档或两个文件）：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
+            ("", _pairWaitDrain,
+                "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。同一文档与两个文件通用。"),
+            ("顺序模板", sequenceButton,
+                "管理「封面/内容分打」的可选输出顺序（同一文档或两个文件通用）；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。同一文档时皮=第 1 页、内=第 2 页起；两个文件时皮=封皮文件、内=内容文件。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
+            ("外部工具", externalToolsButton,
+                "自动检测并覆盖 Word / 表格的 COM ProgID、进程名，以及 PDF-XChange Editor 路径；点按钮打开检测与编辑对话框，里面的修改需回本页点「确定」才保存。"),
+        });
+
+        var logConfigGroup = Group("日志与配置", new (string Label, Control Control, string Hint)[]
+        {
+            ("日志保留（天）", _logDays,
+                "0 表示永不清理；启动和保存设置时会清理过期日志。默认 30 天。"),
+            ("配置导入导出", transferFlow,
+                "导出包含全部设置，并带上本页尚未保存的修改；导入会先校验 JSON、备份当前 settings.json，再原子替换为新设置，需重启程序后生效。"),
+            ("", new Label
+            {
+                AutoSize = true,
+                MaximumSize = new Size(480, 0),
+                ForeColor = SystemColors.GrayText,
+                Text = $"配置与日志保存在 {AppSettings.DataDir}；可用左下角链接打开。",
+                Margin = new Padding(0, 0, 0, 6),
+            }, ""),
+        });
+
+        var updateGroup = Group("更新", new (string Label, Control Control, string Hint)[]
+        {
+            ("", _autoCheck, "运行期间按「高级调度 → 更新检查间隔」复查；手动检查随时可用。默认开启。"),
+            ("", _autoInstall, "只准备安装包，安装前仍会在弹窗中确认；关闭自动检查时此项不生效。默认开启。"),
+        });
+
+        var advancedGroup = Group("高级调度（通常不用改）", new (string Label, Control Control, string Hint)[]
+        {
+            ("队列空窗宽限（毫秒）", _queueGraceMs,
+                "刚送印时打印队列可能还没出现作业；在这段宽限内看不到作业时先等一下再判定为空。默认 2500；0–10000，步进 100。"),
+            ("队列轮询（毫秒）", _queuePollMs,
+                "等待队列清空时的轮询间隔。默认 250；50–5000，步进 50；越小越灵敏、CPU 略高。"),
+            ("状态刷新（秒）", _statusRefreshSec,
+                "前台空闲时自动刷新打印机状态的间隔。默认 10 秒；3–3600。"),
+            ("更新检查间隔（分钟）", _updateIntervalMin,
+                "运行期间自动检查更新的间隔（启动时仍会检查一次）。默认 30 分钟；5–1440。"),
+        });
+
+        var tabs = new TabControl
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            Padding = new Point(10, 5),
+        };
+        tabs.TabPages.Add(MakePage("打印与队列", printGroup));
+        tabs.TabPages.Add(MakePage("日志 · 更新 · 配置", logConfigGroup, updateGroup));
+        tabs.TabPages.Add(MakePage("高级调度", advancedGroup));
+
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 7,
-            Padding = new Padding(12, 10, 12, 10),
+            RowCount = 4,
+            Padding = new Padding(12, 8, 12, 10),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // intro
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 打印与队列
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 日志与配置
-        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // 更新
-        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // spacer
+        root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));   // tabs
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // status
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));        // footer
 
@@ -129,9 +225,9 @@ public sealed class SettingsForm : Form
         {
             AutoSize = true,
             MaximumSize = new Size(520, 0),
-            Text = "修改后点「确定」保存并立即生效，无需重启；「恢复默认」只重置本页选项，不会自动保存。",
+            Text = "修改后点「确定」保存并立即生效，无需重启；「恢复默认」只重置字段，不会自动保存。导入设置文件后需重启。",
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 6),
         };
 
         _status = new Label
@@ -146,43 +242,7 @@ public sealed class SettingsForm : Form
         };
 
         root.Controls.Add(intro, 0, 0);
-        root.Controls.Add(Group("打印与队列", new (string Label, Control Control, string Hint)[]
-        {
-            ("队列等待超时（秒）", _timeout,
-                "每份送出后等待本机打印队列清空的最长时间；超时会提示并继续下一份。默认 180 秒。"),
-            ("WPS 卡死判定（秒）", _hang,
-                "单份多久没有进展就判定 WPS 卡死；会重启自己启动的 WPS 并重试当前这份。默认 120 秒。"),
-            ("顺序模板每步间隔（毫秒）", _pairIntervalMs,
-                "「封面/内容分打」选用顺序模板时（同一文档或两个文件）：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
-            ("", _pairWaitDrain,
-                "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。同一文档与两个文件通用。"),
-            ("顺序模板", sequenceButton,
-                "管理「封面/内容分打」的可选输出顺序（同一文档或两个文件通用）；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。同一文档时皮=第 1 页、内=第 2 页起；两个文件时皮=封皮文件、内=内容文件。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
-            ("外部工具", externalToolsButton,
-                "自动检测并覆盖 Word / 表格的 COM ProgID、进程名，以及 PDF-XChange Editor 路径；点按钮打开检测与编辑对话框，里面的修改需回本页点「确定」才保存。"),
-        }), 0, 1);
-
-        root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]
-        {
-            ("日志保留（天）", _logDays,
-                "0 表示永不清理；启动和保存设置时会清理过期日志。默认 30 天。"),
-            ("配置导入导出", transferFlow,
-                "导出包含全部设置，并带上本页尚未保存的修改；导入会先校验 JSON、备份当前 settings.json，再原子替换为新设置，需重启程序后生效。"),
-            ("", new Label
-            {
-                AutoSize = true,
-                MaximumSize = new Size(480, 0),
-                ForeColor = SystemColors.GrayText,
-                Text = $"配置与日志保存在 {AppSettings.DataDir}；可用左下角链接打开。",
-                Margin = new Padding(0, 0, 0, 6),
-            }, ""),
-        }), 0, 2);
-
-        root.Controls.Add(Group("更新", new (string Label, Control Control, string Hint)[]
-        {
-            ("", _autoCheck, "运行期间每 30 分钟复查；手动检查随时可用。默认开启。"),
-            ("", _autoInstall, "只准备安装包，安装前仍会在弹窗中确认；关闭自动检查时此项不生效。默认开启。"),
-        }), 0, 3);
+        root.Controls.Add(tabs, 0, 1);
 
         // 底部：左边链接与恢复默认，右边取消/确定
         var footer = new TableLayoutPanel
@@ -244,8 +304,8 @@ public sealed class SettingsForm : Form
 
         footer.Controls.Add(footerLeft, 0, 0);
         footer.Controls.Add(buttons, 1, 0);
-        root.Controls.Add(_status, 0, 5);
-        root.Controls.Add(footer, 0, 6);
+        root.Controls.Add(_status, 0, 2);
+        root.Controls.Add(footer, 0, 3);
 
         Controls.Add(root);
         AcceptButton = ok;
@@ -357,6 +417,10 @@ public sealed class SettingsForm : Form
         _hang.Value = d.HangSeconds;
         _pairIntervalMs.Value = d.CoverPairStepIntervalMs;
         _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
+        _queueGraceMs.Value = d.QueueGraceMs;
+        _queuePollMs.Value = d.QueuePollMs;
+        _statusRefreshSec.Value = d.StatusRefreshSec;
+        _updateIntervalMin.Value = d.UpdateCheckIntervalMin;
         _sequenceTemplates.Clear();
         _sequenceTemplates.AddRange(CloneTemplates(d.CoverSequenceTemplates));
         _externalTools = ExternalToolSettings.From(d);
@@ -399,6 +463,10 @@ public sealed class SettingsForm : Form
         target.HangSeconds = (int)_hang.Value;
         target.CoverPairStepIntervalMs = (int)_pairIntervalMs.Value;
         target.CoverPairWaitDrainEachStep = _pairWaitDrain.Checked;
+        target.QueueGraceMs = (int)_queueGraceMs.Value;
+        target.QueuePollMs = (int)_queuePollMs.Value;
+        target.StatusRefreshSec = (int)_statusRefreshSec.Value;
+        target.UpdateCheckIntervalMin = (int)_updateIntervalMin.Value;
         target.CoverSequenceTemplates = CloneTemplates(_sequenceTemplates);
         _externalTools.ApplyTo(target);
         target.LogRetentionDays = (int)_logDays.Value;
@@ -484,6 +552,10 @@ public sealed class SettingsForm : Form
     public int HangSeconds => (int)_hang.Value;
     public int CoverPairStepIntervalMs => (int)_pairIntervalMs.Value;
     public bool CoverPairWaitDrainEachStep => _pairWaitDrain.Checked;
+    public int QueueGraceMs => (int)_queueGraceMs.Value;
+    public int QueuePollMs => (int)_queuePollMs.Value;
+    public int StatusRefreshSec => (int)_statusRefreshSec.Value;
+    public int UpdateCheckIntervalMin => (int)_updateIntervalMin.Value;
     public List<CoverSequenceTemplate> CoverSequenceTemplates => CloneTemplates(_sequenceTemplates);
     public ExternalToolSettings ExternalToolsSettings => _externalTools;
     public int LogRetentionDays => (int)_logDays.Value;

@@ -103,9 +103,9 @@ public sealed class MainForm : Form
         RestoreWindow();
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)!; } catch { }
 
-        _updateTimer = new System.Windows.Forms.Timer { Interval = 30 * 60 * 1000 };
+        _updateTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.UpdateCheckIntervalMin, 5, 1440) * 60 * 1000 };
         _updateTimer.Tick += (_, _) => { if (!_running) _ = CheckForUpdatesAsync(); };
-        _statusTimer = new System.Windows.Forms.Timer { Interval = 10 * 1000 };
+        _statusTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000 };
         _statusTimer.Tick += (_, _) => { if (!_running) _ = RefreshSelectedStatusAsync(showProgress: false); };
 
         Shown += (_, _) => BeginInvoke(new Action(() =>
@@ -2413,6 +2413,10 @@ public sealed class MainForm : Form
         _cfg.HangSeconds = dlg.HangSeconds;
         _cfg.CoverPairStepIntervalMs = dlg.CoverPairStepIntervalMs;
         _cfg.CoverPairWaitDrainEachStep = dlg.CoverPairWaitDrainEachStep;
+        _cfg.QueueGraceMs = dlg.QueueGraceMs;
+        _cfg.QueuePollMs = dlg.QueuePollMs;
+        _cfg.StatusRefreshSec = dlg.StatusRefreshSec;
+        _cfg.UpdateCheckIntervalMin = dlg.UpdateCheckIntervalMin;
         _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
         dlg.ExternalToolsSettings.ApplyTo(_cfg);
         NormalizeCoverSequenceState();
@@ -2420,6 +2424,7 @@ public sealed class MainForm : Form
         _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
         _cfg.AutoInstallUpdate = dlg.AutoInstallUpdate;
         _cfg.Save();
+        ApplyTimerIntervals();
         CleanupOldLogs();
         RefreshCoverFileUi();
 
@@ -2434,6 +2439,15 @@ public sealed class MainForm : Form
         var sheetProbe = ExternalTools.ProbeSpreadsheet(externalSettings);
         var pdfProbe = ExternalTools.ProbePdf(externalSettings);
         Log($"外部工具：Word {(wordProbe.Available ? wordProbe.Effective : wordProbe.Effective + "（不可用）")}，表格 {(sheetProbe.Available ? sheetProbe.Effective : sheetProbe.Effective + "（不可用）")}，PDF {(pdfProbe.Available ? pdfProbe.Effective : pdfProbe.Effective + "（不可用）")}。");
+        Log($"高级调度：队列空窗宽限 {_cfg.QueueGraceMs}ms，队列轮询 {_cfg.QueuePollMs}ms，状态刷新 {_cfg.StatusRefreshSec}s，更新检查 {_cfg.UpdateCheckIntervalMin}min。");
+    }
+
+    private void ApplyTimerIntervals()
+    {
+        if (_updateTimer is not null)
+            _updateTimer.Interval = Math.Clamp(_cfg.UpdateCheckIntervalMin, 5, 1440) * 60 * 1000;
+        if (_statusTimer is not null)
+            _statusTimer.Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000;
     }
 
     /// <summary>
@@ -2701,6 +2715,7 @@ public sealed class MainForm : Form
         var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText,
             _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec,
             _cfg.CoverPairStepIntervalMs, _cfg.CoverPairWaitDrainEachStep,
+            _cfg.QueueGraceMs, _cfg.QueuePollMs,
             _cfg.ExternalWordProgId, _cfg.ExternalWordProcessName,
             _cfg.ExternalSpreadsheetProgId, _cfg.ExternalSpreadsheetProcessName,
             _cfg.ExternalPdfEditorPath);
