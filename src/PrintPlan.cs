@@ -418,6 +418,109 @@ public static class CoverFilePairer
             basis);
     }
 
+    /// <summary>
+    /// 批量配对：优先按「去掉封皮/内容关键词后的共同文件名」配对（如 项目A-封皮/项目A-内容）；
+    /// 无任何关键词时按列表相邻两两配对；有等量关键词时按封皮列表与内容列表顺序配对。
+    /// swapped=true 会把每对角色整体反转（现有「互换」仅供单对，批量默认 false）。
+    /// </summary>
+    public static IReadOnlyList<CoverFilePair>? PairMany(IReadOnlyList<string> paths, bool swapped, out string? error)
+    {
+        error = null;
+        if (paths is null || paths.Count == 0 || paths.Count % 2 != 0)
+        {
+            error = "批量配对需要偶数个 Word 文档（至少 1 对封皮 + 内容）。";
+            return null;
+        }
+        if (paths.Any(p => string.IsNullOrWhiteSpace(p)))
+        {
+            error = "列表里有空路径，无法配对。";
+            return null;
+        }
+        if (paths.Select(p => p.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Count)
+        {
+            error = "列表里有重复文件，无法配对。";
+            return null;
+        }
+
+        var half = paths.Count / 2;
+        var roles = new int[paths.Count];
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var cover = IsCoverFileName(paths[i]);
+            var content = IsContentFileName(paths[i]);
+            roles[i] = cover && !content ? 1 : content && !cover ? 2 : 0;
+        }
+        var coverCount = roles.Count(r => r == 1);
+        var contentCount = roles.Count(r => r == 2);
+
+        var result = new List<CoverFilePair>();
+        if (coverCount == 0 && contentCount == 0)
+        {
+            for (var i = 0; i < paths.Count; i += 2)
+            {
+                var pair = Pair(paths[i], paths[i + 1], swapped);
+                if (pair is null) { error = "无法按列表顺序配对相邻文件。"; return null; }
+                result.Add(pair);
+            }
+            return result;
+        }
+        if (coverCount != half || contentCount != half)
+        {
+            error = $"无法批量配对：识别出封皮 {coverCount} 个、内容 {contentCount} 个（共 {paths.Count} 个）。请把文件命名为“项目名-封皮.docx / 项目名-内容.docx”并保持数量相等，或分批打印。";
+            return null;
+        }
+
+        var keys = paths.Select(FileBaseKey).ToArray();
+        var groupsUsable = keys.All(k => k.Length > 0);
+        if (groupsUsable)
+        {
+            foreach (var group in paths.Select((p, i) => (Path: p, Index: i, Key: keys[i])).GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var covers = group.Where(x => roles[x.Index] == 1).OrderBy(x => x.Index).ToList();
+                var contents = group.Where(x => roles[x.Index] == 2).OrderBy(x => x.Index).ToList();
+                if (covers.Count != contents.Count) { groupsUsable = false; break; }
+            }
+        }
+        if (groupsUsable)
+        {
+            var byKey = paths.Select((p, i) => (Path: p, Index: i, Key: keys[i], Role: roles[i])).ToList();
+            foreach (var group in byKey.GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var covers = group.Where(x => x.Role == 1).OrderBy(x => x.Index).ToList();
+                var contents = group.Where(x => x.Role == 2).OrderBy(x => x.Index).ToList();
+                for (var j = 0; j < covers.Count; j++)
+                {
+                    var coverPath = covers[j].Path;
+                    var contentPath = contents[j].Path;
+                    result.Add(swapped
+                        ? new CoverFilePair(contentPath, coverPath, "批量按前缀配对（已互换）")
+                        : new CoverFilePair(coverPath, contentPath, "批量按前缀配对"));
+                }
+            }
+            // 按封皮在列表里的出现顺序输出，保持用户拖入顺序可预期。
+            var order = paths.Select((p, i) => (p, i)).ToDictionary(x => x.p, x => x.i, StringComparer.OrdinalIgnoreCase);
+            return result.OrderBy(p => order[p.CoverPath]).ToList();
+        }
+
+        var orderedCovers = paths.Where((p, i) => roles[i] == 1).ToList();
+        var orderedContents = paths.Where((p, i) => roles[i] == 2).ToList();
+        for (var i = 0; i < orderedCovers.Count; i++)
+        {
+            result.Add(swapped
+                ? new CoverFilePair(orderedContents[i], orderedCovers[i], "批量按顺序配对（已互换）")
+                : new CoverFilePair(orderedCovers[i], orderedContents[i], "批量按顺序配对"));
+        }
+        return result;
+    }
+
+    private static string FileBaseKey(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path ?? string.Empty);
+        foreach (var key in CoverKeywords.Concat(ContentKeywords).OrderByDescending(k => k.Length))
+            name = name.Replace(key, string.Empty, StringComparison.OrdinalIgnoreCase);
+        return new string(name.Where(char.IsLetterOrDigit).ToArray());
+    }
+
     private static bool ContainsAny(string text, string[] keys) =>
         keys.Any(k => text.Contains(k, StringComparison.OrdinalIgnoreCase));
 }

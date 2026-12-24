@@ -40,6 +40,8 @@ public sealed class MainForm : Form
     private PrintRule? _runRule;
     private CoverPairJob? _runCoverPair;
     private CoverPairPlan? _runCoverPageSequence;
+    private bool _batchRunning;
+    private bool _lastRunAllOk;
     private string _runDailyNote = string.Empty;
     private bool _runHadWarnings;
     private bool _dualSwap;
@@ -1166,11 +1168,12 @@ public sealed class MainForm : Form
 
     private bool CanPairDualCover()
     {
-        if (_list is null || _list.Items.Count != 2) return false;
-        var first = (string)_list.Items[0].Tag!;
-        var second = (string)_list.Items[1].Tag!;
-        return PrintFileKinds.IsWord(first) && PrintFileKinds.IsWord(second) &&
-               CoverFilePairer.Pair(first, second, _dualSwap) is not null;
+        if (_list is null || _list.Items.Count < 2) return false;
+        var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        if (!paths.All(PrintFileKinds.IsWord)) return false;
+        return paths.Count == 2
+            ? CoverFilePairer.Pair(paths[0], paths[1], _dualSwap) is not null
+            : paths.Count % 2 == 0 && CoverFilePairer.PairMany(paths, false, out _) is not null;
     }
 
     /// <summary>
@@ -1196,30 +1199,44 @@ public sealed class MainForm : Form
             control.Visible = !customActive;
         if (!dualActive || _list.Items.Count != 2) _dualSwap = false;
         var canPair = dualActive && CanPairDualCover();
-        CoverFilePair? pair = null;
+        var roles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (canPair)
-            pair = CoverFilePairer.Pair((string)_list.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
+        {
+            if (_list.Items.Count == 2)
+            {
+                var pair = CoverFilePairer.Pair((string)_list.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
+                if (pair is not null)
+                {
+                    roles[pair.CoverPath] = "封皮";
+                    roles[pair.ContentPath] = "内容";
+                }
+            }
+            else
+            {
+                var pairs = CoverFilePairer.PairMany(_list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList(), false, out _);
+                if (pairs is not null)
+                    foreach (var p in pairs)
+                    {
+                        roles[p.CoverPath] = "封皮";
+                        roles[p.ContentPath] = "内容";
+                    }
+            }
+        }
 
         foreach (ListViewItem item in _list.Items)
         {
             var path = (string)item.Tag!;
             item.Text = Path.GetFileName(path);
         }
-        if (pair is not null)
+        foreach (ListViewItem item in _list.Items)
         {
-            foreach (ListViewItem item in _list.Items)
-            {
-                var path = (string)item.Tag!;
-                if (string.Equals(path, pair.CoverPath, StringComparison.OrdinalIgnoreCase))
-                    item.Text = "封皮｜" + Path.GetFileName(path);
-                else if (string.Equals(path, pair.ContentPath, StringComparison.OrdinalIgnoreCase))
-                    item.Text = "内容｜" + Path.GetFileName(path);
-            }
+            var path = (string)item.Tag!;
+            if (roles.TryGetValue(path, out var role)) item.Text = role + "｜" + Path.GetFileName(path);
         }
         if (_btnSwapCover is not null)
         {
             _btnSwapCover.Visible = dualActive;
-            _btnSwapCover.Enabled = dualActive && canPair && !_running;
+            _btnSwapCover.Enabled = dualActive && canPair && _list.Items.Count == 2 && !_running;
         }
         UpdateModeHint();
     }
@@ -1272,8 +1289,19 @@ public sealed class MainForm : Form
                     return "无法配对封皮/内容：请放入两个不同的 Word 文档。";
             }
             if (customPlan is not null)
-                return $"已选顺序模板「{CoverSequenceDisplayName(template)}」（{CoverSequenceParser.DescribeSteps(customPlan.Steps)}）；列表需放 1 个封皮 + 1 个内容（均为 docx/doc）；仅单面打印。";
-            return "两个文件：列表放 1 个封皮 + 1 个内容（均为 docx/doc）；文件名带「封皮」「报验」「报审」「封面」的自动认作封皮；仅单面打印。";
+                return $"已选顺序模板「{CoverSequenceDisplayName(template)}」（{CoverSequenceParser.DescribeSteps(customPlan.Steps)}）；列表需放 1 个封皮 + 1 个内容，或成对的多对文档（当前 {_list!.Items.Count} 个，均为 docx/doc）；仅单面打印。";
+            return $"两个文件：列表放 1 个封皮 + 1 个内容（均为 docx/doc），也可放多对（如 项目A-封皮.docx + 项目A-内容.docx…，当前 {_list!.Items.Count} 个）；文件名带「封皮」「报验」「报审」「封面」的自动认作封皮；仅单面打印。";
+        }
+
+        if (_list!.Items.Count > 2)
+        {
+            var pairs = CoverFilePairer.PairMany(_list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList(), false, out _);
+            if (pairs is null) return "无法自动配成多对封皮/内容，请检查文件名或分批打印。";
+            if (customPlan is not null)
+                return $"批量已配 {pairs.Count} 对（{_list.Items.Count} 个文件）；每对顺序：{CoverSequenceParser.DescribeSteps(customPlan.Steps)}；请使用单面打印。";
+            var batchCover = _numCoverCopies is null ? 0 : (int)_numCoverCopies.Value;
+            var batchContent = _numContentCopies is null ? 0 : (int)_numContentCopies.Value;
+            return $"批量已配 {pairs.Count} 对（{_list.Items.Count} 个文件）；每对：封皮 {batchCover} 份、内容 {batchContent} 份；请使用单面打印。";
         }
 
         var pair = CoverFilePairer.Pair((string)_list!.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
@@ -2556,7 +2584,7 @@ public sealed class MainForm : Form
     // ------------------------------------------------------------------ 打印
 
     private sealed record RemainderPrintRequest(IReadOnlyList<ListViewItem> Items, CoverPairPlan? DualPlan,
-        CoverPairPlan? SameDocPlan, string Description);
+        CoverPairPlan? SameDocPlan, string Description, CoverFilePair? FilePair = null);
 
     /// <summary>只对顺序模板路径：根据引擎报告的已送出份数，计算从首个未完成步骤开始的剩余计划。</summary>
     private static RemainderPrintRequest? BuildRemainderRequest(PrintSummary summary, IReadOnlyList<ListViewItem> runItems,
@@ -2572,7 +2600,8 @@ public sealed class MainForm : Form
                 .OrderBy(i => i.Index).ToList();
             if (picked.Count != 2) return null;
             var description = $"还差 封皮 {remainder.CoverCopies} 份、内容 {remainder.ContentCopies} 份：{CoverSequenceParser.DescribeSteps(remainder.Steps)}";
-            return new RemainderPrintRequest(picked, remainder, null, description);
+            return new RemainderPrintRequest(picked, remainder, null, description,
+                new CoverFilePair(pair.CoverPath, pair.ContentPath, "补打剩余"));
         }
         if (sameDocPlan is not null && summary.PartialTaskIndex is int index)
         {
@@ -2587,9 +2616,12 @@ public sealed class MainForm : Form
     }
 
     private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset,
-        CoverPairPlan? overridePairPlan = null, CoverPairPlan? overrideSameDocPlan = null)
+        CoverPairPlan? overridePairPlan = null, CoverPairPlan? overrideSameDocPlan = null,
+        CoverFilePair? overrideFilePair = null)
     {
         if (_running) return;
+        if (_batchRunning && overrideFilePair is null) return;
+        _lastRunAllOk = false;
 
         var items = subset is { Count: > 0 }
             ? subset.ToList()
@@ -2598,6 +2630,12 @@ public sealed class MainForm : Form
 
         var printer = Selected;
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+        if (overrideFilePair is null && overridePairPlan is null && overrideSameDocPlan is null &&
+            items.Count > 2 && SelectedModeIndex == 1 && CoverSourceIndex == 1)
+        {
+            await StartBatchCoverPairAsync(items);
+            return;
+        }
 
         PrintRule? rule = null;
         CoverPairJob? coverPairJob = null;
@@ -2635,13 +2673,13 @@ public sealed class MainForm : Form
                 if (items.Count != 2)
                 {
                     MessageBox.Show(
-                        $"「封面/内容分打」选择「两个文件」时，需要恰好 2 个 Word 文档：1 个封皮 + 1 个内容（当前 {items.Count} 个）。\r\n请移除多余文件或分批打印。",
+                        $"「封面/内容分打」选择「两个文件」时，需要 1 对（2 个）或成对的多个 Word 文档（当前 {items.Count} 个，不能是奇数/单个）。\r\n多对会按文件名自动配对；请检查列表或分批打印。",
                         "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 var firstPath = (string)items[0].Tag!;
                 var secondPath = (string)items[1].Tag!;
-                var pair = CoverFilePairer.Pair(firstPath, secondPath, _dualSwap);
+                var pair = overrideFilePair ?? CoverFilePairer.Pair(firstPath, secondPath, _dualSwap);
                 if (pair is null)
                 {
                     MessageBox.Show("无法把这两个文件配成「封皮 + 内容」，请使用两个不同的 Word 文档。",
@@ -2829,12 +2867,14 @@ public sealed class MainForm : Form
 
         var progress = new Progress<JobUpdate>(OnJobUpdate);
         RemainderPrintRequest? reprint = null;
+        var thisRunAllOk = false;
         try
         {
             _engineTask = PrintEngine.RunAsync(tasks, opt, progress, _cts.Token, coverPairJob, coverPageSequencePlan);
             var summary = await _engineTask;
 
             Log($"[完成] 成功 {summary.Ok}，失败 {summary.Failed}，跳过 {summary.Skipped}，用时 {summary.Elapsed.TotalSeconds:F1}s");
+            thisRunAllOk = summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0 && !_runHadWarnings;
             if (summary.Failed > 0)
             {
                 var remainder = BuildRemainderRequest(summary, items, coverPairJob, coverPageSequencePlan);
@@ -2885,7 +2925,11 @@ public sealed class MainForm : Form
         if (reprint is not null)
         {
             Log($"开始补打剩余：{reprint.Description}");
-            await StartPrintingAsync(reprint.Items, reprint.DualPlan, reprint.SameDocPlan);
+            await StartPrintingAsync(reprint.Items, reprint.DualPlan, reprint.SameDocPlan, reprint.FilePair);
+        }
+        else
+        {
+            _lastRunAllOk = thisRunAllOk;
         }
     }
 
@@ -2894,6 +2938,74 @@ public sealed class MainForm : Form
         if (_running) return;
         if (_list.SelectedItems.Count == 0) { Log("先选中要打印的行（Ctrl/Shift 可多选）。"); return; }
         _ = StartPrintingAsync(_list.SelectedItems.Cast<ListViewItem>().ToList());
+    }
+
+    /// <summary>双文件模式下列表超过 2 个且为偶数时，先自动配成多对，再逐对复用单对打印流程。</summary>
+    private async Task StartBatchCoverPairAsync(IReadOnlyList<ListViewItem> allItems)
+    {
+        var items = allItems.ToList();
+        var paths = items.Select(i => (string)i.Tag!).ToList();
+        var pairs = CoverFilePairer.PairMany(paths, swapped: false, out var error);
+        if (pairs is null || pairs.Count == 0)
+        {
+            MessageBox.Show(this, error ?? "无法自动配对封皮和内容。", "批量配对", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var sample = string.Join("；", pairs.Take(5).Select(p => $"{Path.GetFileName(p.CoverPath)} + {Path.GetFileName(p.ContentPath)}"));
+        var more = pairs.Count > 5 ? $" …（共 {pairs.Count} 对）" : string.Empty;
+        if (MessageBox.Show(this,
+                $"已按文件名自动配成 {pairs.Count} 对（每对按顺序打印）：\r\n{sample}{more}\r\n\r\n使用当前模式、份数/顺序模板与打印机开始批量打印吗？",
+                "批量配对", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1) != DialogResult.Yes)
+            return;
+        Log($"批量配对：{pairs.Count} 对 → {string.Join("；", pairs.Select(p => $"{Path.GetFileName(p.CoverPath)} + {Path.GetFileName(p.ContentPath)}"))}");
+        _batchRunning = true;
+        var failedAt = -1;
+        try
+        {
+            for (var pi = 0; pi < pairs.Count; pi++)
+            {
+                var pair = pairs[pi];
+                var coverItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.CoverPath, StringComparison.OrdinalIgnoreCase));
+                var contentItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.ContentPath, StringComparison.OrdinalIgnoreCase));
+                if (coverItem is null || contentItem is null)
+                {
+                    MessageBox.Show(this, $"第 {pi + 1} 对的封皮/内容文件不在列表中，批量打印停止。", "批量配对",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    failedAt = pi;
+                    break;
+                }
+                Log($"批量第 {pi + 1}/{pairs.Count} 对：{Path.GetFileName(pair.CoverPath)}（封皮） + {Path.GetFileName(pair.ContentPath)}（内容）");
+                await StartPrintingAsync(new[] { coverItem, contentItem }, overrideFilePair: pair);
+                if (!_lastRunAllOk)
+                {
+                    failedAt = pi;
+                    break;
+                }
+            }
+        }
+        finally
+        {
+            _batchRunning = false;
+        }
+
+        if (failedAt >= 0)
+        {
+            Log($"批量配对已停止：第 {failedAt + 1}/{pairs.Count} 对未完整成功，后续对未送；列表保留可用「补打剩余」或检查后重试。");
+            return;
+        }
+        var current = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        if (current.Count == paths.Count && current.SequenceEqual(paths, StringComparer.OrdinalIgnoreCase))
+        {
+            var count = current.Count;
+            _list.Items.Clear();
+            _map.Clear();
+            UpdateCounters();
+            Log($"批量 {pairs.Count} 对全部打印完成，已自动清空列表（{count} 个文件）。");
+        }
+        else
+        {
+            Log("批量配对全部完成，但打印期间列表有变动，未自动清空。");
+        }
     }
 
     private static string ShortName(string name, int max = 12) =>

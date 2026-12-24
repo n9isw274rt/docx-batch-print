@@ -216,6 +216,13 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - `MainForm.StartPrintingAsync` 新增可选 `overridePairPlan` / `overrideSameDocPlan`（从补打请求进入时绕过模板重新解析，沿用当前模板名/顺序展示）；`BuildRemainderRequest` 从 summary 计算剩余，并把原始 ListViewItem 引用作为子集（同文档多文件只取中断的那个）。失败完成后，有可行剩余时 MessageBox 显示“还差封皮 X 份、内容 Y 份：步骤…”并问是否只补打剩余（默认是）；点「是」在 `finally` 恢复 UI 之后递归 `await StartPrintingAsync(请求子集, 剩余计划)`；点「否」/无剩余/无法推算时保留原日志和失败提示。成功补打后仍走原自动清空条件（完整列表补打成功会清空；单文件子集不会清空未参与的项）。停止/离线/交互打印机确认等原有校验仍会在补打前再问一次。
 - 验证：281→**291** 测试（新增 5 个剩余计划用例；`PrintSummary` 可选字段不破坏旧构造）。DualProbe 用真实双文件 + priPrinter + `cancel=4500` 取消：引擎在两行报 `已请求停止…已送封皮 5/6 份、内容 1/3 份`，`PARTIAL cover=5 content=1`，`RemoveSentPrefix` 得 `REMAINDER cover=1 content=2 steps=内×1 → 皮×1 → 内×1`（与 3-2-1 计划从第 3 步边界中断一致）。Release 构建 0 警告；未做人工点击“补打剩余”成功出纸的端到端验证（模态提示无头环境无法自动点，但引擎计数与纯函数已实测）。
 
+## 批量多对文件配对（P2c，2026-12-25）
+
+- `CoverFilePairer.PairMany(paths, swapped, out error)`（PrintPlan.cs，纯逻辑）：偶数≥2、去空、长度>0、不重复；角色=`封皮/报验/报审/封面/cover` 或 `内容/正文/内文/content/body`（只命中一边才算干净角色）。规则：① 都认不出角色 → 相邻两两调用 `Pair(swapped)`；② 封皮数=内容数=半数 → 先尝试按 `FileBaseKey`（去掉所有角色关键词、只留字母数字）分组，每组封皮数=内容数则组内按列表顺序配对（项目A-封皮 ↔ 项目A-内容，可跨多个同前缀对）；③ 前缀为空或组内不等 → 退回封皮列表顺序 ↔ 内容列表顺序；④ 数量不等/奇数/重复等返回 null+中文错误。`swapped=true` 反转每对角色并标 Basis。顺序：前缀配对按封皮在列表中出现顺序输出。
+- UI `MainForm`：`CanPairDualCover` 支持 >2 偶数（调用 PairMany）；`RefreshCoverFileUi` 对多对用 roles 字典给每行加 `封皮｜`/`内容｜`；`_btnSwapCover` 仅 2 个文件时启用（多对仍显示但禁用），多对强制 `swapped=false` 且 `_dualSwap=false`；`BuildDualFileHint` 显示“批量已配 N 对（M 个文件）；每对顺序…”或“每对：封皮 X 份、内容 Y 份”；奇数/无法配对时红字提示改为支持多对或分批。
+- `StartPrintingAsync` 末尾新增可选 `CoverFilePair? overrideFilePair`（批量配对结果/补打剩余都显式传，避免重名或顺序导致重新判断角色）；`RemainderPrintRequest` 保存 `FilePair`，递归补打也传回。`StartBatchCoverPairAsync`：先弹出确认框显示自动配对（前 5 对+总对数），确认后 `Log("批量配对：…")`，逐对 `await StartPrintingAsync(两个 item, overrideFilePair: pair)`；`_batchRunning` 在整个批次期间阻止用户再次启动（`_batchRunning && overrideFilePair is null` 时返回），`_lastRunAllOk` 记录本轮/补打最终是否全部成功；某对失败/无成功则停止后续对并写日志保留列表；全部成功且列表路径未变则清空列表并写“批量 N 对全部打印完成…”。补打剩余递归后 `_lastRunAllOk` 反映补打结果；每对的 AutoClearAfterFullSuccess 因列表数量大于2不会提前清空。批量打印使用当前模式/份数/顺序模板/打印机，逐对顺序执行（非并行）。
+- 测试：`BatchCoverPairingTests` 5 项（跨顺序按前缀、无关键词相邻、前缀不匹配/等量角色顺序、不等/奇数/重复拒绝、swapped 反转）；总测试 **296** 通过，Debug/Release 0 警告。UiSmoke：4 文件（批次A-封皮/内容、批次B-封皮/内容）提示 `批量已配 2 对（4 个文件）；每对顺序：皮×3 → 内×1 → 皮×2 → 内×1 → 皮×1 → 内×1…`，4 行角色前缀正确，swapVisible=True/Enabled=False；截图 `docs/screenshot-batch-pairing.png`。真实 FlowSmoke（priPrinter，4 文件，AUTO_YES 自动确认批量框）：第 1 对 11.6s 成功 2、第 2 对 11.6s 成功 2，日志有 `批量 2 对全部打印完成，已自动清空列表（4 个文件）`，AFTER files=0，总 28.2s。说明：FlowSmoke 用 Win32 PostMessage(IDYES) 自动点确认；真机 HP 未做批量出纸（沿用原机问题）。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化
