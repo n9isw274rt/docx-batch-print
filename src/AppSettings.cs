@@ -42,6 +42,23 @@ public sealed class AppSettings
     /// </summary>
     public bool CoverPairWaitDrainEachStep { get; set; } = true;
 
+    /// <summary>
+    /// 「封面/内容分打 → 来源：两个文件」的自定义输出顺序模板（保存在设置里，新增规则不需要改代码）。
+    /// 一个「皮」= 1 份封皮文件，「内」= 1 份内容文件；支持 皮3 / 皮×3 / (皮皮内皮)×3。
+    /// </summary>
+    public List<CoverSequenceTemplate> CoverSequenceTemplates { get; set; } = new()
+    {
+        new CoverSequenceTemplate
+        {
+            Id = "builtin-6c3n-321",
+            Name = "6皮3内（3-2-1）",
+            Pattern = "皮皮皮内皮皮内皮内",
+        },
+    };
+
+    /// <summary>当前选中的自定义顺序模板 Id；空字符串 = 内置默认规则（先补 P−N 份封皮，再循环 N 次 封皮→内容）。</summary>
+    public string CoverSequenceTemplateId { get; set; } = string.Empty;
+
     /// <summary>新「封皮按页分打」模式：前几页为封皮（默认 3）。</summary>
     public int PageCoverPages { get; set; } = 3;
 

@@ -21,9 +21,16 @@ public sealed class MainForm : Form
     private FlowLayoutPanel _coverParams = null!;
     private FlowLayoutPanel _pageParams = null!;
     private Label _lblModeHint = null!;
+    private LinkLabel _lnkCoverSequence = null!;
+    private ContextMenuStrip _coverSeqMenu = null!;
     private ToolTip? _modeHintTip;
     private ComboBox _cboCoverSource = null!;
     private Button _btnSwapCover = null!;
+    private Label _lblCoverCount = null!;
+    private Label _lblContentCount = null!;
+    private Label _lblCoverUnit = null!;
+    private Label _lblContentUnit = null!;
+    private Control[] _coverCountControls = Array.Empty<Control>();
     private NumericUpDown _numCoverCopies = null!;
     private NumericUpDown _numContentCopies = null!;
     private NumericUpDown _numPageCoverPages = null!;
@@ -87,6 +94,7 @@ public sealed class MainForm : Form
     {
         _startupPaths = startupPaths;
         _cfg = AppSettings.Load();
+        NormalizeCoverSequenceState();
 
         BuildUi();
         RestoreWindow();
@@ -468,10 +476,19 @@ public sealed class MainForm : Form
         _btnSwapCover.AccessibleName = "互换封皮和内容";
         _btnSwapCover.Visible = false;
         _btnSwapCover.Click += (_, _) => SwapCoverRoles();
+        _lblCoverCount = ParamLabel("封皮");
+        _lblCoverUnit = UnitLabel("份");
+        _lblContentCount = ParamLabel("内容");
+        _lblContentUnit = UnitLabel("份", 0);
+        _coverCountControls = new Control[]
+        {
+            _lblCoverCount, _numCoverCopies, _lblCoverUnit,
+            _lblContentCount, _numContentCopies, _lblContentUnit,
+        };
         _coverParams = ParamFlow(
             ParamLabel("来源"), _cboCoverSource,
-            ParamLabel("封皮"), _numCoverCopies, UnitLabel("份"),
-            ParamLabel("内容"), _numContentCopies, UnitLabel("份", 0),
+            _lblCoverCount, _numCoverCopies, _lblCoverUnit,
+            _lblContentCount, _numContentCopies, _lblContentUnit,
             _btnSwapCover);
 
         // 新封面参数
@@ -546,12 +563,42 @@ public sealed class MainForm : Form
         _modeHintTip.SetToolTip(_cboCoverSource, "封皮来源：同一文档 = 第 1 页作封皮；两个文件 = 单独的封皮文件 + 内容文件（文件名带「封皮」「报验」「封面」的自动认作封皮）。仅封面/内容分打生效。");
         _modeHintTip.SetToolTip(_btnSwapCover, "自动识别的封皮/内容角色不对时点这里互换。");
 
+        _lnkCoverSequence = new LinkLabel
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 1, 0, 0),
+            Text = "顺序：默认规则 ▾",
+            Visible = false,
+            LinkBehavior = LinkBehavior.AlwaysUnderline,
+            LinkColor = Color.FromArgb(0, 84, 166),
+            ActiveLinkColor = Color.FromArgb(180, 30, 30),
+            VisitedLinkColor = Color.FromArgb(0, 84, 166),
+            AccessibleName = "双文件输出顺序",
+        };
+        _lnkCoverSequence.LinkClicked += (_, _) => ShowCoverSequenceMenu();
+        _coverSeqMenu = new ContextMenuStrip { ShowItemToolTips = true };
+        var hintRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+            AutoSize = false,
+        };
+        hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        hintRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        hintRow.Controls.Add(_lblModeHint, 0, 0);
+        hintRow.Controls.Add(_lnkCoverSequence, 1, 0);
+
         settingsGrid.Controls.Add(lblMode, 0, 0);
         settingsGrid.Controls.Add(modeFlow, 1, 0);
         settingsGrid.Controls.Add(lblParams, 2, 0);
         settingsGrid.Controls.Add(paramHost, 3, 0);
-        settingsGrid.Controls.Add(_lblModeHint, 0, 1);
-        settingsGrid.SetColumnSpan(_lblModeHint, 4);
+        settingsGrid.Controls.Add(hintRow, 0, 1);
+        settingsGrid.SetColumnSpan(hintRow, 4);
         settingsBox.Controls.Add(settingsGrid);
         top.Controls.Add(settingsBox, 0, 1);
 
@@ -965,7 +1012,15 @@ public sealed class MainForm : Form
         RefreshCoverFileUi();
 
         if (!log || _log is null) return;
-        if (mode == 1)
+        if (mode == 1 && CoverSourceIndex == 1 && SelectedCoverTemplate is { } sequenceTemplate)
+        {
+            var sequencePlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out _);
+            if (sequencePlan is not null)
+                Log($"切换为封面/内容分打（封皮来源：两个文件；顺序模板：{CoverSequenceDisplayName(sequenceTemplate)}）：封皮 {sequencePlan.CoverCopies} 份、内容 {sequencePlan.ContentCopies} 份。");
+            else
+                Log("切换为封面/内容分打（封皮来源：两个文件；顺序模板无效，请重新选择）。");
+        }
+        else if (mode == 1)
             Log($"切换为封面/内容分打（封皮来源：{(CoverSourceIndex == 1 ? "两个文件" : "同一文档")}）：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
         else if (mode == 2)
             Log($"切换为封皮按页分打：前 {(int)_numPageCoverPages.Value} 页封皮，每页 {(int)_numPageCoverCopies.Value} 份，内容 {(int)_numPageContentCopies.Value} 份。");
@@ -982,6 +1037,105 @@ public sealed class MainForm : Form
         RefreshCoverFileUi();
         if (_lblModeHint is not null)
             Log(CoverSourceIndex == 1 ? "封面来源切换为两个文件（封皮 + 内容）。" : "封面来源切换为同一文档（第 1 页作封皮）。");
+    }
+
+    private void NormalizeCoverSequenceState()
+    {
+        _cfg.CoverSequenceTemplates ??= new List<CoverSequenceTemplate>();
+        _cfg.CoverSequenceTemplates = _cfg.CoverSequenceTemplates.Where(t => t is not null).ToList();
+        _cfg.CoverSequenceTemplateId ??= string.Empty;
+        if (_cfg.CoverSequenceTemplateId.Length > 0 && GetValidCoverTemplate(_cfg.CoverSequenceTemplateId) is null)
+            _cfg.CoverSequenceTemplateId = string.Empty;
+    }
+
+    private CoverSequenceTemplate? GetValidCoverTemplate(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        foreach (var template in _cfg.CoverSequenceTemplates)
+        {
+            if (template is null || !string.Equals(template.Id, id, StringComparison.Ordinal)) continue;
+            if (CoverSequenceParser.Parse(template.Pattern, out _) is not null) return template;
+        }
+        return null;
+    }
+
+    private CoverSequenceTemplate? SelectedCoverTemplate => GetValidCoverTemplate(_cfg.CoverSequenceTemplateId);
+
+    private static string CoverSequenceDisplayName(CoverSequenceTemplate? template) =>
+        template is null ? "默认规则（先补后交替）" : (string.IsNullOrWhiteSpace(template.Name) ? "（未命名模板）" : template.Name.Trim());
+
+    private void ShowCoverSequenceMenu()
+    {
+        if (_running || _coverSeqMenu is null) return;
+        PopulateCoverSequenceMenu();
+        _coverSeqMenu.Show(_lnkCoverSequence, new Point(0, _lnkCoverSequence.Height));
+    }
+
+    private void PopulateCoverSequenceMenu()
+    {
+        _coverSeqMenu.Items.Clear();
+        var selected = SelectedCoverTemplate;
+        var def = new ToolStripMenuItem("默认规则（先补后交替）")
+        {
+            Checked = selected is null,
+            ToolTipText = "先补 P−N 份封皮，再循环 N 次（封皮 → 内容）。",
+        };
+        def.Click += (_, _) => SelectCoverSequence(string.Empty);
+        _coverSeqMenu.Items.Add(def);
+
+        if (_cfg.CoverSequenceTemplates.Count > 0) _coverSeqMenu.Items.Add(new ToolStripSeparator());
+        foreach (var template in _cfg.CoverSequenceTemplates)
+        {
+            var plan = CoverSequenceParser.Parse(template.Pattern, out var error);
+            var label = CoverSequenceDisplayName(template);
+            var item = new ToolStripMenuItem(plan is null ? $"{label}（模板无效）" : label)
+            {
+                Enabled = plan is not null,
+                Checked = plan is not null && ReferenceEquals(template, selected),
+                ToolTipText = plan is null
+                    ? error ?? "模板无效"
+                    : $"{template.Pattern}  →  {CoverSequenceParser.DescribeSteps(plan.Steps)}（封皮 {plan.CoverCopies} 份、内容 {plan.ContentCopies} 份）",
+            };
+            var id = template.Id;
+            item.Click += (_, _) => SelectCoverSequence(id);
+            _coverSeqMenu.Items.Add(item);
+        }
+        _coverSeqMenu.Items.Add(new ToolStripSeparator());
+        var manage = new ToolStripMenuItem("管理顺序模板…");
+        manage.Click += (_, _) => ManageCoverSequences();
+        _coverSeqMenu.Items.Add(manage);
+    }
+
+    private void SelectCoverSequence(string id)
+    {
+        if (_running || string.Equals(_cfg.CoverSequenceTemplateId, id, StringComparison.Ordinal)) return;
+        if (id.Length > 0 && GetValidCoverTemplate(id) is null) return;
+        _cfg.CoverSequenceTemplateId = id;
+        _cfg.Save();
+        RefreshCoverFileUi();
+        Log($"双文件输出顺序：{CoverSequenceDisplayName(SelectedCoverTemplate)}。");
+    }
+
+    private void ManageCoverSequences()
+    {
+        if (_running) return;
+        using var dlg = new CoverSequenceManagerForm(_cfg.CoverSequenceTemplates);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
+        NormalizeCoverSequenceState();
+        _cfg.Save();
+        RefreshCoverFileUi();
+        Log($"顺序模板已保存：{_cfg.CoverSequenceTemplates.Count} 条；当前顺序：{CoverSequenceDisplayName(SelectedCoverTemplate)}。");
+    }
+
+    private string BuildCoverSequenceTooltip()
+    {
+        var template = SelectedCoverTemplate;
+        if (template is null)
+            return "双文件输出顺序：默认规则（先补 P−N 份封皮，再循环 N 次 封皮→内容）。点击切换自定义模板或管理模板。";
+        var plan = CoverSequenceParser.Parse(template.Pattern, out var error);
+        if (plan is null) return $"顺序模板「{template.Name}」无效：{error}";
+        return $"双文件输出顺序：{CoverSequenceDisplayName(template)}\r\n模板：{template.Pattern}\r\n输出：{CoverSequenceParser.DescribeSteps(plan.Steps)}\r\n封皮 {plan.CoverCopies} 份、内容 {plan.ContentCopies} 份。点击切换或管理模板。";
     }
 
     private void SwapCoverRoles()
@@ -1016,6 +1170,18 @@ public sealed class MainForm : Form
     {
         if (_list is null) return;
         var dualActive = SelectedModeIndex == 1 && CoverSourceIndex == 1;
+        var selectedTemplate = dualActive ? SelectedCoverTemplate : null;
+        var customActive = selectedTemplate is not null;
+        if (_lnkCoverSequence is not null)
+        {
+            _lnkCoverSequence.Visible = dualActive;
+            _lnkCoverSequence.Enabled = !_running;
+            var sequenceName = selectedTemplate is null ? "默认规则" : CoverSequenceDisplayName(selectedTemplate);
+            _lnkCoverSequence.Text = $"顺序：{ShortName(sequenceName, 14)} ▾";
+            _modeHintTip?.SetToolTip(_lnkCoverSequence, BuildCoverSequenceTooltip());
+        }
+        foreach (var control in _coverCountControls)
+            control.Visible = !customActive;
         if (!dualActive || _list.Items.Count != 2) _dualSwap = false;
         var canPair = dualActive && CanPairDualCover();
         CoverFilePair? pair = null;
@@ -1068,10 +1234,21 @@ public sealed class MainForm : Form
     private string BuildDualFileHint(out bool valid)
     {
         valid = false;
-        var coverCopies = _numCoverCopies is null ? 0 : (int)_numCoverCopies.Value;
-        var contentCopies = _numContentCopies is null ? 0 : (int)_numContentCopies.Value;
-        if (coverCopies < contentCopies)
-            return $"封皮份数（{coverCopies}）不能小于内容份数（{contentCopies}）；请调整份数，仅支持单面打印。";
+        var template = SelectedCoverTemplate;
+        CoverPairPlan? customPlan = null;
+        if (template is not null)
+        {
+            customPlan = CoverSequenceParser.Parse(template.Pattern, out var patternError);
+            if (customPlan is null)
+                return $"顺序模板「{CoverSequenceDisplayName(template)}」无效：{patternError}";
+        }
+        else
+        {
+            var defaultCoverCopies = _numCoverCopies is null ? 0 : (int)_numCoverCopies.Value;
+            var defaultContentCopies = _numContentCopies is null ? 0 : (int)_numContentCopies.Value;
+            if (defaultCoverCopies < defaultContentCopies)
+                return $"封皮份数（{defaultCoverCopies}）不能小于内容份数（{defaultContentCopies}）；请调整份数，仅支持单面打印。";
+        }
         if (!CanPairDualCover())
         {
             if (_list is { Items.Count: 2 })
@@ -1081,12 +1258,21 @@ public sealed class MainForm : Form
                 if (PrintFileKinds.IsWord(a) && PrintFileKinds.IsWord(b))
                     return "无法配对封皮/内容：请放入两个不同的 Word 文档。";
             }
+            if (customPlan is not null)
+                return $"已选顺序模板「{CoverSequenceDisplayName(template)}」（{CoverSequenceParser.DescribeSteps(customPlan.Steps)}）；列表需放 1 个封皮 + 1 个内容（均为 docx/doc）；仅单面打印。";
             return "两个文件：列表放 1 个封皮 + 1 个内容（均为 docx/doc）；文件名带「封皮」「报验」「封面」的自动认作封皮；仅单面打印。";
         }
 
         var pair = CoverFilePairer.Pair((string)_list!.Items[0].Tag!, (string)_list.Items[1].Tag!, _dualSwap);
         if (pair is null) return "无法配对封皮/内容，请放入两个不同的 Word 文档。";
         valid = true;
+        if (customPlan is not null)
+        {
+            var customPrefix = _dualSwap ? "已互换" : "已配对";
+            return $"{customPrefix}：{CoverSequenceParser.DescribeSteps(customPlan.Steps)}；请使用单面打印。";
+        }
+        var coverCopies = _numCoverCopies is null ? 0 : (int)_numCoverCopies.Value;
+        var contentCopies = _numContentCopies is null ? 0 : (int)_numContentCopies.Value;
         var extra = coverCopies - contentCopies;
         var order = extra > 0
             ? $"先补 {extra} 张封皮，再（封皮 → 内容）×{contentCopies}"
@@ -2202,15 +2388,19 @@ public sealed class MainForm : Form
         _cfg.HangSeconds = dlg.HangSeconds;
         _cfg.CoverPairStepIntervalMs = dlg.CoverPairStepIntervalMs;
         _cfg.CoverPairWaitDrainEachStep = dlg.CoverPairWaitDrainEachStep;
+        _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
+        NormalizeCoverSequenceState();
         _cfg.LogRetentionDays = dlg.LogRetentionDays;
         _cfg.AutoCheckUpdate = dlg.AutoCheckUpdate;
         _cfg.AutoInstallUpdate = dlg.AutoInstallUpdate;
         _cfg.Save();
         CleanupOldLogs();
+        RefreshCoverFileUi();
 
         var autoDownload = _cfg.AutoCheckUpdate && _cfg.AutoInstallUpdate;
         Log($"设置已保存：队列超时 {_cfg.TimeoutSec}s，卡死判定 {_cfg.HangSeconds}s，" +
             $"双文件每步间隔 {_cfg.CoverPairStepIntervalMs}ms（每步等队列 {(_cfg.CoverPairWaitDrainEachStep ? "开" : "关")}），" +
+            $"顺序模板 {_cfg.CoverSequenceTemplates.Count} 条（当前：{CoverSequenceDisplayName(SelectedCoverTemplate)}），" +
             $"日志保留 {(_cfg.LogRetentionDays == 0 ? "永久" : _cfg.LogRetentionDays + " 天")}，" +
             $"检查更新 {(_cfg.AutoCheckUpdate ? "开" : "关")}，自动下载 {(autoDownload ? "开" : "关")}。");
     }
@@ -2334,6 +2524,7 @@ public sealed class MainForm : Form
 
         PrintRule? rule = null;
         CoverPairJob? coverPairJob = null;
+        CoverSequenceTemplate? coverSequenceTemplate = null;
         var mode = SelectedModeIndex;
         var pagesText = mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
         var intervalSec = mode == 0 ? (int)_numInterval.Value : 0;
@@ -2354,7 +2545,8 @@ public sealed class MainForm : Form
         {
             var cover = (int)_numCoverCopies.Value;
             var content = (int)_numContentCopies.Value;
-            if (cover < content)
+            var sequenceTemplate = CoverSourceIndex == 1 ? SelectedCoverTemplate : null;
+            if (sequenceTemplate is null && cover < content)
             {
                 MessageBox.Show($"封皮份数（{cover}）不能小于内容份数（{content}）。", "打印方案",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2378,12 +2570,27 @@ public sealed class MainForm : Form
                         "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
-                var pairPlan = CoverPairPlanBuilder.Build(cover, content, out var pairPlanError);
-                if (pairPlan is null)
+                CoverPairPlan? pairPlan;
+                if (sequenceTemplate is not null)
                 {
-                    MessageBox.Show(pairPlanError ?? "双文件分套参数无效。", "打印方案",
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
+                    coverSequenceTemplate = sequenceTemplate;
+                    pairPlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out var patternError);
+                    if (pairPlan is null)
+                    {
+                        MessageBox.Show($"顺序模板「{CoverSequenceDisplayName(sequenceTemplate)}」无效：{patternError}",
+                            "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+                else
+                {
+                    pairPlan = CoverPairPlanBuilder.Build(cover, content, out var pairPlanError);
+                    if (pairPlan is null)
+                    {
+                        MessageBox.Show(pairPlanError ?? "双文件分套参数无效。", "打印方案",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
                 }
                 var coverItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.CoverPath, StringComparison.OrdinalIgnoreCase));
                 var contentItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.ContentPath, StringComparison.OrdinalIgnoreCase));
@@ -2480,9 +2687,11 @@ public sealed class MainForm : Form
             var plan = coverPairJob.Plan;
             var coverName = Path.GetFileName(coverPairJob.CoverPath);
             var contentName = Path.GetFileName(coverPairJob.ContentPath);
-            var order = plan.ExtraCoverCopies > 0
-                ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
-                : $"（封皮 → 内容）×{plan.ContentCopies}";
+            var order = coverSequenceTemplate is not null
+                ? $"顺序模板「{CoverSequenceDisplayName(coverSequenceTemplate)}」：{CoverSequenceParser.DescribeSteps(plan.Steps)}"
+                : plan.ExtraCoverCopies > 0
+                    ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
+                    : $"（封皮 → 内容）×{plan.ContentCopies}";
             Log($"开始打印 1 组（2 个文件）→ {printer.Name}（封面/内容双文件：{coverName}（封皮）×{plan.CoverCopies}、{contentName}（内容）×{plan.ContentCopies}；{order}；" +
                 $"{(_cfg.CoverPairWaitDrainEachStep ? "每步等队列清空" : "不等队列")}，步间隔 {_cfg.CoverPairStepIntervalMs}ms）");
         }
@@ -2806,6 +3015,8 @@ public sealed class MainForm : Form
             _deviceTip = null;
             _modeHintTip?.Dispose();
             _modeHintTip = null;
+            _coverSeqMenu?.Dispose();
+            _coverSeqMenu = null!;
         }
         base.Dispose(disposing);
     }

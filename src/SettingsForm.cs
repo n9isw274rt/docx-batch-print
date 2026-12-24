@@ -10,9 +10,12 @@ public sealed class SettingsForm : Form
     private readonly CheckBox _autoCheck;
     private readonly CheckBox _autoInstall;
     private readonly Label _status;
+    private readonly List<CoverSequenceTemplate> _sequenceTemplates;
 
     public SettingsForm(AppSettings cfg)
     {
+        _sequenceTemplates = CloneTemplates(cfg.CoverSequenceTemplates);
+
         Text = "设置";
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
@@ -20,7 +23,7 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 680);
+        ClientSize = new Size(560, 760);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
@@ -54,6 +57,16 @@ public sealed class SettingsForm : Form
             Margin = new Padding(0, 2, 0, 1),
         };
         _autoCheck.CheckedChanged += (_, _) => SyncAutoInstall();
+
+        var sequenceButton = new Button
+        {
+            Text = "编辑顺序模板…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(0, 2, 0, 2),
+            AccessibleName = "编辑双文件输出顺序模板",
+        };
+        sequenceButton.Click += (_, _) => EditSequenceTemplates();
 
         var root = new TableLayoutPanel
         {
@@ -102,6 +115,8 @@ public sealed class SettingsForm : Form
                 "仅「封面/内容分打 → 来源：两个文件」：每一步送印并等队列清空后，再等这么久才送下一步。默认 1000；0=不等待；范围 0–60000，步进 100。"),
             ("", _pairWaitDrain,
                 "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。"),
+            ("双文件顺序模板", sequenceButton,
+                "管理「来源：两个文件」的可选输出顺序；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
         }), 0, 1);
 
         root.Controls.Add(Group("日志与配置", new (string Label, Control Control, string Hint)[]
@@ -297,6 +312,8 @@ public sealed class SettingsForm : Form
         _hang.Value = d.HangSeconds;
         _pairIntervalMs.Value = d.CoverPairStepIntervalMs;
         _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
+        _sequenceTemplates.Clear();
+        _sequenceTemplates.AddRange(CloneTemplates(d.CoverSequenceTemplates));
         _logDays.Value = d.LogRetentionDays;
         _autoCheck.Checked = d.AutoCheckUpdate;
         _autoInstall.Checked = d.AutoInstallUpdate;
@@ -304,6 +321,22 @@ public sealed class SettingsForm : Form
         _status.ForeColor = SystemColors.GrayText;
         _status.Text = "已恢复默认值；点「确定」保存后生效。";
     }
+
+    private void EditSequenceTemplates()
+    {
+        using var dlg = new CoverSequenceManagerForm(_sequenceTemplates);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _sequenceTemplates.Clear();
+        _sequenceTemplates.AddRange(dlg.CoverSequenceTemplates);
+        _status.ForeColor = SystemColors.GrayText;
+        _status.Text = $"顺序模板已更新为 {_sequenceTemplates.Count} 条；点「确定」保存后生效。";
+    }
+
+    private static List<CoverSequenceTemplate> CloneTemplates(IReadOnlyList<CoverSequenceTemplate>? source) =>
+        (source ?? Array.Empty<CoverSequenceTemplate>())
+            .Where(t => t is not null)
+            .Select(t => new CoverSequenceTemplate { Id = t.Id ?? string.Empty, Name = t.Name ?? string.Empty, Pattern = t.Pattern ?? string.Empty })
+            .ToList();
 
     private static void OpenDataDir()
     {
@@ -322,6 +355,7 @@ public sealed class SettingsForm : Form
     public int HangSeconds => (int)_hang.Value;
     public int CoverPairStepIntervalMs => (int)_pairIntervalMs.Value;
     public bool CoverPairWaitDrainEachStep => _pairWaitDrain.Checked;
+    public List<CoverSequenceTemplate> CoverSequenceTemplates => CloneTemplates(_sequenceTemplates);
     public int LogRetentionDays => (int)_logDays.Value;
     public bool AutoCheckUpdate => _autoCheck.Checked;
     public bool AutoInstallUpdate => _autoInstall.Checked;

@@ -97,6 +97,225 @@ public static class CoverPairPlanBuilder
     }
 }
 
+/// <summary>用户可编辑的双文件输出顺序模板（保存在 settings.json；不是每种规则写死一个分支）。</summary>
+public sealed class CoverSequenceTemplate
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Pattern { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// 双文件输出顺序模板解析器。用「皮」或「封」/C 表示 1 份封皮文件，「内」或 N 表示 1 份内容文件；
+/// 可用 皮3 / 皮×3 表示重复，也可用 (皮皮内皮)×3 表示分组重复。
+/// 份数直接由模板统计，编译成现有 CoverPairStep[]（相邻同角色合并为一个 PrintOut 步骤）。
+/// </summary>
+public static class CoverSequenceParser
+{
+    public const int MaxCopiesPerRole = 999;
+    private const int MaxUnits = MaxCopiesPerRole * 2;
+
+    public static CoverPairPlan? Parse(string? pattern, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(pattern))
+        {
+            error = "顺序模板不能为空；用「皮」或「C」表示 1 份封皮、「内」或「N」表示 1 份内容。";
+            return null;
+        }
+
+        var text = Normalize(pattern);
+        var roles = new List<CoverFileRole>();
+        var pos = 0;
+        try
+        {
+            ParseSequence(text, ref pos, roles, 0, insideGroup: false);
+            SkipIgnorable(text, ref pos);
+            if (pos < text.Length)
+                throw new SequenceFormatException($"顺序模板第 {pos + 1} 个字符「{text[pos]}」无法识别；用「皮/封/C」表示封皮、「内/N」表示内容。");
+        }
+        catch (SequenceFormatException ex)
+        {
+            error = ex.Message;
+            return null;
+        }
+
+        var coverCopies = roles.Count(r => r == CoverFileRole.Cover);
+        var contentCopies = roles.Count(r => r == CoverFileRole.Content);
+        if (coverCopies < 1)
+        {
+            error = "顺序模板至少需要 1 份封皮（皮/封/C）。";
+            return null;
+        }
+        if (contentCopies < 1)
+        {
+            error = "顺序模板至少需要 1 份内容（内/N）。";
+            return null;
+        }
+        if (coverCopies > MaxCopiesPerRole)
+        {
+            error = $"封皮份数（{coverCopies}）超过上限 {MaxCopiesPerRole}。";
+            return null;
+        }
+        if (contentCopies > MaxCopiesPerRole)
+        {
+            error = $"内容份数（{contentCopies}）超过上限 {MaxCopiesPerRole}。";
+            return null;
+        }
+
+        var steps = new List<CoverPairStep>();
+        foreach (var role in roles)
+        {
+            if (steps.Count > 0 && steps[^1].Role == role)
+                steps[^1] = steps[^1] with { Copies = steps[^1].Copies + 1 };
+            else
+                steps.Add(new CoverPairStep(role, 1));
+        }
+        return new CoverPairPlan(coverCopies, contentCopies, 0, steps);
+    }
+
+    /// <summary>例：皮×3 → 内×1 → 皮×2 → 内×1 → 皮×1 → 内×1。</summary>
+    public static string DescribeSteps(IEnumerable<CoverPairStep> steps) =>
+        string.Join(" → ", steps.Select(s => $"{(s.Role == CoverFileRole.Cover ? "皮" : "内")}×{s.Copies}"));
+
+    private static string Normalize(string pattern)
+    {
+        var chars = pattern.ToCharArray();
+        for (var i = 0; i < chars.Length; i++)
+        {
+            chars[i] = chars[i] switch
+            {
+                '（' => '(',
+                '）' => ')',
+                '＊' => '*',
+                'ｘ' => 'x',
+                'Ｘ' => 'X',
+                >= '０' and <= '９' => (char)('0' + (chars[i] - '０')),
+                _ => chars[i],
+            };
+        }
+        return new string(chars);
+    }
+
+    private static void ParseSequence(string text, ref int pos, List<CoverFileRole> output, int depth, bool insideGroup)
+    {
+        while (true)
+        {
+            SkipIgnorable(text, ref pos);
+            if (pos >= text.Length)
+            {
+                if (insideGroup) throw new SequenceFormatException("顺序模板的括号未闭合（缺少「)」）。");
+                return;
+            }
+
+            var ch = text[pos];
+            if (ch == ')')
+            {
+                if (!insideGroup) throw new SequenceFormatException("顺序模板有多余的右括号「)」。");
+                pos++;
+                return;
+            }
+            if (ch == '(')
+            {
+                if (depth >= 16) throw new SequenceFormatException("顺序模板的括号嵌套过深。");
+                pos++;
+                var inner = new List<CoverFileRole>();
+                ParseSequence(text, ref pos, inner, depth + 1, insideGroup: true);
+                var groupTimes = ReadMultiplier(text, ref pos);
+                Append(output, inner, groupTimes, "括号内");
+                continue;
+            }
+            if (TryRole(ch, out var role))
+            {
+                pos++;
+                var times = ReadMultiplier(text, ref pos);
+                Append(output, new[] { role }, times, "角色");
+                continue;
+            }
+            throw new SequenceFormatException($"顺序模板第 {pos + 1} 个字符「{ch}」无法识别；用「皮/封/C」表示封皮、「内/N」表示内容。");
+        }
+    }
+
+    private static int ReadMultiplier(string text, ref int pos)
+    {
+        SkipIgnorable(text, ref pos);
+        if (pos >= text.Length) return 1;
+        var ch = text[pos];
+        if (ch is '×' or '*' or 'x' or 'X')
+        {
+            pos++;
+            SkipIgnorable(text, ref pos);
+            if (pos >= text.Length || !char.IsAsciiDigit(text[pos]))
+                throw new SequenceFormatException("「×」后面需要写重复次数，例如 皮×3 或 (皮皮内皮)×3。");
+            return ReadCount(text, ref pos);
+        }
+        if (char.IsAsciiDigit(ch)) return ReadCount(text, ref pos);
+        return 1;
+    }
+
+    private static int ReadCount(string text, ref int pos)
+    {
+        long value = 0;
+        while (pos < text.Length && char.IsAsciiDigit(text[pos]))
+        {
+            value = value * 10 + (text[pos] - '0');
+            pos++;
+            if (value > MaxCopiesPerRole)
+                throw new SequenceFormatException($"重复次数不能超过 {MaxCopiesPerRole}。");
+        }
+        if (value < 1)
+            throw new SequenceFormatException($"重复次数必须是 1–{MaxCopiesPerRole} 的整数。");
+        return (int)value;
+    }
+
+    private static void Append(List<CoverFileRole> output, IReadOnlyList<CoverFileRole> items, int times, string what)
+    {
+        if (items.Count == 0)
+            throw new SequenceFormatException($"{what}不能为空。");
+        if (times < 1 || times > MaxCopiesPerRole)
+            throw new SequenceFormatException($"重复次数必须是 1–{MaxCopiesPerRole} 的整数。");
+        if ((long)output.Count + (long)items.Count * times > MaxUnits)
+            throw new SequenceFormatException($"顺序模板展开后过长；封皮、内容各最多 {MaxCopiesPerRole} 份。");
+        for (var i = 0; i < times; i++)
+            for (var j = 0; j < items.Count; j++)
+                output.Add(items[j]);
+    }
+
+    private static bool TryRole(char ch, out CoverFileRole role)
+    {
+        switch (ch)
+        {
+            case '皮':
+            case '封':
+            case 'C':
+            case 'c':
+                role = CoverFileRole.Cover;
+                return true;
+            case '内':
+            case 'N':
+            case 'n':
+                role = CoverFileRole.Content;
+                return true;
+            default:
+                role = default;
+                return false;
+        }
+    }
+
+    private static void SkipIgnorable(string text, ref int pos)
+    {
+        while (pos < text.Length && IsIgnorable(text[pos])) pos++;
+    }
+
+    private static bool IsIgnorable(char ch) =>
+        char.IsWhiteSpace(ch) || ch is ',' or '，' or '、' or ';' or '；';
+
+    private sealed class SequenceFormatException : Exception
+    {
+        public SequenceFormatException(string message) : base(message) { }
+    }
+}
+
 public sealed record CoverFilePair(string CoverPath, string ContentPath, string Basis);
 
 /// <summary>
