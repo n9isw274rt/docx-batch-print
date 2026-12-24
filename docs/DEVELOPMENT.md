@@ -2,6 +2,15 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 最终验证快照（2026-12-25）
+
+- 范围/提交：相对 `origin/main`（`c6d95bf`）本地共 12 个提交，从 `796f59e`（封皮+内容双文件）到 `6118093`（规则/页数预览）。仅本地提交，**未 push、未改版本号 1.5.0、未发版**；未跟踪的 `prototype/` 与 `docs/design/ui-redesign-mockups.html` 保持不提交。
+- 最终构建/单测：Release 构建 0 警告；**302 项测试全部通过**（Debug 同为 302）；`git diff --check` 无空白错误；README 的 14 个图片引用全部存在。
+- 最终端到端回归（最新代码，FlowSmoke + priPrinter，AUTO_YES 仅自动点批量确认框）：4 文件批量 2 对——第 1 对 11.6s（成功 2）、第 2 对 11.5s（成功 2），总 28.1s，日志 `批量 2 对全部打印完成，已自动清空列表（4 个文件）`，`AFTER files=0`。
+- 之前阶段证据：外部工具显式覆盖（KWPS/wps、KET/et、PDFXEdit 路径）→ Word 双文件 11.8s、xlsx 1 工作表 2.8s、pdf 3 页 5.1s 均成功；设置 v0→v1→v2 迁移及 `.bak` 已实测；补打剩余由 DualProbe 取消实测（已送 5/6 封皮、1/3 内容 → 剩余 `内×1 → 皮×1 → 内×1`）；诊断窗口对 192.168.2.36 探测 Spooler 运行、队列空、Ping/9100/631/80 均通；UiSmoke 验证三页设置、外部工具、模板、打印机配置档、批量提示/角色/规则预览窗口。
+- 已知限制（详见对应小节）：Microsoft Word / Excel 后端未在本机实测（Excel `on NeXX:` 需真机确认）；真实 HP 出纸仍不可靠故未做真机打印回归；DOCX 预览页数是文件属性可能滞后（实测内容文档属性 1 页，WPS 实际 4 页）；「补打剩余」模态确认框自动点击后成功出纸未走端到端（计数/剩余算法与编译已验证）；配置导入需要重启；旧 `.doc`/`.xls` 的页数/工作表预览未知。
+- 测试后用户设置已恢复：`SchemaVersion=2`、HP LaserJet Pro MFP M127-M128 PCLmS、`PrintMode=1`、`CoverSource=1`、`CoverSequenceTemplateId=builtin-6c3n-321`、外部工具覆盖留空、`PrinterProfiles` 为空、窗口 1015×655 @(1009,652)。
+
 ## 目录结构
 
 ```
@@ -18,13 +27,18 @@ src/
 ├─ PrinterNetStatus.cs IPP / SNMP Printer MIB 只读探测、状态合成（可打印/不可打印、耗材、纸盒、告警）
 ├─ UpdateService.cs  版本检查与更新包下载
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
-├─ SettingsForm.cs   设置对话框：打印与队列 / 日志与配置 / 更新，恢复默认与目录入口
+├─ ExternalTools.cs / ExternalToolsForm.cs  Word/表格 ProgID/进程名与 PDFXEdit 路径的解析、探测与覆盖对话框
+├─ PrintChainDiagnostics.cs / PrintChainDiagnosticsForm.cs  只读打印链路诊断（Spooler/队列/端口/网络/建议）
+├─ PrintPreview.cs / PrintPreviewForm.cs  只读规则与页数估算预览
+├─ SettingsTransfer.cs  设置深拷贝/导出/校验导入/原子安装
+├─ SettingsForm.cs   三页 Tab 设置对话框：打印与队列 / 日志·更新·配置 / 高级调度（含按打印机配置档），恢复默认、导入导出
+├─ DeviceDetailsForm.cs  打印机详情窗（含打印链路诊断入口）
 ├─ UpdateForm.cs     更新确认/下载/安装弹窗（唯一安装入口）
 ├─ ReleaseNotesFormatter.cs  更新说明 Markdown → RichTextBox 轻量排版
 ├─ AboutForm.cs      关于对话框：版本、运行环境、目录、诊断复制、链接、检查更新入口
 ├─ AppDiagnostics.cs 运行环境/诊断文本（系统、.NET、WPS 注册表、目录；不建 COM）
 ├─ AppInfo.cs      名称、版本与仓库地址
-└─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json）
+└─ AppSettings.cs  配置读写（%LOCALAPPDATA%\DocxPrint\settings.json；SchemaVersion=2、打印机配置档、迁移备份）
 ```
 
 ## 线程模型
