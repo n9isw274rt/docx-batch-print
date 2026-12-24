@@ -542,4 +542,5 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
 <!-- release-verification:start（由 tools/release.ps1 -Mode full 自动追加，勿手改） -->
 - **v1.5.0 发布验证（自动，2026-12-21）**：实际 v1.4.4.3 → v1.5.0 升级通过；Gitee 默认下载到已就绪约 7.3 秒；弹窗 v1.4.4.3 → v1.5.0、约 413 KB、已下载并校验；点安装前 exe 仍为上一版；安装后 423539 bytes、SHA256 `7EC35018323FBF36FAA67CE49F0A96A06D7B5A6D40AF702873C86E856E04206E`（与 GitHub CI 资产一致）；最小化/还原、最大化/还原、缩放到 700×400/200×100、拖动日志分隔条后正常关闭无错误框，LogHeight=180。
+- **v1.5.1 发布验证（自动，2026-12-25）**：实际 v1.5.0 → v1.5.1 升级通过；Gitee 默认下载到已就绪约 7.6 秒；弹窗 v1.5.0 → v1.5.1、约 563 KB、已下载并校验；点安装前 exe 仍为上一版；安装后 576627 bytes、SHA256 `28C44EC6033695CC159A4011F7226C59CE025E04BA3ED5826D462CAD719C8EFF`（与 GitHub CI 资产一致）；最小化/还原、最大化/还原、缩放到 700×400/200×100、拖动日志分隔条后正常关闭无错误框，LogHeight=180。
 <!-- release-verification:end -->
