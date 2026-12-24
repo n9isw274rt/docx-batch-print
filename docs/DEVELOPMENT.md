@@ -180,6 +180,14 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - **真机外链回归（FlowSmoke + priPrinter，显式覆盖值）**：Word 两文件 `6皮3内（3-2-1）`（`ExternalWordProgId=KWPS.Application`、进程 `wps`）→ 成功 2、失败 0、用时 11.8s、自动清空；表格 `sample.xlsx`（`ExternalSpreadsheetProgId=KET.Application`、进程 `et`，程序会自动解析成 WPS）→ 完成 1 个工作表、成功 1、用时 2.8s；PDF `sample.pdf`（`ExternalPdfEditorPath=D:\Program Files\PDFEditor\PDFXEdit.exe`）→ 完成 3 页、成功 1、用时 5.1s。说明配置值确实进入引擎并被三种后端实际使用。
 - **未验证/限制**：Microsoft Word / Excel 后端在本机未实测（仅解析、映射、代码走同 COM 接口）；Excel 的 ActivePrinter `on NeXX:` 与 WPS 的别名差异按 VBA 习惯实现，需真机确认；PDF 仅支持 PDF-XChange Editor 兼容命令行，不是任意 PDF 软件通用后端；Office 安装/激活/弹窗问题仍需人工排查。
 
+## 设置版本、迁移与导入导出（P1a，2026-12-25 凌晨）
+
+- `AppSettings.SchemaVersion`（`CurrentSchemaVersion=1`，默认 0 表示旧/未保存版本）；`Load()` 对旧版先 `File.Copy` 到 `settings.json.v<旧版本>-yyyyMMdd-HHmmss.bak`，`NormalizeForUse()`（补 null 字符串/集合、去 null 模板），设置当前版本并 `Save()`；`LastLoadNotice`（`[JsonIgnore]` 静态）记录迁移/损坏提示，`MainForm` 构造时捕获 `_loadNotice`、`Shown` 写启动日志。JSON 解析异常/null 时备份 `settings.json.corrupt-时间.bak`，回退默认 `AppSettings{SchemaVersion=Current}`，不阻止启动；比当前新的版本照常加载但给出提示。`Save()` 强制写当前版本。
+- 新增 `SettingsTransfer`：`Clone`（JSON 深拷贝 + 规范化）、`Serialize`、`Parse`（必须 JSON 对象且非空、拒绝 SchemaVersion > 当前、旧版本补当前）、`Export`、`ImportFile`、`InstallToFile`（若目标存在先复制 `.before-import-yyyyMMdd-HHmmss.bak`，再写 tmp + `File.Replace/Move` 原子替换）。这些方法不启动外部程序、不修改除指定目标以外的文件。 
+- `SettingsForm`（560×930）在「日志与配置」新增「配置导入导出」行：`导出全部设置…`（以 `SettingsTransfer.Clone(_baseForExport)` 为基底，套用本页控件/模板/外部工具工作副本后导出为带缩进 JSON，含尚未保存的修改）；`导入设置文件…`（OpenFileDialog → `Parse` 校验 → Yes/No 二次确认 → `InstallToFile` 覆盖用户 `settings.json` → 提示重启 → 以 `Cancel` 关闭设置框，避免 `MainForm.OpenSettings` 用旧控件值覆盖导入结果）。导入重启生效是明确取舍（比在运行中重建 MainForm/打印队列状态安全）。
+- 测试：`SettingsTransferTests.cs`（旧 JSON 无版本→当前版本、null 规范化、空/非对象/坏 JSON/更高版本拒绝、导出/导入往返全部关键字段、安装前备份+原子替换+无 tmp 残留、Clone 深拷贝独立性）；总测试 **275** 通过，Debug/Release 0 警告。实际设置文件从无版本迁移到 SchemaVersion=1，目录中产生 `settings.json.v0-20261225-001453.bak`。离屏 STA 冒烟：SettingsForm 560×930 布局完整、外部工具/导入导出按钮可见。真实导入/导出文件对话框由代码路径与 `SettingsTransfer` 单测覆盖，未做真实桌面点击（会话锁定/无人工操作）。
+- 限制/未完成（继续在后续轮）：设置页目前仍为长页未改 TabControl；更多时间/重试参数与按打印机配置档尚未接入；导入需重启；损坏恢复仅兜底默认值不尝试部分修复。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化

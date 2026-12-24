@@ -6,6 +6,7 @@ namespace DocxPrint;
 public sealed class MainForm : Form
 {
     private readonly AppSettings _cfg;
+    private readonly string? _loadNotice;
     private readonly string[] _startupPaths;
     private readonly Dictionary<string, ListViewItem> _map = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> _counted = new();
@@ -95,6 +96,7 @@ public sealed class MainForm : Form
     {
         _startupPaths = startupPaths;
         _cfg = AppSettings.Load();
+        _loadNotice = AppSettings.LastLoadNotice;
         NormalizeCoverSequenceState();
 
         BuildUi();
@@ -110,6 +112,7 @@ public sealed class MainForm : Form
         {
             CleanupOldLogs();
             Log($"程序启动，首屏 {Program.StartupClock.ElapsedMilliseconds} ms，日志目录 " + Path.Combine(AppSettings.DataDir, "logs"));
+            if (!string.IsNullOrEmpty(_loadNotice)) Log(_loadNotice);
             Log($"打印模式：{ModeName}。");
             LoadPrinters();
             if (_startupPaths.Length > 0) AddPaths(_startupPaths);

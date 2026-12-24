@@ -4,6 +4,15 @@ namespace DocxPrint;
 
 public sealed class AppSettings
 {
+    public const int CurrentSchemaVersion = 1;
+
+    /// <summary>配置格式版本。旧文件没有该字段时为 0，Load 会备份并迁移到当前版本。</summary>
+    public int SchemaVersion { get; set; }
+
+    /// <summary>最近一次 Load 的迁移/损坏恢复/版本兼容提示（仅内存，不保存）；正常加载为 null。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public static string? LastLoadNotice { get; private set; }
+
     public string Printer { get; set; } = string.Empty;
 
     /// <summary>上次选择的打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打；启动时恢复。</summary>
@@ -115,16 +124,74 @@ public sealed class AppSettings
 
     public static AppSettings Load()
     {
+        LastLoadNotice = null;
         try
         {
-            if (File.Exists(FilePath))
+            if (!File.Exists(FilePath)) return new AppSettings { SchemaVersion = CurrentSchemaVersion };
+            var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
+            if (s is null) throw new JsonException("设置文件为空或不是 JSON 对象");
+            s.NormalizeForUse();
+            if (s.SchemaVersion < CurrentSchemaVersion)
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath));
-                if (s is not null) return s;
+                var from = s.SchemaVersion;
+                var backup = BackupExisting($"v{from}-{DateTime.Now:yyyyMMdd-HHmmss}");
+                s.SchemaVersion = CurrentSchemaVersion;
+                s.Save();
+                LastLoadNotice = backup is null
+                    ? $"旧版设置（v{from}）已迁移到 v{CurrentSchemaVersion}。"
+                    : $"旧版设置（v{from}）已迁移到 v{CurrentSchemaVersion}；原文件备份为 {Path.GetFileName(backup)}。";
             }
+            else if (s.SchemaVersion > CurrentSchemaVersion)
+            {
+                LastLoadNotice = $"设置文件版本 v{s.SchemaVersion} 比当前程序（v{CurrentSchemaVersion}）新，已按兼容方式加载，未知字段会被忽略。";
+            }
+            return s;
         }
-        catch { /* 配置坏了就用默认值，别让程序起不来 */ }
-        return new AppSettings();
+        catch (Exception ex)
+        {
+            var backup = BackupExisting($"corrupt-{DateTime.Now:yyyyMMdd-HHmmss}");
+            LastLoadNotice = backup is null
+                ? $"设置文件无法读取，已使用默认设置：{ex.Message}"
+                : $"设置文件损坏，已备份为 {Path.GetFileName(backup)} 并恢复默认设置：{ex.Message}";
+            return new AppSettings { SchemaVersion = CurrentSchemaVersion };
+        }
+    }
+
+    /// <summary>把旧版/手改 JSON 里的 null 集合和字符串字段规整为可用值；不改变任何用户意图。</summary>
+    public void NormalizeForUse()
+    {
+        Printer ??= string.Empty;
+        DailyPages ??= string.Empty;
+        CoverSequenceTemplateId ??= string.Empty;
+        ExternalWordProgId ??= string.Empty;
+        ExternalWordProcessName ??= string.Empty;
+        ExternalSpreadsheetProgId ??= string.Empty;
+        ExternalSpreadsheetProcessName ??= string.Empty;
+        ExternalPdfEditorPath ??= string.Empty;
+        SkippedVersion ??= string.Empty;
+        CoverSequenceTemplates ??= new List<CoverSequenceTemplate>();
+        CoverSequenceTemplates = CoverSequenceTemplates.Where(t => t is not null).ToList();
+        foreach (var template in CoverSequenceTemplates)
+        {
+            template.Id ??= string.Empty;
+            template.Name ??= string.Empty;
+            template.Pattern ??= string.Empty;
+        }
+    }
+
+    private static string? BackupExisting(string tag)
+    {
+        try
+        {
+            if (!File.Exists(FilePath)) return null;
+            var backup = FilePath + $".{tag}.bak";
+            File.Copy(FilePath, backup, overwrite: false);
+            return backup;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public void Save()
@@ -132,6 +199,7 @@ public sealed class AppSettings
         // 先写临时文件再替换，避免写一半崩溃留下损坏的配置
         try
         {
+            SchemaVersion = CurrentSchemaVersion;
             Directory.CreateDirectory(DataDir);
             var tmp = FilePath + ".tmp";
             File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));

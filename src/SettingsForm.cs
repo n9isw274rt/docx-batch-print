@@ -12,11 +12,13 @@ public sealed class SettingsForm : Form
     private readonly Label _status;
     private readonly List<CoverSequenceTemplate> _sequenceTemplates;
     private ExternalToolSettings _externalTools;
+    private readonly AppSettings _baseForExport;
 
     public SettingsForm(AppSettings cfg)
     {
         _sequenceTemplates = CloneTemplates(cfg.CoverSequenceTemplates);
         _externalTools = ExternalToolSettings.From(cfg);
+        _baseForExport = SettingsTransfer.Clone(cfg);
 
         Text = "设置";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -25,7 +27,7 @@ public sealed class SettingsForm : Form
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 860);
+        ClientSize = new Size(560, 930);
 
         _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
@@ -78,6 +80,34 @@ public sealed class SettingsForm : Form
             AccessibleName = "配置外部工具",
         };
         externalToolsButton.Click += (_, _) => EditExternalTools();
+        var exportSettingsButton = new Button
+        {
+            Text = "导出全部设置…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(0, 2, 8, 2),
+            AccessibleName = "导出全部设置",
+        };
+        exportSettingsButton.Click += (_, _) => ExportAllSettings();
+        var importSettingsButton = new Button
+        {
+            Text = "导入设置文件…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(0, 2, 0, 2),
+            AccessibleName = "导入设置文件",
+        };
+        importSettingsButton.Click += (_, _) => ImportSettingsFile();
+        var transferFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+        };
+        transferFlow.Controls.Add(exportSettingsButton);
+        transferFlow.Controls.Add(importSettingsButton);
 
         var root = new TableLayoutPanel
         {
@@ -136,6 +166,8 @@ public sealed class SettingsForm : Form
         {
             ("日志保留（天）", _logDays,
                 "0 表示永不清理；启动和保存设置时会清理过期日志。默认 30 天。"),
+            ("配置导入导出", transferFlow,
+                "导出包含全部设置，并带上本页尚未保存的修改；导入会先校验 JSON、备份当前 settings.json，再原子替换为新设置，需重启程序后生效。"),
             ("", new Label
             {
                 AutoSize = true,
@@ -360,6 +392,80 @@ public sealed class SettingsForm : Form
             .Where(t => t is not null)
             .Select(t => new CoverSequenceTemplate { Id = t.Id ?? string.Empty, Name = t.Name ?? string.Empty, Pattern = t.Pattern ?? string.Empty })
             .ToList();
+
+    private void ApplyDialogValuesTo(AppSettings target)
+    {
+        target.TimeoutSec = (int)_timeout.Value;
+        target.HangSeconds = (int)_hang.Value;
+        target.CoverPairStepIntervalMs = (int)_pairIntervalMs.Value;
+        target.CoverPairWaitDrainEachStep = _pairWaitDrain.Checked;
+        target.CoverSequenceTemplates = CloneTemplates(_sequenceTemplates);
+        _externalTools.ApplyTo(target);
+        target.LogRetentionDays = (int)_logDays.Value;
+        target.AutoCheckUpdate = _autoCheck.Checked;
+        target.AutoInstallUpdate = _autoInstall.Checked;
+    }
+
+    private void ExportAllSettings()
+    {
+        using var dlg = new SaveFileDialog
+        {
+            Title = "导出 DocxPrint 设置",
+            Filter = "DocxPrint 设置文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+            FileName = $"DocxPrint-settings-{DateTime.Now:yyyyMMdd-HHmmss}.json",
+            DefaultExt = "json",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var snapshot = SettingsTransfer.Clone(_baseForExport);
+        ApplyDialogValuesTo(snapshot);
+        if (!SettingsTransfer.Export(snapshot, dlg.FileName, out var error))
+        {
+            MessageBox.Show(this, error ?? "导出失败。", "导出设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _status.ForeColor = SystemColors.GrayText;
+        _status.Text = $"已导出全部设置：{dlg.FileName}";
+        MessageBox.Show(this, $"已导出全部设置（包含本页尚未保存的修改）：\r\n{dlg.FileName}", "导出设置",
+            MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ImportSettingsFile()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "导入 DocxPrint 设置",
+            Filter = "DocxPrint 设置文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var imported = SettingsTransfer.ImportFile(dlg.FileName, out var error);
+        if (imported is null)
+        {
+            MessageBox.Show(this, error ?? "设置文件无效。", "导入设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (MessageBox.Show(this,
+                "将用该文件覆盖当前的全部设置（打印模式/份数、顺序模板、外部工具、窗口位置、更新偏好等）。\r\n" +
+                $"导入前会把现有 {AppSettings.FilePath} 复制为带时间戳的 .before-import-*.bak 备份。\r\n\r\n" +
+                "导入后需要关闭并重新启动本程序才会生效；本页当前未保存的修改会被放弃。继续吗？",
+                "导入设置", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        var backup = SettingsTransfer.InstallToFile(imported, AppSettings.FilePath, out var installError);
+        if (installError is not null)
+        {
+            MessageBox.Show(this, installError, "导入设置", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var backupText = backup is null ? "原设置文件不存在，无需备份。" : $"原设置已备份：{backup}";
+        MessageBox.Show(this,
+            $"设置已导入：{dlg.FileName}\r\n{backupText}\r\n\r\n请关闭并重新启动本程序后生效。",
+            "导入设置", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        // 以 Cancel 关闭设置对话框，避免 MainForm 把导入前的旧控件值重新保存覆盖刚导入的文件。
+        DialogResult = DialogResult.Cancel;
+        Close();
+    }
 
     private static void OpenDataDir()
     {

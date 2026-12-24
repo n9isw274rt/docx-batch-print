@@ -1,0 +1,149 @@
+using System.Text.Json;
+using Xunit;
+
+namespace DocxPrint.Tests;
+
+public class SettingsTransferTests
+{
+    [Fact]
+    public void Parse_LegacyJsonWithoutSchema_GetsCurrentVersionAndNormalizesNulls()
+    {
+        const string json = """
+        {
+          "Printer": "HP",
+          "TimeoutSec": 123,
+          "DailyPages": null,
+          "CoverSequenceTemplateId": null,
+          "ExternalWordProgId": null,
+          "CoverSequenceTemplates": [
+            { "Id": "a", "Name": "规则", "Pattern": "皮内皮内" },
+            null
+          ]
+        }
+        """;
+        var settings = SettingsTransfer.Parse(json, out var error);
+
+        Assert.Null(error);
+        Assert.NotNull(settings);
+        Assert.Equal(AppSettings.CurrentSchemaVersion, settings!.SchemaVersion);
+        Assert.Equal("HP", settings.Printer);
+        Assert.Equal(string.Empty, settings.DailyPages);
+        Assert.Equal(string.Empty, settings.CoverSequenceTemplateId);
+        Assert.Equal(string.Empty, settings.ExternalWordProgId);
+        Assert.Single(settings.CoverSequenceTemplates);
+        Assert.Equal("皮内皮内", settings.CoverSequenceTemplates[0].Pattern);
+    }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("{}")]
+    [InlineData("not json")]
+    [InlineData("null")]
+    public void Parse_InvalidInput_GivesError(string json)
+    {
+        var settings = SettingsTransfer.Parse(json, out var error);
+        Assert.Null(settings);
+        Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void Parse_NewerSchema_IsRejectedWithClearError()
+    {
+        var json = JsonSerializer.Serialize(new AppSettings { SchemaVersion = AppSettings.CurrentSchemaVersion + 1 });
+        var settings = SettingsTransfer.Parse(json, out var error);
+        Assert.Null(settings);
+        Assert.Contains("更新", error);
+    }
+
+    [Fact]
+    public void ExportAndImportFile_RoundTripAllKeyFields()
+    {
+        var original = new AppSettings
+        {
+            Printer = "HP 测试",
+            PrintMode = 1,
+            CoverSource = 1,
+            CoverCopies = 6,
+            ContentCopies = 3,
+            TimeoutSec = 321,
+            HangSeconds = 99,
+            ExternalWordProgId = "Word.Application",
+            ExternalSpreadsheetProgId = "Excel.Application",
+            ExternalPdfEditorPath = @"D:\Tools\PDFXEdit.exe",
+            CoverSequenceTemplateId = "custom-1",
+            CoverSequenceTemplates = new List<CoverSequenceTemplate>
+            {
+                new() { Id = "custom-1", Name = "3-2-1", Pattern = "皮3 内 皮2 内 皮 内" },
+            },
+        };
+        var tempDir = Path.Combine(Path.GetTempPath(), "DocxPrintTests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var path = Path.Combine(tempDir, "export.json");
+        try
+        {
+            Assert.True(SettingsTransfer.Export(original, path, out var exportError));
+            Assert.Null(exportError);
+
+            var loaded = SettingsTransfer.ImportFile(path, out var importError);
+            Assert.Null(importError);
+            Assert.NotNull(loaded);
+            Assert.Equal("HP 测试", loaded!.Printer);
+            Assert.Equal(1, loaded.PrintMode);
+            Assert.Equal(6, loaded.CoverCopies);
+            Assert.Equal(321, loaded.TimeoutSec);
+            Assert.Equal(99, loaded.HangSeconds);
+            Assert.Equal("Word.Application", loaded.ExternalWordProgId);
+            Assert.Equal("Excel.Application", loaded.ExternalSpreadsheetProgId);
+            Assert.Equal(@"D:\Tools\PDFXEdit.exe", loaded.ExternalPdfEditorPath);
+            Assert.Equal("custom-1", loaded.CoverSequenceTemplateId);
+            Assert.Equal("皮3 内 皮2 内 皮 内", Assert.Single(loaded.CoverSequenceTemplates).Pattern);
+            Assert.Equal(AppSettings.CurrentSchemaVersion, loaded.SchemaVersion);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void InstallToFile_BacksUpExistingSettingsAndWritesAtomically()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "DocxPrintTests-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        var target = Path.Combine(tempDir, "settings.json");
+        File.WriteAllText(target, """{"Printer":"旧设置","SchemaVersion":1}""");
+        try
+        {
+            var imported = new AppSettings { Printer = "新设置", TimeoutSec = 456, SchemaVersion = 0 };
+            var backup = SettingsTransfer.InstallToFile(imported, target, out var error);
+
+            Assert.Null(error);
+            Assert.NotNull(backup);
+            Assert.True(File.Exists(backup));
+            Assert.Contains("旧设置", File.ReadAllText(backup));
+
+            var installed = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(target))!;
+            Assert.Equal("新设置", installed.Printer);
+            Assert.Equal(456, installed.TimeoutSec);
+            Assert.Equal(AppSettings.CurrentSchemaVersion, installed.SchemaVersion);
+            Assert.False(File.Exists(target + ".tmp"));
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void Clone_IsDeepForTemplatesAndExternalSettings()
+    {
+        var source = new AppSettings();
+        source.CoverSequenceTemplates[0].Name = "原始名字";
+        var clone = SettingsTransfer.Clone(source);
+        clone.CoverSequenceTemplates[0].Name = "克隆后改名";
+        clone.ExternalPdfEditorPath = @"C:\other.exe";
+
+        Assert.Equal("原始名字", source.CoverSequenceTemplates[0].Name);
+        Assert.Equal(string.Empty, source.ExternalPdfEditorPath);
+    }
+}
