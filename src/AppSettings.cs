@@ -2,9 +2,20 @@ using System.Text.Json;
 
 namespace DocxPrint;
 
+/// <summary>某台打印机的专属调度配置；存在时覆盖对应位置的全局参数（其余设置仍用全局值）。</summary>
+public sealed class PrinterProfile
+{
+    public int TimeoutSec { get; set; } = 180;
+    public int HangSeconds { get; set; } = 120;
+    public int CoverPairStepIntervalMs { get; set; } = 1000;
+    public bool CoverPairWaitDrainEachStep { get; set; } = true;
+    public int QueueGraceMs { get; set; } = 2500;
+    public int QueuePollMs { get; set; } = 250;
+}
+
 public sealed class AppSettings
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>配置格式版本。旧文件没有该字段时为 0，Load 会备份并迁移到当前版本。</summary>
     public int SchemaVersion { get; set; }
@@ -110,6 +121,9 @@ public sealed class AppSettings
     /// <summary>运行期间自动检查更新的间隔（分钟）。默认 30。</summary>
     public int UpdateCheckIntervalMin { get; set; } = 30;
 
+    /// <summary>按打印机名称保存的专属配置档（键忽略大小写；开始打印时优先覆盖全局调度参数）。</summary>
+    public Dictionary<string, PrinterProfile> PrinterProfiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>日志保留天数，0 表示不清理。</summary>
     public int LogRetentionDays { get; set; } = 30;
 
@@ -189,6 +203,31 @@ public sealed class AppSettings
             template.Name ??= string.Empty;
             template.Pattern ??= string.Empty;
         }
+        PrinterProfiles ??= new Dictionary<string, PrinterProfile>(StringComparer.OrdinalIgnoreCase);
+        var normalizedProfiles = new Dictionary<string, PrinterProfile>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in PrinterProfiles)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null) continue;
+            normalizedProfiles[pair.Key.Trim()] = pair.Value;
+        }
+        PrinterProfiles = normalizedProfiles;
+    }
+
+    /// <summary>返回该打印机生效的调度参数：有专属配置档用档，否则用全局超时/间隔值。</summary>
+    public PrinterProfile ResolveTuning(string? printerName)
+    {
+        if (!string.IsNullOrWhiteSpace(printerName) && PrinterProfiles is not null &&
+            PrinterProfiles.TryGetValue(printerName.Trim(), out var profile) && profile is not null)
+            return profile;
+        return new PrinterProfile
+        {
+            TimeoutSec = TimeoutSec,
+            HangSeconds = HangSeconds,
+            CoverPairStepIntervalMs = CoverPairStepIntervalMs,
+            CoverPairWaitDrainEachStep = CoverPairWaitDrainEachStep,
+            QueueGraceMs = QueueGraceMs,
+            QueuePollMs = QueuePollMs,
+        };
     }
 
     private static string? BackupExisting(string tag)

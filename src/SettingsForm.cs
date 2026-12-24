@@ -17,12 +17,19 @@ public sealed class SettingsForm : Form
     private readonly List<CoverSequenceTemplate> _sequenceTemplates;
     private ExternalToolSettings _externalTools;
     private readonly AppSettings _baseForExport;
+    private readonly CheckBox _profileEnabled;
+    private readonly Dictionary<string, PrinterProfile> _printerProfiles;
+    private readonly string _profilePrinter;
+    private bool _syncingTuning;
 
-    public SettingsForm(AppSettings cfg)
+    public SettingsForm(AppSettings cfg, string? activePrinterName = null)
     {
         _sequenceTemplates = CloneTemplates(cfg.CoverSequenceTemplates);
         _externalTools = ExternalToolSettings.From(cfg);
         _baseForExport = SettingsTransfer.Clone(cfg);
+        _printerProfiles = CloneProfiles(cfg.PrinterProfiles);
+        _profilePrinter = !string.IsNullOrWhiteSpace(activePrinterName) ? activePrinterName.Trim() : (cfg.Printer ?? string.Empty).Trim();
+        _printerProfiles.TryGetValue(_profilePrinter, out var initialProfile);
 
         Text = "设置";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -33,15 +40,15 @@ public sealed class SettingsForm : Form
         AutoScaleMode = AutoScaleMode.Font;
         ClientSize = new Size(560, 700);
 
-        _timeout = Number(cfg.TimeoutSec, 10, 3600, 10);
+        _timeout = Number(initialProfile?.TimeoutSec ?? cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";
-        _hang = Number(cfg.HangSeconds, 10, 3600, 10);
+        _hang = Number(initialProfile?.HangSeconds ?? cfg.HangSeconds, 10, 3600, 10);
         _hang.AccessibleName = "WPS 卡死判定（秒）";
-        _pairIntervalMs = Number(cfg.CoverPairStepIntervalMs, 0, 60000, 100);
+        _pairIntervalMs = Number(initialProfile?.CoverPairStepIntervalMs ?? cfg.CoverPairStepIntervalMs, 0, 60000, 100);
         _pairIntervalMs.AccessibleName = "顺序模板每步间隔（毫秒）";
-        _queueGraceMs = Number(cfg.QueueGraceMs, 0, 10000, 100);
+        _queueGraceMs = Number(initialProfile?.QueueGraceMs ?? cfg.QueueGraceMs, 0, 10000, 100);
         _queueGraceMs.AccessibleName = "队列空窗宽限（毫秒）";
-        _queuePollMs = Number(cfg.QueuePollMs, 50, 5000, 50);
+        _queuePollMs = Number(initialProfile?.QueuePollMs ?? cfg.QueuePollMs, 50, 5000, 50);
         _queuePollMs.AccessibleName = "队列轮询（毫秒）";
         _statusRefreshSec = Number(cfg.StatusRefreshSec, 3, 3600, 1);
         _statusRefreshSec.AccessibleName = "打印机状态刷新（秒）";
@@ -51,9 +58,21 @@ public sealed class SettingsForm : Form
         {
             Text = "顺序模板每步先等队列清空",
             AutoSize = true,
-            Checked = cfg.CoverPairWaitDrainEachStep,
+            Checked = initialProfile?.CoverPairWaitDrainEachStep ?? cfg.CoverPairWaitDrainEachStep,
             Margin = new Padding(0, 2, 0, 2),
         };
+        _profileEnabled = new CheckBox
+        {
+            Text = _profilePrinter.Length > 0
+                ? $"为「{_profilePrinter}」保存专属配置（覆盖上面的超时/间隔等调度参数）"
+                : "当前没有选中打印机，无法保存专属配置",
+            AutoSize = true,
+            MaximumSize = new Size(500, 0),
+            Checked = initialProfile is not null,
+            Enabled = _profilePrinter.Length > 0,
+            Margin = new Padding(0, 2, 0, 2),
+        };
+        _profileEnabled.CheckedChanged += (_, _) => OnProfileToggled();
         _logDays = Number(cfg.LogRetentionDays, 0, 3650, 5);
         _logDays.AccessibleName = "日志保留天数";
 
@@ -197,6 +216,11 @@ public sealed class SettingsForm : Form
             ("更新检查间隔（分钟）", _updateIntervalMin,
                 "运行期间自动检查更新的间隔（启动时仍会检查一次）。默认 30 分钟；5–1440。"),
         });
+        var profileGroup = Group("按打印机专属配置", new (string Label, Control Control, string Hint)[]
+        {
+            ("", _profileEnabled,
+                "勾选后：本页的队列超时、卡死判定、顺序模板步间隔/每步等队列，以及队列空窗宽限/轮询会保存为当前打印机的专属配置；开始打印该打印机时自动覆盖全局值（其他打印机仍用全局值）。取消勾选并确定会删除此打印机的专属配置并恢复全局值。"),
+        });
 
         var tabs = new TabControl
         {
@@ -206,7 +230,7 @@ public sealed class SettingsForm : Form
         };
         tabs.TabPages.Add(MakePage("打印与队列", printGroup));
         tabs.TabPages.Add(MakePage("日志 · 更新 · 配置", logConfigGroup, updateGroup));
-        tabs.TabPages.Add(MakePage("高级调度", advancedGroup));
+        tabs.TabPages.Add(MakePage("高级调度", advancedGroup, profileGroup));
 
         var root = new TableLayoutPanel
         {
@@ -413,12 +437,22 @@ public sealed class SettingsForm : Form
     private void ResetDefaults()
     {
         var d = new AppSettings();
-        _timeout.Value = d.TimeoutSec;
-        _hang.Value = d.HangSeconds;
-        _pairIntervalMs.Value = d.CoverPairStepIntervalMs;
-        _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
-        _queueGraceMs.Value = d.QueueGraceMs;
-        _queuePollMs.Value = d.QueuePollMs;
+        _syncingTuning = true;
+        try
+        {
+            _timeout.Value = d.TimeoutSec;
+            _hang.Value = d.HangSeconds;
+            _pairIntervalMs.Value = d.CoverPairStepIntervalMs;
+            _pairWaitDrain.Checked = d.CoverPairWaitDrainEachStep;
+            _queueGraceMs.Value = d.QueueGraceMs;
+            _queuePollMs.Value = d.QueuePollMs;
+            _printerProfiles.Clear();
+            _profileEnabled.Checked = false;
+        }
+        finally
+        {
+            _syncingTuning = false;
+        }
         _statusRefreshSec.Value = d.StatusRefreshSec;
         _updateIntervalMin.Value = d.UpdateCheckIntervalMin;
         _sequenceTemplates.Clear();
@@ -457,14 +491,109 @@ public sealed class SettingsForm : Form
             .Select(t => new CoverSequenceTemplate { Id = t.Id ?? string.Empty, Name = t.Name ?? string.Empty, Pattern = t.Pattern ?? string.Empty })
             .ToList();
 
+    private static Dictionary<string, PrinterProfile> CloneProfiles(IReadOnlyDictionary<string, PrinterProfile>? source)
+    {
+        var copy = new Dictionary<string, PrinterProfile>(StringComparer.OrdinalIgnoreCase);
+        if (source is null) return copy;
+        foreach (var pair in source)
+        {
+            if (string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null) continue;
+            var p = pair.Value;
+            copy[pair.Key.Trim()] = new PrinterProfile
+            {
+                TimeoutSec = p.TimeoutSec,
+                HangSeconds = p.HangSeconds,
+                CoverPairStepIntervalMs = p.CoverPairStepIntervalMs,
+                CoverPairWaitDrainEachStep = p.CoverPairWaitDrainEachStep,
+                QueueGraceMs = p.QueueGraceMs,
+                QueuePollMs = p.QueuePollMs,
+            };
+        }
+        return copy;
+    }
+
+    private PrinterProfile GlobalTuning() => new()
+    {
+        TimeoutSec = _baseForExport.TimeoutSec,
+        HangSeconds = _baseForExport.HangSeconds,
+        CoverPairStepIntervalMs = _baseForExport.CoverPairStepIntervalMs,
+        CoverPairWaitDrainEachStep = _baseForExport.CoverPairWaitDrainEachStep,
+        QueueGraceMs = _baseForExport.QueueGraceMs,
+        QueuePollMs = _baseForExport.QueuePollMs,
+    };
+
+    private PrinterProfile CurrentTuning() => new()
+    {
+        TimeoutSec = (int)_timeout.Value,
+        HangSeconds = (int)_hang.Value,
+        CoverPairStepIntervalMs = (int)_pairIntervalMs.Value,
+        CoverPairWaitDrainEachStep = _pairWaitDrain.Checked,
+        QueueGraceMs = (int)_queueGraceMs.Value,
+        QueuePollMs = (int)_queuePollMs.Value,
+    };
+
+    private void SetTuningValues(PrinterProfile p)
+    {
+        _syncingTuning = true;
+        try
+        {
+            _timeout.Value = Math.Clamp(p.TimeoutSec, 10, 3600);
+            _hang.Value = Math.Clamp(p.HangSeconds, 10, 3600);
+            _pairIntervalMs.Value = Math.Clamp(p.CoverPairStepIntervalMs, 0, 60000);
+            _pairWaitDrain.Checked = p.CoverPairWaitDrainEachStep;
+            _queueGraceMs.Value = Math.Clamp(p.QueueGraceMs, 0, 10000);
+            _queuePollMs.Value = Math.Clamp(p.QueuePollMs, 50, 5000);
+        }
+        finally
+        {
+            _syncingTuning = false;
+        }
+    }
+
+    private void OnProfileToggled()
+    {
+        if (_syncingTuning) return;
+        if (_profileEnabled.Checked)
+        {
+            if (_printerProfiles.TryGetValue(_profilePrinter, out var existing)) SetTuningValues(existing);
+            // 新配置：保留当前对话框里的数值作为草稿。
+        }
+        else
+        {
+            SetTuningValues(GlobalTuning());
+        }
+    }
+
+    /// <summary>应用调度参数：启用专属配置时写 PrinterProfiles 并保留全局值；否则写全局值并移除此打印机配置档。</summary>
+    public void ApplyTuningTo(AppSettings target)
+    {
+        if (_profileEnabled.Checked && _profilePrinter.Length > 0)
+        {
+            _printerProfiles[_profilePrinter] = CurrentTuning();
+            target.TimeoutSec = _baseForExport.TimeoutSec;
+            target.HangSeconds = _baseForExport.HangSeconds;
+            target.CoverPairStepIntervalMs = _baseForExport.CoverPairStepIntervalMs;
+            target.CoverPairWaitDrainEachStep = _baseForExport.CoverPairWaitDrainEachStep;
+            target.QueueGraceMs = _baseForExport.QueueGraceMs;
+            target.QueuePollMs = _baseForExport.QueuePollMs;
+        }
+        else
+        {
+            if (_profilePrinter.Length > 0) _printerProfiles.Remove(_profilePrinter);
+            var current = CurrentTuning();
+            target.TimeoutSec = current.TimeoutSec;
+            target.HangSeconds = current.HangSeconds;
+            target.CoverPairStepIntervalMs = current.CoverPairStepIntervalMs;
+            target.CoverPairWaitDrainEachStep = current.CoverPairWaitDrainEachStep;
+            target.QueueGraceMs = current.QueueGraceMs;
+            target.QueuePollMs = current.QueuePollMs;
+        }
+        target.PrinterProfiles = CloneProfiles(_printerProfiles);
+    }
+
     private void ApplyDialogValuesTo(AppSettings target)
     {
-        target.TimeoutSec = (int)_timeout.Value;
-        target.HangSeconds = (int)_hang.Value;
-        target.CoverPairStepIntervalMs = (int)_pairIntervalMs.Value;
-        target.CoverPairWaitDrainEachStep = _pairWaitDrain.Checked;
-        target.QueueGraceMs = (int)_queueGraceMs.Value;
-        target.QueuePollMs = (int)_queuePollMs.Value;
+        ApplyTuningTo(target);
         target.StatusRefreshSec = (int)_statusRefreshSec.Value;
         target.UpdateCheckIntervalMin = (int)_updateIntervalMin.Value;
         target.CoverSequenceTemplates = CloneTemplates(_sequenceTemplates);
@@ -554,6 +683,8 @@ public sealed class SettingsForm : Form
     public bool CoverPairWaitDrainEachStep => _pairWaitDrain.Checked;
     public int QueueGraceMs => (int)_queueGraceMs.Value;
     public int QueuePollMs => (int)_queuePollMs.Value;
+    public bool PrinterProfileEnabled => _profileEnabled.Checked;
+    public string PrinterProfileName => _profilePrinter;
     public int StatusRefreshSec => (int)_statusRefreshSec.Value;
     public int UpdateCheckIntervalMin => (int)_updateIntervalMin.Value;
     public List<CoverSequenceTemplate> CoverSequenceTemplates => CloneTemplates(_sequenceTemplates);

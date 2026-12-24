@@ -2406,15 +2406,10 @@ public sealed class MainForm : Form
 
     private void OpenSettings()
     {
-        using var dlg = new SettingsForm(_cfg);
+        using var dlg = new SettingsForm(_cfg, Selected?.Name);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
 
-        _cfg.TimeoutSec = dlg.TimeoutSec;
-        _cfg.HangSeconds = dlg.HangSeconds;
-        _cfg.CoverPairStepIntervalMs = dlg.CoverPairStepIntervalMs;
-        _cfg.CoverPairWaitDrainEachStep = dlg.CoverPairWaitDrainEachStep;
-        _cfg.QueueGraceMs = dlg.QueueGraceMs;
-        _cfg.QueuePollMs = dlg.QueuePollMs;
+        dlg.ApplyTuningTo(_cfg);
         _cfg.StatusRefreshSec = dlg.StatusRefreshSec;
         _cfg.UpdateCheckIntervalMin = dlg.UpdateCheckIntervalMin;
         _cfg.CoverSequenceTemplates = dlg.CoverSequenceTemplates;
@@ -2427,6 +2422,8 @@ public sealed class MainForm : Form
         ApplyTimerIntervals();
         CleanupOldLogs();
         RefreshCoverFileUi();
+        if (dlg.PrinterProfileName.Length > 0)
+            Log($"打印机专属配置：{dlg.PrinterProfileName} {(dlg.PrinterProfileEnabled ? "已启用/更新（开始打印时覆盖全局调度参数）" : "未启用，使用全局调度参数")}。");
 
         var autoDownload = _cfg.AutoCheckUpdate && _cfg.AutoInstallUpdate;
         Log($"设置已保存：队列超时 {_cfg.TimeoutSec}s，卡死判定 {_cfg.HangSeconds}s，" +
@@ -2449,6 +2446,9 @@ public sealed class MainForm : Form
         if (_statusTimer is not null)
             _statusTimer.Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000;
     }
+
+    /// <summary>开始打印时取该打印机的专属配置档；没有配置档则用全局调度参数。</summary>
+    private PrinterProfile ResolvePrinterTuning(string printerName) => _cfg.ResolveTuning(printerName);
 
     /// <summary>
     /// 清空当前打印机的整个队列（含别人提交的作业），不做二次确认。
@@ -2691,13 +2691,21 @@ public sealed class MainForm : Form
             return;
         }
 
+        var printerTuning = ResolvePrinterTuning(printer.Name);
+        var effectiveTimeoutSec = Math.Clamp(printerTuning.TimeoutSec, 10, 3600);
+        var effectiveHangSec = Math.Clamp(printerTuning.HangSeconds, 10, 3600);
+        var effectiveStepIntervalMs = Math.Clamp(printerTuning.CoverPairStepIntervalMs, 0, 60000);
+        var effectiveWaitDrain = printerTuning.CoverPairWaitDrainEachStep;
+        var effectiveQueueGraceMs = Math.Clamp(printerTuning.QueueGraceMs, 0, 30000);
+        var effectiveQueuePollMs = Math.Clamp(printerTuning.QueuePollMs, 50, 5000);
+
         if (printer.IsOffline &&
             MessageBox.Show($"打印机「{printer.Name}」当前显示为离线，作业会堆在队列里。\r\n仍然继续？",
                 "打印机离线", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
 
         if (printer.NeedsInteraction &&
-            MessageBox.Show($"「{printer.Name}」会弹另存为对话框，批量打印会一直等（每份最多 {_cfg.TimeoutSec}s）。\r\n" +
+            MessageBox.Show($"「{printer.Name}」会弹另存为对话框，批量打印会一直等（每份最多 {effectiveTimeoutSec}s）。\r\n" +
                             "建议改用真实打印机或 priPrinter 这类虚拟打印机。\r\n仍然继续？",
                 "需要交互的打印机", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
@@ -2713,9 +2721,9 @@ public sealed class MainForm : Form
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
         var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText,
-            _cfg.TimeoutSec, _cfg.HangSeconds, intervalSec,
-            _cfg.CoverPairStepIntervalMs, _cfg.CoverPairWaitDrainEachStep,
-            _cfg.QueueGraceMs, _cfg.QueuePollMs,
+            effectiveTimeoutSec, effectiveHangSec, intervalSec,
+            effectiveStepIntervalMs, effectiveWaitDrain,
+            effectiveQueueGraceMs, effectiveQueuePollMs,
             _cfg.ExternalWordProgId, _cfg.ExternalWordProcessName,
             _cfg.ExternalSpreadsheetProgId, _cfg.ExternalSpreadsheetProcessName,
             _cfg.ExternalPdfEditorPath);
@@ -2760,13 +2768,13 @@ public sealed class MainForm : Form
                     ? $"先补 {plan.ExtraCoverCopies} 张封皮，再（封皮 → 内容）×{plan.ContentCopies}"
                     : $"（封皮 → 内容）×{plan.ContentCopies}";
             Log($"开始打印 1 组（2 个文件）→ {printer.Name}（封面/内容双文件：{coverName}（封皮）×{plan.CoverCopies}、{contentName}（内容）×{plan.ContentCopies}；{order}；" +
-                $"{(_cfg.CoverPairWaitDrainEachStep ? "每步等队列清空" : "不等队列")}，步间隔 {_cfg.CoverPairStepIntervalMs}ms）");
+                $"{(effectiveWaitDrain ? "每步等队列清空" : "不等队列")}，步间隔 {effectiveStepIntervalMs}ms）");
         }
         else if (coverPageSequencePlan is not null)
         {
             var plan = coverPageSequencePlan;
             Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（封面/内容同文档：顺序模板「{CoverSequenceDisplayName(coverSequenceTemplate)}」：{CoverSequenceParser.DescribeSteps(plan.Steps)}；皮=第 1 页、内=第 2 页起；" +
-                $"{(_cfg.CoverPairWaitDrainEachStep ? "每步等队列清空" : "不等队列")}，步间隔 {_cfg.CoverPairStepIntervalMs}ms）");
+                $"{(effectiveWaitDrain ? "每步等队列清空" : "不等队列")}，步间隔 {effectiveStepIntervalMs}ms）");
         }
         else
         {

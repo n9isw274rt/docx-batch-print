@@ -173,4 +173,45 @@ public class SettingsTransferTests
         Assert.Equal(25, loaded.StatusRefreshSec);
         Assert.Equal(60, loaded.UpdateCheckIntervalMin);
     }
+
+    [Fact]
+    public void PrinterProfiles_OverrideGlobalTuningPerPrinter_AndRoundTrip()
+    {
+        var cfg = new AppSettings { TimeoutSec = 180, CoverPairStepIntervalMs = 1000, QueueGraceMs = 2500 };
+        cfg.PrinterProfiles["HP 测试"] = new PrinterProfile
+        {
+            TimeoutSec = 420,
+            HangSeconds = 150,
+            CoverPairStepIntervalMs = 1800,
+            CoverPairWaitDrainEachStep = false,
+            QueueGraceMs = 4000,
+            QueuePollMs = 400,
+        };
+
+        Assert.Equal(420, cfg.ResolveTuning("hp 测试").TimeoutSec);
+        Assert.Equal(1800, cfg.ResolveTuning("HP 测试").CoverPairStepIntervalMs);
+        Assert.False(cfg.ResolveTuning("HP 测试").CoverPairWaitDrainEachStep);
+        Assert.Equal(400, cfg.ResolveTuning("HP 测试").QueuePollMs);
+        // 没有专属配置的打印机仍用全局值。
+        Assert.Equal(180, cfg.ResolveTuning("其他打印机").TimeoutSec);
+        Assert.Equal(2500, cfg.ResolveTuning("其他打印机").QueueGraceMs);
+
+        var loaded = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(cfg))!;
+        loaded.NormalizeForUse();
+        Assert.Equal(420, loaded.ResolveTuning("hp 测试").TimeoutSec);
+        Assert.Equal(4, loaded.ResolveTuning("HP 测试").QueueGraceMs / 1000);
+    }
+
+    [Fact]
+    public void Clone_IsDeepForPrinterProfiles()
+    {
+        var source = new AppSettings();
+        source.PrinterProfiles["打印机 A"] = new PrinterProfile { TimeoutSec = 300 };
+        var clone = SettingsTransfer.Clone(source);
+        clone.PrinterProfiles["打印机 A"].TimeoutSec = 999;
+        clone.PrinterProfiles["打印机 B"] = new PrinterProfile();
+
+        Assert.Equal(300, source.PrinterProfiles["打印机 A"].TimeoutSec);
+        Assert.False(source.PrinterProfiles.ContainsKey("打印机 B"));
+    }
 }

@@ -194,6 +194,14 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 - 新增 `AppSettings` + `PrintOptions` 参数：`QueueGraceMs=2500`、`QueuePollMs=250`、`StatusRefreshSec=10`、`UpdateCheckIntervalMin=30`。`WaitDrain(..., graceMs, pollMs)` 用 `Math.Clamp` 后作为空窗宽限/轮询睡眠；全部 11 处调用传 `opt.QueueGraceMs/QueuePollMs`（Word/模板/PDF/表格/分套路径）。MainForm 构造的 `_updateTimer`/`_statusTimer` 初值从配置读取；`OpenSettings` 复制四个新字段、`ApplyTimerIntervals()` 重设定时器 Interval（`Clamp` 5–1440 分 / 3–3600 秒），日志追加 `高级调度：…`。`SettingsForm` Reset/ApplyDialog/属性同步新字段。
 - 测试：`SettingsTransferTests.AdvancedSchedulingDefaults_AndRoundTrip` 检查默认值、`PrintOptions` 默认值、JSON 往返；总测试 **276** 通过，Debug 构建 0 警告。三页截图均正常显示（无截断）；恢复默认会包含新字段默认值。说明：`PrintAttempts`/失败重试次数/300ms 等其余魔数尚未配置化（后续）；**按打印机配置档尚未实现**（下一轮）。
 
+## 按打印机配置档（P1c，2026-12-25）
+
+- 新增 `PrinterProfile`（`TimeoutSec`/`HangSeconds`/`CoverPairStepIntervalMs`/`CoverPairWaitDrainEachStep`/`QueueGraceMs`/`QueuePollMs`）与 `AppSettings.PrinterProfiles`（按打印机名；`NormalizeForUse` 重建 `OrdinalIgnoreCase` 字典并去除空键）。`SchemaVersion` 升到 **2**（旧 v1 自动备份 `.v1-时间.bak` 再迁移；v0→v2 同样兼容）。新增 `AppSettings.ResolveTuning(printerName)`：有配置档用档、否则用全局调度字段；`MainForm.ResolvePrinterTuning` 委托它。
+- `SettingsForm(AppSettings cfg, string? activePrinterName = null)` 增加可选参数（MainForm 传 `Selected?.Name`；UiSmoke/旧调用仍可 1 参）。构造时若活跃打印机有配置档，则读取它的 6 个调度值并把「按打印机专属配置」复选框置勾；否则显示全局值。高级调度页新增 group「按打印机专属配置」，一个复选框（文案含当前打印机名；无选中打印机时禁用）。切换勾选：勾上时若已有档则载入该档，否则保留当前控件值作为新档草稿；取消时从 `_baseForExport` 的全局值恢复控件。`ApplyTuningTo(AppSettings)`（public）在勾上时写 `PrinterProfiles[activePrinter]` 且保持全局调度值不变，取消时移除该打印机配置档并把对话框值写回全局；同时复制全部 profiles。`ApplyDialogValuesTo` 导出快照也走 `ApplyTuningTo`；重置默认会清空 profiles 并取消勾选。`MainForm.OpenSettings` 不再逐项赋 tuning 字段，而是 `dlg.ApplyTuningTo(_cfg)`，再保存并记录「打印机专属配置：… 已启用/未启用」。
+- 开始打印：`StartPrintingAsync` 用 `ResolvePrinterTuning(printer.Name)` 得到 `effectiveTimeoutSec` / `effectiveHangSec` / `effectiveStepIntervalMs` / `effectiveWaitDrain` / `effectiveQueueGraceMs` / `effectiveQueuePollMs`（均按原范围 `Math.Clamp`），供 `PrintOptions`、交互式打印机超时提示、顺序模板开始日志使用；其他打印机/没配置档的打印机仍用全局字段。profile 不改变状态刷新/更新间隔等全局值。
+- 测试：`SettingsTransferTests.PrinterProfiles_OverrideGlobalTuningPerPrinter_AndRoundTrip`（大小写不敏感匹配、无档回退全局、JSON 往返）、`Clone_IsDeepForPrinterProfiles`。总测试 **278** 通过。UiSmoke 离屏实测：`SettingsForm(cfg,"HP Test")` 显示 checked=True/timeout=300；`ApplyTuningTo` 后全局 timeout 仍 180、profile timeout=300/step=1200/grace=1500/waitDrain=False；取消勾选后控件恢复全局 180，`ApplyTuningTo` 删除 HP Test 档、全局 hang=100。三页截图与 `docs/screenshot-settings-advanced.png` 更新。真机出纸/真实 HP profile 未测（沿用原打印机环境问题）。
+- **仍未完成**：重试次数、失败后等待等剩余魔数配置化；P2（打印链路诊断、部分失败补打、批量配对、规则预览）及最终整体验收。
+
 ## 日常打印：间隔与页范围（2026-12-21）
 
 ### 参数与持久化
