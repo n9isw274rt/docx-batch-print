@@ -2,6 +2,14 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 开发流程加固与更新校验 fail-closed（2026-12-26，未发版）
+
+- **更新校验失败关闭**：`UpdateService.VerifyAsync` 改为始终返回 `UpdateVerification(Ok, Status, Message)`（`Verified` / `Mismatch` / `Unavailable`），不再用可空 `bool`；缺少清单地址、非 HTTPS、请求失败/取消、清单损坏或找不到对应条目、下载包读取失败都返回 `Ok=false`。`MainForm.DownloadUpdateAsync` 与 `UpdateForm.InstallAsync` 均改为 `!verification.Ok` 即拒绝并显示原因；`UpdateService.ChecksumUrlForSource(info, usedGitee)` 统一选择与来源一致的清单地址。`MainForm` 记录 `_pendingZipFromGitee` 并传入 `UpdateForm`，预下载分支在安装前用**同一来源**的清单重新校验，不再只信任后台校验结果，也不跨源混用。新增测试覆盖匹配（大小写与 `*` 文件名）、哈希不匹配、清单为空/缺条目/垃圾行、取清单抛异常/取消、哈希阶段取消、下载文件缺失、清单地址缺失或非 HTTPS、按来源选择清单；不访问真实网络。已知边界：Gitee 包下载成功但校验清单不可用或不匹配时拒绝安装，不会自动改用 GitHub 重下，用户可重试或手动下载。
+- **工具链固定**：新增 `global.json` 固定 SDK `9.0.321`（`latestFeature`）；主项目和测试项目的 `LangVersion` 均固定 `13.0`；`DebugType` 仅 Release 为 `none`，Debug 保留 portable PDB；测试项目启用 `RestorePackagesWithLockFile` 并提交 `tests\DocxPrint.Tests\packages.lock.json`。新增 `.gitattributes`：文本统一 LF 存储/检出，`.cmd`/`.bat` 保留 CRLF，图片/Office/PDF 标为二进制；`.editorconfig` 同步 LF。现有代码大量使用单行 `if/for`，`csharp_prefer_braces` 保持为 `suggestion`，避免格式门禁迫使一次性重排全部源码。`prototype/` 与本地设计稿 `ui-redesign-mockups.html` 加入 `.gitignore`，保留在本地但不进入发布。
+- **统一检查与发布门禁**：`tools\check.ps1` 自动找到可用的 SDK，依次执行测试项目 `restore --locked-mode` → Release `build -warnaserror --no-restore` → Release `test --no-restore` → 两个项目 `dotnet format --verify-no-changes --no-restore`。`tools\release.ps1` 改调它。`.github/workflows/build.yml` 在 push main、PR、手动触发时运行同一脚本；`release.yml` 先按 tag/手动输入检出正确提交、校验 tag 与 `csproj` 的 `Version` 一致并跑检查，然后才发布。所有第三方 Actions 固定到完整 commit SHA。`.githooks/pre-push` 在向 main 推送前自动运行统一检查（标签推送跳过），本机已设 `core.hooksPath=.githooks`。
+- **文档与发布说明**：README 修正“两个文件只支持一对”的过期说明，统一为单对或成对多对批量，并去掉过期的固定包体积；`release.ps1` 的 release notes 模板不再写死约 330 KB。CONTRIBUTING 记录上述检查、工具链、hook 与“历史 DEVELOPMENT 固定测试数保留、当前说明不写死”的口径；AGENTS 压缩为硬约束与入口索引。历史 release notes 不改。
+- **验证**：使用用户目录 .NET SDK 9.0.321，经 `tools\check.ps1` 完成锁定还原、Release 构建 0 警告、测试全部通过（含新增更新校验用例，数量以脚本实际输出为准）、两个项目格式检查通过；验证了主项目与测试项目 Release 均不产出 PDB、Debug 均产出 portable PDB。本次仅本地提交，**未改版本号、未发版、未推送**。实际出纸、WPS/PDF 交互与真实升级仍属手工/发布流程边界，未因本次开发流程加固而自动化。
+
 ## 审计修复（v1.5.2，2026-12-25）
 
 - 基线：独立子智能体 `auditor` 对 v1.5.1（`a59b7f8`）只读审计，主代理复核。本轮只做 bugfix，不新增功能、不改配置格式（`SchemaVersion` 仍为 2），版本走 `v1.5.2` 完整发布流程。
