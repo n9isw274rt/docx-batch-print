@@ -21,6 +21,11 @@ public sealed record UpdateCheck(bool Ok, UpdateInfo? Info);
 /// <summary>下载结果；UsedGitee=true 表示更新包来自 Gitee 镜像（默认源）。</summary>
 public sealed record UpdateDownload(bool Ok, bool UsedGitee);
 
+public enum UpdateVerificationStatus { Verified, Mismatch, Unavailable }
+
+/// <summary>校验结果；只有 Verified 才允许安装，缺失/损坏的清单绝不能当成通过。</summary>
+public sealed record UpdateVerification(bool Ok, UpdateVerificationStatus Status, string Message);
+
 /// <summary>
 /// 更新检查与下载。检查失败一律静默（内网、代理、被墙都当没有更新），
 /// 只有用户点了"立即更新"或开启了自动下载才会真正下载。
@@ -56,6 +61,10 @@ public static class UpdateService
         var f = Uri.EscapeDataString(fileName.Trim());
         return $"https://gitee.com/{AppInfo.GiteeOwner}/{AppInfo.GiteeRepo}/releases/download/{t}/{f}";
     }
+
+    /// <summary>校验清单必须跟更新包的实际下载来源一致，不能把 Gitee 包配 GitHub 清单或反之。</summary>
+    public static string? ChecksumUrlForSource(UpdateInfo info, bool usedGitee) =>
+        usedGitee ? GiteeMirrorUrl(info.Tag, "SHA256SUMS.txt") : info.SumsUrl;
 
     public static async Task<UpdateCheck> CheckAsync(CancellationToken ct)
     {
@@ -193,38 +202,64 @@ public static class UpdateService
     }
 
     /// <summary>
-    /// 用 Release 里的 SHA256SUMS.txt 校验下载文件。返回 null 表示拿不到校验清单（无法验证）。
+    /// 用 Release 里的 SHA256SUMS.txt 校验下载文件。失败关闭：清单/文件/请求任一不可用都返回 Ok=false。
     /// </summary>
-    public static async Task<bool?> VerifyAsync(string filePath, string assetName, string? sumsUrl, CancellationToken ct)
-    {
-        if (string.IsNullOrEmpty(sumsUrl) || string.IsNullOrEmpty(assetName)) return null;
+    public static Task<UpdateVerification> VerifyAsync(string filePath, string assetName, string? sumsUrl, CancellationToken ct) =>
+        VerifyAsync(filePath, assetName, sumsUrl, ct, static (url, token) => Http.GetStringAsync(url, token));
 
+    internal static async Task<UpdateVerification> VerifyAsync(string filePath, string assetName, string? sumsUrl,
+        CancellationToken ct, Func<string, CancellationToken, Task<string>> getManifest)
+    {
+        if (string.IsNullOrWhiteSpace(sumsUrl) || string.IsNullOrWhiteSpace(assetName))
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "缺少校验清单地址或文件名");
+        if (!Uri.TryCreate(sumsUrl, UriKind.Absolute, out var sumsUri) || sumsUri.Scheme != Uri.UriSchemeHttps)
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "校验清单地址不是 HTTPS");
+
+        string text;
         try
         {
-            var text = await Http.GetStringAsync(sumsUrl, ct).ConfigureAwait(false);
-            string? expected = null;
-            foreach (var raw in text.Split('\n'))
-            {
-                var line = raw.Trim();
-                if (line.Length == 0) continue;
-                var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-                if (parts.Length < 2) continue;
-                var name = parts[^1].TrimStart('*');
-                if (!name.Equals(assetName, StringComparison.OrdinalIgnoreCase)) continue;
-                expected = parts[0].Trim().ToUpperInvariant();
-                break;
-            }
-
-            if (expected is null) return null;
-
-            await using var fs = File.OpenRead(filePath);
-            var hash = await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false);
-            var actual = Convert.ToHexString(hash);
-            return string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+            text = await getManifest(sumsUrl, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "校验已取消或超时");
         }
         catch
         {
-            return null;
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "无法获取校验清单");
+        }
+
+        string? expected = null;
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (line.Length == 0) continue;
+            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2) continue;
+            var name = parts[^1].TrimStart('*');
+            if (!name.Equals(assetName, StringComparison.OrdinalIgnoreCase)) continue;
+            expected = parts[0].Trim().ToUpperInvariant();
+            break;
+        }
+        if (expected is null)
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "校验清单中没有该文件");
+
+        try
+        {
+            await using var fs = File.OpenRead(filePath);
+            var hash = await SHA256.HashDataAsync(fs, ct).ConfigureAwait(false);
+            var actual = Convert.ToHexString(hash);
+            if (string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+                return new UpdateVerification(true, UpdateVerificationStatus.Verified, "SHA256 已验证");
+            return new UpdateVerification(false, UpdateVerificationStatus.Mismatch, "SHA256 与校验清单不一致");
+        }
+        catch (OperationCanceledException)
+        {
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "校验已取消或超时");
+        }
+        catch
+        {
+            return new UpdateVerification(false, UpdateVerificationStatus.Unavailable, "无法读取更新包");
         }
     }
 

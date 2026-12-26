@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using DocxPrint;
 using Xunit;
 
@@ -103,5 +105,159 @@ public class UpdateServiceTests
     public void GiteeMirrorUrl_MissingTagOrName_ReturnsNull(string? tag, string? name)
     {
         Assert.Null(UpdateService.GiteeMirrorUrl(tag, name));
+    }
+
+    private const string AssetName = "DocxPrint-v9.9.9-win-x64.exe";
+    private const string SumsUrl = "https://example.invalid/SHA256SUMS.txt";
+    private const string UpdateContent = "docxprint update verification sample";
+
+    private static string Sha256Of(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private static string CreateSampleFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"docxprint-update-test-{Guid.NewGuid():N}.bin");
+        File.WriteAllText(path, UpdateContent);
+        return path;
+    }
+
+    private static Task<UpdateVerification> VerifyWithManifest(string path, string manifest, string? assetName = AssetName,
+        string? sumsUrl = SumsUrl) =>
+        UpdateService.VerifyAsync(path, assetName!, sumsUrl, CancellationToken.None, (_, _) => Task.FromResult(manifest));
+
+    [Fact]
+    public async Task VerifyAsync_ValidManifest_IsVerified()
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var manifest = $"{Sha256Of("another file")}  other.exe\n{Sha256Of(UpdateContent).ToLowerInvariant()} *{AssetName.ToLowerInvariant()}\n";
+            var result = await VerifyWithManifest(path, manifest);
+
+            Assert.True(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Verified, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task VerifyAsync_HashMismatch_IsRejected()
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var result = await VerifyWithManifest(path, $"{new string('0', 64)}  {AssetName}\n");
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Mismatch, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("not a hash line")]
+    [InlineData("ABCDEF  OTHER.exe")]
+    [InlineData("ABCDEF  DocxPrint-v9.9.9-win-x64.exe.part")]
+    public async Task VerifyAsync_MissingOrUnusableEntry_IsRejected(string manifest)
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var result = await VerifyWithManifest(path, manifest);
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task VerifyAsync_ManifestFetchFailure_IsRejected()
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var result = await UpdateService.VerifyAsync(path, AssetName, SumsUrl, CancellationToken.None,
+                (_, _) => throw new HttpRequestException("offline"));
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task VerifyAsync_CanceledManifestRequest_IsRejected()
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var result = await UpdateService.VerifyAsync(path, AssetName, SumsUrl, CancellationToken.None,
+                (_, _) => Task.FromCanceled<string>(new CancellationToken(canceled: true)));
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task VerifyAsync_CanceledDuringHashing_IsRejected()
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+            var manifest = $"{Sha256Of(UpdateContent)}  {AssetName}\n";
+            var result = await UpdateService.VerifyAsync(path, AssetName, SumsUrl, cts.Token,
+                (_, _) => Task.FromResult(manifest));
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task VerifyAsync_MissingDownloadedFile_IsRejected()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"docxprint-update-missing-{Guid.NewGuid():N}.bin");
+        var result = await VerifyWithManifest(path, $"{Sha256Of(UpdateContent)}  {AssetName}\n");
+
+        Assert.False(result.Ok);
+        Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+    }
+
+    [Theory]
+    [InlineData(null, AssetName)]
+    [InlineData("", AssetName)]
+    [InlineData("http://example.invalid/SHA256SUMS.txt", AssetName)]
+    [InlineData(SumsUrl, null)]
+    [InlineData(SumsUrl, " ")]
+    public async Task VerifyAsync_MissingOrUnsafeManifestLocation_IsRejected(string? sumsUrl, string? assetName)
+    {
+        var path = CreateSampleFile();
+        try
+        {
+            var result = await VerifyWithManifest(path, $"{Sha256Of(UpdateContent)}  {AssetName}\n", assetName, sumsUrl);
+
+            Assert.False(result.Ok);
+            Assert.Equal(UpdateVerificationStatus.Unavailable, result.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ChecksumUrlForSource_MatchesDownloadSource()
+    {
+        var info = new UpdateInfo("v9.9.9", new Version(9, 9, 9), "https://example.invalid/release",
+            string.Empty, $"https://example.invalid/{AssetName}", AssetName,
+            "https://example.invalid/SHA256SUMS.txt", 123);
+
+        Assert.Equal("https://example.invalid/SHA256SUMS.txt", UpdateService.ChecksumUrlForSource(info, usedGitee: false));
+        Assert.Equal("https://gitee.com/kjhg345tr/docx-batch-print/releases/download/v9.9.9/SHA256SUMS.txt",
+            UpdateService.ChecksumUrlForSource(info, usedGitee: true));
     }
 }

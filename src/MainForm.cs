@@ -69,6 +69,7 @@ public sealed class MainForm : Form
     private List<PrinterEntry> _printers = new();
     private UpdateInfo? _pendingUpdate;
     private string? _pendingZip;
+    private bool _pendingZipFromGitee;
     private static readonly Color UpdateAccent = Color.FromArgb(0, 0, 192);
     private CancellationTokenSource? _cts;
     private Task<PrintSummary>? _engineTask;
@@ -2193,6 +2194,7 @@ public sealed class MainForm : Form
                 var oldDir = Path.GetDirectoryName(_pendingZip);
                 if (!string.IsNullOrEmpty(oldDir)) TryDeleteDir(oldDir);
                 _pendingZip = null;
+                _pendingZipFromGitee = false;
             }
 
             _pendingUpdate = info;
@@ -2280,29 +2282,29 @@ public sealed class MainForm : Form
                 PostToUi(() => Log($"{info.Tag}：Gitee 镜像下载失败，已改用 GitHub 下载"));
 
             PostToUi(() => SetUpdateStatus($"正在校验 {info.Tag}…", SystemColors.GrayText));
-            var sumsUrl = download.UsedGitee
-                ? UpdateService.GiteeMirrorUrl(info.Tag, "SHA256SUMS.txt")
-                : info.SumsUrl;
-            var verified = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token)
+            var sumsUrl = UpdateService.ChecksumUrlForSource(info, download.UsedGitee);
+            var verification = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token)
                 .ConfigureAwait(false);
             if (!IsCurrentUpdate(info))
             {
                 TryDeleteDir(tempRoot);
                 return;
             }
-            if (verified == false)
+            if (!verification.Ok)
             {
                 TryDeleteDir(tempRoot);
-                SetDownloadFailed(info, $"{info.Tag} 校验失败，点此重试", Color.Firebrick);
+                SetDownloadFailed(info, $"{info.Tag} 校验未通过（{verification.Message}），点此重试", Color.Firebrick);
                 return;
             }
 
             _pendingZip = file;
+            _pendingZipFromGitee = download.UsedGitee;
             PostToUi(() =>
             {
                 if (!IsCurrentUpdate(info))
                 {
                     _pendingZip = null;
+                    _pendingZipFromGitee = false;
                     TryDeleteDir(Path.GetDirectoryName(file)!);
                     return;
                 }
@@ -2330,6 +2332,7 @@ public sealed class MainForm : Form
         {
             if (!IsCurrentUpdate(info)) return;   // 已被跳过或替换
             _pendingZip = null;
+            _pendingZipFromGitee = false;
             _lblUpdateStatus.Tag = info;
             SetUpdateStatus(text, color, clickable: true);
         });
@@ -2374,6 +2377,7 @@ public sealed class MainForm : Form
         }
         _pendingUpdate = null;
         _pendingZip = null;
+        _pendingZipFromGitee = false;
         _updateCheckFailed = false;
         _lblUpdateStatus.Tag = null;
         _lblUpdateStatus.Cursor = Cursors.Default;
@@ -2406,7 +2410,7 @@ public sealed class MainForm : Form
         UpdateForm? dlg = null;
         try
         {
-            using (dlg = new UpdateForm(info, _pendingZip, _running))
+            using (dlg = new UpdateForm(info, _pendingZip, _running, _pendingZipFromGitee))
             {
                 dlg.ShowDialog(this);
 
@@ -2438,6 +2442,7 @@ public sealed class MainForm : Form
                     if (!string.IsNullOrEmpty(dir)) TryDeleteDir(dir);
                 }
                 _pendingZip = null;
+                _pendingZipFromGitee = false;
                 SetUpdateStatus($"发现新版本 {info.Tag}，点此查看", UpdateAccent, clickable: true);
             }
         }

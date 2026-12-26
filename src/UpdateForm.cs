@@ -10,6 +10,7 @@ public sealed class UpdateForm : Form
 {
     private readonly UpdateInfo _info;
     private string? _preDownloadedPath;
+    private readonly bool _preDownloadedFromGitee;
     private readonly bool _printing;
     private readonly Panel _barHost;
     private readonly ProgressBar _bar;
@@ -26,10 +27,12 @@ public sealed class UpdateForm : Form
     public bool Skipped { get; private set; }
     public bool Applied => _applied;
 
-    public UpdateForm(UpdateInfo info, string? preDownloadedPath = null, bool printing = false)
+    public UpdateForm(UpdateInfo info, string? preDownloadedPath = null, bool printing = false,
+        bool preDownloadedFromGitee = false)
     {
         _info = info;
         _printing = printing;
+        _preDownloadedFromGitee = preDownloadedFromGitee;
         _hasPreDownloaded = !string.IsNullOrWhiteSpace(preDownloadedPath) && File.Exists(preDownloadedPath);
         _preDownloadedPath = _hasPreDownloaded ? preDownloadedPath : null;
 
@@ -254,7 +257,19 @@ public sealed class UpdateForm : Form
             {
                 tempRoot = Path.GetDirectoryName(_preDownloadedPath)!;
                 downloadPath = _preDownloadedPath;
-                SetStatus("正在准备更新…", SystemColors.ControlText);
+                SetStatus("正在复核更新包…", SystemColors.ControlText);
+                // 即使后台已校验过，安装前也必须按同一来源的清单重新确认，不能信任可被替换的预下载文件。
+                var recheckSumsUrl = UpdateService.ChecksumUrlForSource(_info, _preDownloadedFromGitee);
+                var recheck = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, recheckSumsUrl, _cts.Token);
+                if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
+                if (!recheck.Ok)
+                {
+                    _preDownloadedPath = null;
+                    _hasPreDownloaded = false;
+                    Cleanup(tempRoot);
+                    Fail($"无法确认更新包完整性：{recheck.Message}。请重试。");
+                    return;
+                }
             }
             else
             {
@@ -288,15 +303,13 @@ public sealed class UpdateForm : Form
                 }
 
                 SetStatus("正在校验…", SystemColors.ControlText);
-                var sumsUrl = download.UsedGitee
-                    ? UpdateService.GiteeMirrorUrl(_info.Tag, "SHA256SUMS.txt")
-                    : _info.SumsUrl;
-                var verified = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, sumsUrl, timeout.Token);
+                var sumsUrl = UpdateService.ChecksumUrlForSource(_info, download.UsedGitee);
+                var verification = await UpdateService.VerifyAsync(downloadPath, _info.AssetName, sumsUrl, timeout.Token);
                 if (_cts.IsCancellationRequested || IsDisposed) { Cleanup(tempRoot); return; }
-                if (verified == false)
+                if (!verification.Ok)
                 {
                     Cleanup(tempRoot);
-                    Fail("校验失败：下载的文件与发布方提供的 SHA256 不一致，请重试。");
+                    Fail($"无法确认更新包完整性：{verification.Message}。请重试。");
                     return;
                 }
             }
