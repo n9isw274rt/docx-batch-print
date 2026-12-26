@@ -10,3 +10,7 @@ TestResults/
 *.tmp
 upd-*.png
 *.log
+
+# 本地探索性原型/设计稿，可能含内网环境信息，不随产品发布。
+/prototype/
+/docs/design/ui-redesign-mockups.html

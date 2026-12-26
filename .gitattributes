@@ -1,0 +1,14 @@
+# 仓库统一以 LF 存储和检出，避免 Windows 上出现 CRLF/LF 混合。
+* text=auto eol=lf
+
+# Windows 命令脚本必须保留 CRLF。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# 二进制资产不做换行转换。
+*.png binary
+*.ico binary
+*.docx binary
+*.xls binary
+*.xlsx binary
+*.pdf binary

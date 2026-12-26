@@ -1124,7 +1124,8 @@ public static class PrintEngine
         {
             foreach (var p in Process.GetProcessesByName(name))
             {
-                try { set.Add(p.Id); } catch { }
+                try { set.Add(p.Id); }
+                catch { }
                 finally { p.Dispose(); }
             }
         }

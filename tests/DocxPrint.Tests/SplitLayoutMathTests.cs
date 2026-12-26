@@ -27,11 +27,11 @@ public class SplitLayoutMathTests
     public void TryClampLogHeight_NeverReturnsNegative()
     {
         for (var available = -20; available <= 300; available += 7)
-        for (var wanted = -500; wanted <= 800; wanted += 13)
-        {
-            var ok = SplitLayoutMath.TryClampLogHeight(available, wanted, 86, 60, out var height);
-            if (ok) Assert.True(height >= 86, $"available={available} wanted={wanted} height={height}");
-            else Assert.Equal(0, height);
-        }
+            for (var wanted = -500; wanted <= 800; wanted += 13)
+            {
+                var ok = SplitLayoutMath.TryClampLogHeight(available, wanted, 86, 60, out var height);
+                if (ok) Assert.True(height >= 86, $"available={available} wanted={wanted} height={height}");
+                else Assert.Equal(0, height);
+            }
     }
 }

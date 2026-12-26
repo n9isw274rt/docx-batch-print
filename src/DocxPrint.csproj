@@ -6,7 +6,7 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <LangVersion>latest</LangVersion>
+    <LangVersion>13.0</LangVersion>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <AssemblyName>DocxPrint</AssemblyName>
@@ -21,14 +21,15 @@
     <RollForward>LatestMajor</RollForward>
 
     <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
-    <DebugType>none</DebugType>
+    <!-- Debug 保留 PDB 供本地排错；Release 不产出符号。 -->
+    <DebugType>portable</DebugType>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DocxPrint.Tests" />
   </ItemGroup>
 </Project>
-
 
 
 

@@ -2,11 +2,14 @@ root = true
 
 [*]
 charset = utf-8
-end_of_line = crlf
+end_of_line = lf
 insert_final_newline = true
 trim_trailing_whitespace = true
 indent_style = space
 indent_size = 4
+
+[*.{cmd,bat}]
+end_of_line = crlf
 
 [*.{md,yml,yaml,json}]
 indent_size = 2
@@ -29,8 +32,8 @@ csharp_style_var_for_built_in_types = true:suggestion
 csharp_style_var_when_type_is_apparent = true:suggestion
 csharp_style_var_elsewhere = false:suggestion
 
-# 大括号不能省
-csharp_prefer_braces = true:warning
+# 优先使用大括号；现有代码大量使用单行 if/for，保留为建议，避免一次性重排全部源码。
+csharp_prefer_braces = true:suggestion
 
 # using 放在外面，System 在前
 dotnet_sort_system_directives_first = true
