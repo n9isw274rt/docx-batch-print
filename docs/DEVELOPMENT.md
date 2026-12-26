@@ -2,6 +2,14 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 碳粉 0% 可打印判定微调（未发版，2026-12-27）
+
+- **现场只读探测**：HP LaserJet Pro MFP M127-M128 PCLmS（M128fn）后台就绪，IPP state=3、accepting=True、reasons=`toner-low-warning`，PJL 就绪 CODE=10001，SNMP 仅耗材 `CC388A` Type=3（toner）Level=0/Max=100 → 0%，SNMP trays/alerts 为空。旧 `BuildAlerts` 因 SNMP supply 0% 合成 `Critical=true` 的“缺粉 / 碳粉已用尽”，`ComputeReadiness` 据此输出 `● 不可打印 [2]`、ShortText=缺粉；现场确认实际仍可打印。
+- **规则微调**：耗材剩余寿命/余量属于提醒，不再单凭 0% 或耗材告警判整机不可打印。`BuildAlerts` 对 SNMP `Group=11`（耗材）或映射为缺粉/耗材尽/耗材低的 severity=3 告警改为非阻断（`Critical=false`）；SNMP supplies 中 `Percent==0` 不再合成 critical，而为每个未在已有告警中出现的 0% 耗材补非阻断提醒（碳粉：`碳粉已用尽（仍可试打）`，其他：`X为 0%（仍可试打）`）。`DescribeIppReason` 把 `marker-supply-empty` / `toner-empty` 改为非阻断提醒 `耗材用尽（仍可试打）`。耗材文本/等级仍保留（`SuppliesLevel` 0–5% 仍为 3 红色提示），告警位为橙色（Level 2）；`ShortText` 不再被“缺粉”覆盖而显示就绪。
+- **仍保持阻断**：后台离线/错误、硬件严重告警（卡纸/门开/出纸区满等非耗材组）、IPP state=5、Validate-Job 确认拒绝新作业、无 IPP 时 PJL 非就绪、所有主纸盒余量均 0；仅有耗材 0% 而 IPP/PJL 状态可取且无上述阻断时判 `● 可打印`。若某设备真因缺粉停机，会由状态/拒绝作业等证据体现，不靠余量猜测。`ComputeReadiness` 注释与 README/AGENTS 已同步；旧“打印机状态增强”小节为当时记录，规则以本节为准。
+- **测试**：新增 `Compose_TonerZeroWithIppLowWarning_StaysPrintableWithWarning`（复现现场 IPP+SNMP，得到 `● 可打印`、`设备：就绪`、`碳粉 0%`、告警 `耗材不足；碳粉已用尽（仍可试打）`、ReadinessTip 写明可打印/耗材警告）、零余量 Theory（碳粉/感光鼓均为提醒）、SNMP 严重耗材告警只作提醒、IPP `toner-empty`/`marker-supply-empty` 只作提醒、碳粉 0%+卡纸仍 `● 不可打印`。既有卡纸/门开/全盒空/IPP 停止/拒绝新作业等用例保持通过。测试数量以实际输出为准。
+- **验证**：因为本机用户正从 `src\bin\Release` 运行旧构建（PID 锁定 exe），本轮构建/测试使用 `-p:BaseOutputPath=...\out\status-testbuild\` 隔离输出，未结束用户进程；统一检查默认输出需用户关闭该实例后重跑。更新后的只读实测：同一 HP 打印机 `Readiness=● 可打印 [1]`、`ShortText=就绪`、`Supplies=碳粉 0% [3]`、`Alerts=耗材不足；碳粉已用尽（仍可试打） [2]`，ReadinessTip `当前可打印。注意：耗材不足；碳粉已用尽（仍可试打）…`；未发送打印作业。后续发布仍按版本/发布流程确认。
+
 ## 成套打印（未发版，2026-12-27）
 
 - **范围**：新增第 4 种模式 `PrintMode.SetPrint`（`PrintMode` 枚举/ `_cfg.PrintMode=3`，不新增 `AppSettings` 字段、不升 `SchemaVersion`）。列表顺序即一套内顺序，支持 Word/PDF/Excel 混合；共用 `_numCopies`（模式 3 显示为「套数/套」），每套每项打 1 遍所选范围。每项范围仅保存在 `MainForm._setRanges`（按路径忽略大小写），移除/清空/自动清空时同步移除，不持久化；`_txtPages`/`_numInterval` 在模式 3 隐藏。
@@ -473,7 +481,7 @@ WPS 遇到加密文档、损坏文件、字体缺失、宏警告时会弹出模�
 
 - `PrinterNetStatus.cs`：`IppResponseParser`（属性长度/文本标签/多值原因/alerts）、`IppStatusProbe`（仅 `http://host/ipp`，失败再 `/ipp/print`，总 1.8s）、`SnmpStatusProbe`（最小 BER GET/GETNEXT，snmp 总 3.6s，先 sysDescr 判可达，按列遍历耗材/纸盒/告警并用 suffix 取字段，walk 失败保留部分数据）、`PrinterStatusComposer` 纯函数合成。
 - `PrinterStatus.cs`：`ProbeAsync` 串行 IPP → SNMP → PJL（IPP 为空走 PJL→SNMP；虚拟/离线不探测）；`PrinterStatusSnapshot` 新增 `ReadinessText/Tip/Level` 与 `Supplies/Trays/Alerts` 的文本、Tooltip、颜色等级。
-- **可打印/不可打印**：`● 可打印`（绿，1）需后台就绪/打印中且 IPP state 3/4（或无 IPP 时 PJL 面板就绪/在线）且无阻断；单盒空/低、耗材低≤15%只作为 warning，不降级为主状态。`● 不可打印`（红，2）：离线、暂停、后台异常、SNMP severity=3、IPP state=5/不接受作业、无 IPP 的 PJL 面板非就绪、所有主纸盒都空、耗材 0%。`● 未知`（灰，0）：只有后台“就绪”而无 IPP/PJL 可确认；虚拟显示 `● 虚拟`。所有主纸盒空/耗材 0% 由 `BuildAlerts` 补合成严重告警，避免告警表只报单盒空时漏判。
+- **可打印/不可打印**（历史记录；耗材规则已于 2026-12-27 微调，见顶部「碳粉 0% 可打印判定微调」）：`● 可打印`（绿，1）需后台就绪/打印中且 IPP state 3/4（或无 IPP 时 PJL 面板就绪/在线）且无阻断；单盒空/低、耗材低≤15%只作为 warning，不降级为主状态。`● 不可打印`（红，2）：离线、暂停、后台异常、SNMP severity=3、IPP state=5/不接受作业、无 IPP 的 PJL 面板非就绪、所有主纸盒都空、耗材 0%。`● 未知`（灰，0）：只有后台“就绪”而无 IPP/PJL 可确认；虚拟显示 `● 虚拟`。所有主纸盒空/耗材 0% 由 `BuildAlerts` 补合成严重告警，避免告警表只报单盒空时漏判。
 - **UI**：状态位全部放在设备行右侧、刷新按钮左侧（两行小字，宽 `Sc(404)`、行高 `Sc(17)`×2）：行1 `● 可打印`/`● 不可打印`/`● 未知`（粗体）+ `设备：…` + `告警：…`；行2 `耗材：…` + `纸盒：…`；每个状态位可点击重探、AutoEllipsis+Tooltip。去掉了中间版本的独立状态行，`MinimumSize` 保持 **880×520**，880 下下拉框仍完整显示默认长打印机名；`设备：缺纸`不再被 SNMP 单盒 warning 覆盖（当前为 `● 可打印` + `设备：就绪` + `告警：纸盒4 缺纸` + 黄色纸盒/告警位）。
 - 测试：`tests/DocxPrint.Tests/PrinterNetStatusTests.cs`（当前实测数据、无 PJL、空闲无告警、卡纸严重告警、IPP 处理中/停止/暂停、仅 IPP、仅 PJL HP、虚拟/离线/后台异常、低耗材/低纸量、所有主盒空、PJL 面板卡纸、仅 SNMP 未知、IPP 解析成功/错误状态/垃圾）；`dotnet build -warnaserror` 0 警告，`dotnet test` 全部通过（数量以实际输出为准）。
 

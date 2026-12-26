@@ -266,6 +266,96 @@ public class PrinterNetStatusTests
     }
 
     [Fact]
+    public void Compose_TonerZeroWithIppLowWarning_StaysPrintableWithWarning()
+    {
+        var tonerZero = new SnmpSupply("CC388A", 3, 19, 0, 100);
+        var snmp = new SnmpStatusInfo(new[] { tonerZero }, Array.Empty<SnmpTray>(), Array.Empty<SnmpAlert>(),
+            "HP LaserJet Pro MFP M128fn", "", 0);
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M127-M128 PCLmS", "就绪", false, false, true,
+            new PjlStatus(true, "就绪", "10001", null), Ipp(3, "toner-low-warning"), snmp);
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("就绪", s.ShortText);
+        Assert.Equal("碳粉 0%", s.SuppliesText);
+        Assert.Equal(3, s.SuppliesLevel); // 耗材位仍用红色提醒，但不再判整机不可打印
+        Assert.Equal("耗材不足；碳粉已用尽（仍可试打）", s.AlertsText);
+        Assert.Equal(2, s.AlertLevel);
+        Assert.Contains("当前可打印", s.ReadinessTip);
+        Assert.Contains("碳粉已用尽（仍可试打）", s.ReadinessTip);
+        Assert.DoesNotContain("不可打印", s.ReadinessTip);
+        Assert.Contains("碳粉：0%", s.Tooltip);
+    }
+
+    [Theory]
+    [InlineData("CC388A", 3, 19, 0, 100, "碳粉")]
+    [InlineData("Drum Cartridge", 9, 7, 0, 100, "感光鼓")]
+    public void Compose_ZeroSupplyLevel_IsOnlyWarning(string name, int type, int unit, int level, int max, string display)
+    {
+        var zero = new SnmpSupply(name, type, unit, level, max);
+        var snmp = new SnmpStatusInfo(new[] { zero }, Array.Empty<SnmpTray>(), Array.Empty<SnmpAlert>(), "M", "", 0);
+        var s = PrinterStatusComposer.Compose("M", "就绪", false, false, false, null, Ipp(3), snmp);
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("就绪", s.ShortText);
+        Assert.Contains(display, s.AlertsText);
+        Assert.Contains("仍可试打", s.AlertsText);
+        Assert.Equal(2, s.AlertLevel);
+        Assert.Contains("当前可打印", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_SnmpTonerEmptyCriticalAlert_IsWarningNotBlocker()
+    {
+        var alert = new SnmpAlert(3, 11, 1, 13, "Black Toner Cartridge is empty.");
+        var snmp = new SnmpStatusInfo(new[] { new SnmpSupply("CC388A", 3, 19, 0, 100) },
+            Array.Empty<SnmpTray>(), new[] { alert }, "HP LaserJet Pro MFP M128fn", "", 0);
+        var s = PrinterStatusComposer.Compose("HP LaserJet Pro MFP M127-M128 PCLmS", "就绪", false, false, false,
+            null, Ipp(3), snmp);
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("就绪", s.ShortText);
+        Assert.Equal(2, s.AlertLevel);
+        Assert.Contains("碳粉", s.AlertsText);
+        Assert.Contains("用尽", s.AlertsText);
+        Assert.Contains("【提醒】", s.AlertsTip);
+        Assert.DoesNotContain("【严重】", s.AlertsTip);
+    }
+
+    [Theory]
+    [InlineData("toner-empty")]
+    [InlineData("marker-supply-empty")]
+    public void Compose_IppSupplyEmptyReason_IsWarningNotBlocker(string reason)
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, false, null, Ipp(3, reason), null);
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("就绪", s.ShortText);
+        Assert.Contains("耗材用尽（仍可试打）", s.AlertsText);
+        Assert.Equal(2, s.AlertLevel);
+        Assert.Contains("当前可打印", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_TonerZeroPlusPaperJam_StillCannotPrint()
+    {
+        var snmp = new SnmpStatusInfo(new[] { new SnmpSupply("CC388A", 3, 19, 0, 100) },
+            Array.Empty<SnmpTray>(), Array.Empty<SnmpAlert>(), "M", "", 0);
+        var s = PrinterStatusComposer.Compose("M", "就绪", false, false, false, null,
+            Ipp(3, "media-jam", "toner-low-warning"), snmp);
+
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Equal("卡纸", s.ShortText);
+        Assert.Contains("卡纸", s.ReadinessTip);
+        Assert.Equal(3, s.AlertLevel);
+        Assert.Contains("碳粉已用尽（仍可试打）", s.AlertsText);
+    }
+
+    [Fact]
     public void Compose_AllMainTraysEmpty_IsCannotPrint()
     {
         var empty = Trays.Select(t => t.IsBypass ? t : t with { Level = 0, Status = 17 }).ToArray();

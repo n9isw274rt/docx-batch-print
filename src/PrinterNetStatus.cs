@@ -856,8 +856,9 @@ public static class PrinterStatusComposer
     /// <summary>
     /// “是否可打印”的结论单独算，不和设备状态文案混在一起：
     /// ● 可打印（绿，1） / ● 不可打印（红，2） / ● 未知（灰，0）。
-    /// 阻断项：离线、后台错误/暂停、严重告警（卡纸/开门/缺粉/耗材用尽/出纸满）、IPP 停止或不收新作业、
-    /// 无 IPP 时 PJL 面板报错、所有主纸盒都空、耗材为 0。轻度告警（单个纸盒空/纸量低/耗材低）不阻止打印。
+    /// 阻断项：离线、后台错误/暂停、严重硬件告警（卡纸/开门/出纸满等）、IPP 停止或不收新作业、
+    /// 无 IPP 时 PJL 面板报错、所有主纸盒都空。耗材余量 0%/耗尽（含碳粉）只是提醒，不单独判不可打印：
+    /// 实测 HP M128fn 碳粉 0%/toner-low-warning 仍能打印，兼容耗材或寿命计数也可能是误报。
     /// </summary>
     private static (string Text, string Tip, int Level) ComputeReadiness(
         string backend, PjlStatus? pjl, IppStatusInfo? ipp, SnmpStatusInfo? snmp, Issue? critical, List<Issue> warnings, string shortText)
@@ -1006,7 +1007,8 @@ public static class PrinterStatusComposer
             foreach (var a in snmp.Alerts)
             {
                 var mapped = DescribeAlert(a, snmp);
-                issues.Add(new Issue(mapped.Short, mapped.Text, a.Description, a.Severity == 3));
+                var supplyAlert = a.Group == 11 || mapped.Short is "缺粉" or "耗材尽" or "耗材低";
+                issues.Add(new Issue(mapped.Short, mapped.Text, a.Description, a.Severity == 3 && !supplyAlert));
             }
         }
         // SNMP 告警表为空时才用 IPP 原因补；有 SNMP 时 IPP 的 media-empty-report 只是同一事件的概括。
@@ -1024,13 +1026,18 @@ public static class PrinterStatusComposer
         }
         if (snmp is not null)
         {
-            // 告警表可能只报单个纸盒空；把所有主纸盒都空、耗材归零提升为阻断级（可打印/不可打印必须准确）。
+            // 告警表可能只报单个纸盒空；所有主纸盒都空提升为阻断级。
+            // 耗材归零只补提醒，不阻断：打印机可能仍继续打印，是否收作业由 IPP/Validate-Job/后台状态决定。
             var mainTrays = snmp.Trays.Where(t => !t.IsBypass && t.MaxCapacity > 0 && t.Percent is not null).ToList();
             if (mainTrays.Count > 0 && mainTrays.All(t => t.Percent == 0) && !issues.Any(i => i.Critical))
                 issues.Add(new Issue("缺纸", "所有主纸盒都缺纸", "SNMP 主纸盒余量均为 0", true));
-            var emptySupply = snmp.Supplies.FirstOrDefault(s => s.Percent == 0);
-            if (emptySupply is not null && !issues.Any(i => i.Critical))
-                issues.Add(new Issue(emptySupply.DisplayName == "碳粉" ? "缺粉" : "耗材尽", emptySupply.DisplayName + "已用尽", emptySupply.Name, true));
+            foreach (var emptySupply in snmp.Supplies.Where(s => s.Percent == 0))
+            {
+                var display = emptySupply.DisplayName;
+                if (issues.Any(i => i.Text.Contains(display, StringComparison.OrdinalIgnoreCase))) continue;
+                var supplyText = display == "碳粉" ? "碳粉已用尽（仍可试打）" : $"{display}为 0%（仍可试打）";
+                issues.Add(new Issue(display == "碳粉" ? "缺粉" : "耗材尽", supplyText, emptySupply.Name, false));
+            }
         }
         if (issues.Count == 0)
         {
@@ -1100,7 +1107,7 @@ public static class PrinterStatusComposer
         if (r.Contains("media-jam") || r == "jam") return ("卡纸", "卡纸", true);
         if (r.Contains("cover-open") || r.Contains("door-open") || r.Contains("interlock-open")) return ("门开", "门盖打开", true);
         if (r.Contains("media-empty")) return ("缺纸", "缺纸", false);
-        if (r.Contains("marker-supply-empty") || r.Contains("toner-empty")) return ("缺粉", "耗材用尽", true);
+        if (r.Contains("marker-supply-empty") || r.Contains("toner-empty")) return ("缺粉", "耗材用尽（仍可试打）", false);
         if (r.Contains("marker-supply-low") || r.Contains("toner-low")) return ("耗材低", "耗材不足", false);
         if (r.Contains("media-low")) return ("纸量低", "纸量低", false);
         if (r.Contains("output-area-full")) return ("输出区满", "出纸区已满", true);
