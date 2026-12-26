@@ -134,7 +134,7 @@ $sectionBody
 - Gitee 镜像：[kjhg345tr/docx-batch-print]($giteeReleases)
 - GitHub：[Releases](https://github.com/$repo/releases)
 
-``DocxPrint-$tag-win-x64.exe``，单文件，约 330 KB；仅提供框架依赖版（不再发布 ``selfcontained`` / 带运行时版本）。
+``DocxPrint-$tag-win-x64.exe``，单文件，大小以 Release 资产为准；仅提供框架依赖版（不再发布 ``selfcontained`` / 带运行时版本）。
 
 程序未做数字签名，首次运行如提示“Windows 已保护您的电脑”，选择“更多信息 → 仍要运行”。
 
@@ -168,12 +168,10 @@ $sectionBody
         }
     }
 
-    # ---------- 构建与测试（在改任何文件之前） ----------
+    # ---------- 统一检查（在改任何文件之前） ----------
     if (-not $PrepareOnly) {
-        Write-Step '构建（-warnaserror）'
-        Invoke-Native 'dotnet' @('build', 'src\DocxPrint.csproj', '-c', 'Release', '-warnaserror')
-        Write-Step '测试'
-        Invoke-Native 'dotnet' @('test', 'tests\DocxPrint.Tests\DocxPrint.Tests.csproj', '-c', 'Release')
+        Write-Step '统一检查（tools\check.ps1：锁定还原 / 构建 / 测试 / 格式）'
+        Invoke-Native 'pwsh' @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'check.ps1'))
     }
 
     # ---------- 写版本 / CHANGELOG / release notes ----------

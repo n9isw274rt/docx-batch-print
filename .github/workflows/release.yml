@@ -16,11 +16,13 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          dotnet-version: '8.0.x'
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '9.0.321'
 
       - name: Resolve version
         id: ver
@@ -31,11 +33,32 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Verify tag matches project version
+        shell: pwsh
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          if ($env:TAG -notmatch '^v\d+\.\d+\.\d+(\.\d+)?$') { throw "非法发布 tag：$env:TAG" }
+          $csproj = Get-Content src/DocxPrint.csproj -Raw -Encoding utf8
+          $match = [regex]::Match($csproj, '<Version>([^<]+)</Version>')
+          if (-not $match.Success) { throw 'csproj 中找不到 Version' }
+          $projectVersion = $match.Groups[1].Value.Trim()
+          if ($env:VERSION -ne $projectVersion) {
+            throw "tag $env:TAG 对应版本 $env:VERSION，但 csproj Version=$projectVersion"
+          }
+
+      - name: Check (restore / build / test / format)
+        shell: pwsh
+        run: ./tools/check.ps1
+
       - name: Publish single file
         shell: pwsh
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false `
-            -p:PublishSingleFile=true -p:Version=${{ steps.ver.outputs.version }} -o out/single
+            -p:PublishSingleFile=true -p:Version=$env:VERSION -o out/single
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package
@@ -52,7 +75,7 @@ jobs:
           Get-ChildItem *.exe | Select-Object Name, @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           files: |
@@ -60,4 +83,3 @@ jobs:
             SHA256SUMS.txt
           generate_release_notes: true
           draft: false
-
