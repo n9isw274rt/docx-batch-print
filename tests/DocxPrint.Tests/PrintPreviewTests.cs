@@ -208,4 +208,47 @@ public class PrintPreviewTests
         }
         finally { try { Directory.Delete(dir, true); } catch { } }
     }
+
+    [Fact]
+    public void SetPrintPreview_MixedFormats_UsesPerItemRangesAndWholeSetCopies()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var docx = MakeDocx(dir, "联络单.docx", 3);
+            var pdf = MakePdf(dir, "图纸.pdf", 2);
+            var xlsx = MakeXlsx(dir, "预算.xlsx", 2);
+            var input = new PrintPreviewInput(3, 0, 1, 1, null, null, 1, 1, 1, 2, "", 0, true, 1000,
+                false, new[] { "", "", "1" });
+
+            var report = PrintPreviewBuilder.Build(new[] { docx, pdf, xlsx }, input);
+
+            Assert.Contains("模式：成套打印", report);
+            Assert.Contains("整套份数：2 套；每套 3 项", report);
+            Assert.Contains("全部页：约 3 页/套 × 2 套 = 6 页", report);
+            Assert.Contains("全部页：约 2 页/套 × 2 套 = 4 页", report);
+            Assert.Contains("工作表 1：1 个工作表/套 × 2 套 = 2 个工作表", report);
+            Assert.Contains("Word/PDF 估算合计：10 页", report);
+            Assert.DoesNotContain("无法按当前模式打印", report);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
+
+    [Fact]
+    public void SetPrintPreview_OutOfRangeWorksheet_IsReportedForThatItem()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var xlsx = MakeXlsx(dir, "预算.xlsx", 2);
+            var input = new PrintPreviewInput(3, 0, 1, 1, null, null, 1, 1, 1, 1, "", 0, true, 1000,
+                false, new[] { "3" });
+
+            var report = PrintPreviewBuilder.Build(new[] { xlsx }, input);
+
+            Assert.Contains("工作表 3", report);
+            Assert.Contains("工作表范围无效或超出", report);
+        }
+        finally { try { Directory.Delete(dir, true); } catch { } }
+    }
 }

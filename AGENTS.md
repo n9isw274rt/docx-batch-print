@@ -19,10 +19,11 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 - **WPS COM 仅 STA**: 引擎自建 STA, UI 不碰 COM/不阻塞, 进度用 `IProgress<T>`. **看门狗只杀本轮新建的 `wps.exe`/`et.exe`**, 用户已有实例只标记不杀; 等队列/间隔/PDF 进程要心跳. 混合批次仅遇 Word 才启 WPS 文字; 进表格/PDF 前暂停 Word 看门狗, 结束恢复(DEVELOPMENT「线程模型」「卡死看门狗」).
 - **完成判定**: `PrintOut` 返回≠打完; `EnumJobs` 等本机整台队列清空(`TimeoutSec` 兜底). `完成`=交本机队列, 不等于出纸; 他机直连作业不可见/不可等; 不宣称独占/整批连续.
 - **严格串行/停止/清屏**: 禁止并发. **停止**只停后续提交, 不取消已排队作业; 日常有间隔时在间隔处中断未送出的份数/文件(已送出的仍打, 行标失败并写已送份数); 封面/旧规则在文件边界生效(双文件/模板步间等待中可停止, 见下). **清空打印队列**只清本机队列(管理员可能清到他人作业, 无确认). 这两处不改行为/文案、不加确认; 不加开始前队列确认、job 追踪、独占/暂停、合并 job(DEVELOPMENT「共享打印机与打印队列」).
-- **三种方式**(细则/实测见 DEVELOPMENT 同名小节):
+- **四种方式**(细则/实测见 DEVELOPMENT 同名小节):
   - **日常**: 份数+可选间隔(0–600 秒, 默认 0)+页范围(仅日常). 间隔>0 时每份/每作业单独送印, 送后等本机队列清空再等间隔. **Word/PDF 按打印页**; **Excel 按工作表序号整表打印**(非物理页, 列表/日志记工作表数). 语法错开始前拒绝, 越界按该文件失败.
   - **封面/内容分打**: 默认 `P>=N`: 先补 `P−N` 份封皮(第 1 页), 再整份内容 `N` 份; `同一文档` 固定第 1 页封皮、1 页失败; `两个文件` 各自整份、可多页. 旧同文档默认规则两段连续提交, 最后只等一次队列; 部分送出标失败并写已送份数, 不自动整行重打. 实际页数与日志公式见 DEVELOPMENT.
   - **封皮按页分打**: 前 `K` 页每页各 P 份按页分组, 余下内容整份 N 份; 不要求 `P>=N`, 必须 `1<=K<L`.
+  - **成套打印(模式3, 未发版)**: 列表顺序=每套内顺序, 混合 Word/PDF/Excel 可用; 每项独立范围(Word/PDF 页、Excel 工作表序号整表, 留空=全部)由 `SetPrintPlanBuilder` 校验并生成 `SetPrintPlan`/`SetPrintOccurrence`(套→项顺序)。UI 复用 `_numCopies` 作文「套数」; `_setRanges` 按路径保存当前列表的范围(移除/清空同步删, 不入配置/不改 SchemaVersion)。`StartPrintingAsync` 模式3且非内部调用先转 `StartSetPrintAsync`: 外层 `_batchRunning=true` 锁 UI, 逐套逐项用 `setContext` 调现有单任务引擎(`copies=1`、`pages=该项范围`, rule=null), 每项完成后等队列/`WaitForUiIdleAsync` 再下一项; 外层进度 `_runTotal=套数×项数`, 内层清 `_counted`/沿用外层计数, `OnJobUpdate` 用 `_runSetNote`/`_runSetLabel` 记「第几套/第几项/范围」。**终态 `_runDone` 包含 Done/Failed/Skipped, 成功数必须用仅统计无告警 Done 的 `_runSucceeded`**, 日志/恢复提示不可把终态当全部送出。任一项失败、告警或外层 `_setStopRequested`(点击停止且模式3; 成套期间 `_btnStop` 在 `_batchRunning` 也启用)即停止后续项与后续套, 保留列表、不自动补打成套剩余; 仅全部项/套成功无告警且列表未变才在 finally 后直接同步 `AutoClearAfterSetPrintSuccess` 清空并清 `_setRanges`(不延后解锁, 防抢点重入)。范围对话框 `SetRangesForm` 逐项校验; 预览 `ModeIndex=3` 走 `PrintPreview.BuildSet` 读 `PrintPreviewInput.SetItemPages`。不要改成并行、不要合并 PDF 或把不同文件当成一个打印作业; 自动跨文件装订不在本功能内。
 - **WPS 坑**: `PrintOut` 第 9 参 `Pages` 无效, 页范围用 `Range=3`+`From/To`; 第 12 参 `Collate` 不能丢: 按套 `123 123` 用 `true`, 按页分组的封皮段必须 `false`(内容段 `true`). 连续分段(段间不等/不查取消/最后只等一次)仅用于封面类旧规则与未设间隔 Word 日常.
 
 ## 双文件、批量、模板、节流、补打与自动清空
@@ -78,5 +79,6 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 - 更新: Gitee 下载失败回退 GitHub 的**成功**路径未实测(本机 Gitee 常可用); 1.4.3 及更早无备用源; 弹窗"跳过/稍后"点击、1.4.0 及更早旧更新器未自动化; 本轮 fail-closed/安装前复核以单测为主, 未重做真实跨版本升级. **已知限制**: 自动回退只覆盖 Gitee 下载失败/超时/不完整; 若包下载成功但校验清单获取失败或不匹配, 按失败关闭拒绝安装, 不会在同一次流程自动换 GitHub 重下, 用户需重试或从发布页手动下载.
 - 真机: 物理顺序、`Collate=false` 实物、`Copies` 逐份、并发插入均未真机验证, 仅 priPrinter/离线 Xerox 队列(中文/空格打印机名 PDF 只验证排入离线队列 1 页并已清理); 真实 HP 出纸未回归; 双面/纸盒依赖驱动. Win11 分栏修复复测待做(本机 Win10 已做窗口压力测试).
 - 表格: 依赖 WPS 表格与 `Devices` 的 `NeXX` 别名; 已测 sample.xlsx(1 表 3 页)、两表 multi.xlsx 整表/范围/多份顺序/间隔; 隐藏/图表工作表、复杂工作簿、图片/图表未验证(图表工作表不在 `Worksheets`). Word/Excel 后端未真机实测(Excel `on NeXX:` 待确认).
+- 成套打印: 已用真实 Word+PDF+两表 Excel(只选工作表1) 对 priPrinter 跑 2 套×3 项全成功/自动清空, 并验证中途停止只送出 1 项后保留列表; 未在真实打印机出纸、未验证停止落在每项内部份数/页范围的中段、未验证失败后自动接续(本就不自动补打成套剩余), 未做自动装订/跨文件合并; 人工装订.
 - PDF: 加密/损坏/特殊压缩结构可能解析失败; 仅支持 PDF-XChange Editor 兼容命令行; 加密 PDF、页面级编辑/预览未验证/未做.
 - 其它: Win7、真实微信目录端到端未验证; 未签名可能被 SmartScreen/AppLocker 拦截. 未做: 单行/失败项重打(封面部分送出重打会重复, 只有"补打剩余")、按修改时间等排序、页数预统计、总行份数、代码签名. 低优先级: `Visible=false` 可能隐藏用户自己的 WPS 窗口; 未处理异常弹框后继续运行; 多屏恢复未 clamp; `--selftest` 仅本机验证.

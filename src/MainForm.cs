@@ -18,10 +18,18 @@ public sealed class MainForm : Form
     private RadioButton _rbModeDaily = null!;
     private RadioButton _rbModeCover = null!;
     private RadioButton _rbModePage = null!;
+    private RadioButton _rbModeSet = null!;
     private FlowLayoutPanel _dailyParams = null!;
     private FlowLayoutPanel _coverParams = null!;
     private FlowLayoutPanel _pageParams = null!;
     private Label _lblModeHint = null!;
+    private Label _lblCopiesParam = null!;
+    private Label _lblCopiesUnit = null!;
+    private Label _lblIntervalParam = null!;
+    private Label _lblIntervalUnit = null!;
+    private Label _lblPagesParam = null!;
+    private Button _btnSetRanges = null!;
+    private readonly Dictionary<string, string> _setRanges = new(StringComparer.OrdinalIgnoreCase);
     private LinkLabel _lnkCoverSequence = null!;
     private ContextMenuStrip _coverSeqMenu = null!;
     private ToolTip? _modeHintTip;
@@ -41,10 +49,13 @@ public sealed class MainForm : Form
     private CoverPairJob? _runCoverPair;
     private CoverPairPlan? _runCoverPageSequence;
     private bool _batchRunning;
+    private bool _setStopRequested;
     private bool _lastRunAllOk;
     private string _runDailyNote = string.Empty;
     private bool _runHadWarnings;
     private bool _dualSwap;
+    private string _runSetLabel = string.Empty;
+    private string _runSetNote = string.Empty;
     private ListView _list = null!;
     private Label _lblEmpty = null!;
     private TableLayoutPanel _splitGrid = null!;
@@ -96,6 +107,7 @@ public sealed class MainForm : Form
     private bool _settingsImportedPendingRestart;
     private int _runTotal;
     private int _runDone;
+    private int _runSucceeded;
 
     public MainForm(string[] startupPaths)
     {
@@ -326,7 +338,7 @@ public sealed class MainForm : Form
         lblMode.ForeColor = SystemColors.GrayText;
         lblMode.Margin = new Padding(0, 4, 8, 3);
 
-        var initialMode = Math.Clamp(_cfg.PrintMode, 0, 2);
+        var initialMode = Math.Clamp(_cfg.PrintMode, 0, 3);
         _rbModeDaily = new RadioButton
         {
             Text = "日常打印",
@@ -351,9 +363,18 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 2, 0, 0),
             AccessibleName = "打印模式：封皮按页分打",
         };
+        _rbModeSet = new RadioButton
+        {
+            Text = "成套打印",
+            AutoSize = true,
+            Checked = initialMode == 3,
+            Margin = new Padding(0, 2, 0, 0),
+            AccessibleName = "打印模式：成套打印",
+        };
         _rbModeDaily.CheckedChanged += OnModeRadioChanged;
         _rbModeCover.CheckedChanged += OnModeRadioChanged;
         _rbModePage.CheckedChanged += OnModeRadioChanged;
+        _rbModeSet.CheckedChanged += OnModeRadioChanged;
 
         var modeFlow = new FlowLayoutPanel
         {
@@ -367,6 +388,7 @@ public sealed class MainForm : Form
         modeFlow.Controls.Add(_rbModeDaily);
         modeFlow.Controls.Add(_rbModeCover);
         modeFlow.Controls.Add(_rbModePage);
+        modeFlow.Controls.Add(_rbModeSet);
 
         var lblParams = NewLabel("参数");
         lblParams.Anchor = AnchorStyles.Left;
@@ -408,6 +430,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0, 3, 6, 0),
         };
         _numCopies.MouseWheel += OnCopiesWheel;
+        _numCopies.ValueChanged += (_, _) => UpdateModeHint();
         _numCopies.AccessibleName = "份数";
         _numInterval = new NumericUpDown
         {
@@ -433,10 +456,20 @@ public sealed class MainForm : Form
             AccessibleName = "打印页范围",
         };
         _txtPages.TextChanged += (_, _) => UpdateModeHint();
+        _lblCopiesParam = ParamLabel("份数");
+        _lblCopiesUnit = UnitLabel("份", 6);
+        _lblIntervalParam = ParamLabel("间隔");
+        _lblIntervalUnit = UnitLabel("秒", 6);
+        _lblPagesParam = ParamLabel("页范围");
+        _btnSetRanges = NewButton("每项范围…");
+        _btnSetRanges.Margin = new Padding(2, 1, 0, 0);
+        _btnSetRanges.AccessibleName = "设置成套打印每项范围";
+        _btnSetRanges.Visible = false;
+        _btnSetRanges.Click += (_, _) => OpenSetRangesDialog();
         _dailyParams = ParamFlow(
-            ParamLabel("份数"), _numCopies, UnitLabel("份", 6),
-            ParamLabel("间隔"), _numInterval, UnitLabel("秒", 6),
-            ParamLabel("页范围"), _txtPages, UnitLabel("", 0));
+            _lblCopiesParam, _numCopies, _lblCopiesUnit,
+            _lblIntervalParam, _numInterval, _lblIntervalUnit,
+            _lblPagesParam, _txtPages, _btnSetRanges);
 
         // 旧封面参数（同一文档第 1 页作封皮 / 两个独立文件）
         var initialCoverSource = _cfg.CoverSource == 1 ? 1 : 0;
@@ -552,7 +585,7 @@ public sealed class MainForm : Form
         paramHost.Controls.Add(_dailyParams);
         paramHost.Controls.Add(_coverParams);
         paramHost.Controls.Add(_pageParams);
-        _dailyParams.Visible = initialMode == 0;
+        _dailyParams.Visible = initialMode is 0 or 3;
         _coverParams.Visible = initialMode == 1;
         _pageParams.Visible = initialMode == 2;
 
@@ -571,6 +604,7 @@ public sealed class MainForm : Form
         _modeHintTip.SetToolTip(_numInterval, "每份/每个作业之间的等待秒数（0=不等待，最大 600）。仅日常打印生效；设了间隔后每份单独送印，等队列清空再等待。");
         _modeHintTip.SetToolTip(_cboCoverSource, "封皮来源：同一文档 = 第 1 页作封皮；两个文件 = 单独的封皮文件 + 内容文件（文件名带「封皮」「报验」「报审」「封面」的自动认作封皮）。仅封面/内容分打生效。");
         _modeHintTip.SetToolTip(_btnSwapCover, "自动识别的封皮/内容角色不对时点这里互换。");
+        _modeHintTip.SetToolTip(_btnSetRanges, "逐项设置成套打印时每个文件打哪些页/工作表；整套按列表顺序重复。");
 
         _lnkCoverSequence = new LinkLabel
         {
@@ -778,6 +812,7 @@ public sealed class MainForm : Form
         _btnStop.Margin = new Padding(0, 0, 0, 6);
         _btnStop.Click += (_, _) =>
         {
+            if (_batchRunning && SelectedModeIndex == 3) _setStopRequested = true;
             _cts?.Cancel();
             _btnStop.Enabled = false;
             Log("已请求停止：当前这份送完后不再送新的。");
@@ -996,8 +1031,8 @@ public sealed class MainForm : Form
         foreach (Control child in control.Controls) EnableWholeWindowDrop(child);
     }
 
-    /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打。</summary>
-    private int SelectedModeIndex => _rbModePage.Checked ? 2 : _rbModeCover.Checked ? 1 : 0;
+    /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打 / 3 成套打印。</summary>
+    private int SelectedModeIndex => _rbModeSet.Checked ? 3 : _rbModePage.Checked ? 2 : _rbModeCover.Checked ? 1 : 0;
 
     private int CoverSourceIndex => _cboCoverSource?.SelectedIndex == 1 ? 1 : 0;
 
@@ -1005,6 +1040,7 @@ public sealed class MainForm : Form
     {
         1 => "封面/内容分打",
         2 => "封皮按页分打",
+        3 => "成套打印",
         _ => "日常打印",
     };
 
@@ -1023,9 +1059,18 @@ public sealed class MainForm : Form
     private void ApplyModeUi(bool log)
     {
         var mode = SelectedModeIndex;
-        _dailyParams.Visible = mode == 0;
+        _dailyParams.Visible = mode is 0 or 3;
         _coverParams.Visible = mode == 1;
         _pageParams.Visible = mode == 2;
+        var setMode = mode == 3;
+        _lblCopiesParam.Text = setMode ? "套数" : "份数";
+        _lblCopiesUnit.Text = setMode ? "套" : "份";
+        _lblIntervalParam.Visible = !setMode;
+        _numInterval.Visible = !setMode;
+        _lblIntervalUnit.Visible = !setMode;
+        _lblPagesParam.Visible = !setMode;
+        _txtPages.Visible = !setMode;
+        _btnSetRanges.Visible = setMode;
         RefreshCoverFileUi();
 
         if (!log || _log is null) return;
@@ -1041,6 +1086,8 @@ public sealed class MainForm : Form
             Log($"切换为封面/内容分打（封皮来源：{(CoverSourceIndex == 1 ? "两个文件" : "同一文档")}）：封皮 {(int)_numCoverCopies.Value} 份、内容 {(int)_numContentCopies.Value} 份。");
         else if (mode == 2)
             Log($"切换为封皮按页分打：前 {(int)_numPageCoverPages.Value} 页封皮，每页 {(int)_numPageCoverCopies.Value} 份，内容 {(int)_numPageContentCopies.Value} 份。");
+        else if (mode == 3)
+            Log($"切换为{BuildSetHint(out _)}");
         else
             Log("切换为日常打印。");
     }
@@ -1197,6 +1244,7 @@ public sealed class MainForm : Form
         if (_list is null) return;
         var coverActive = SelectedModeIndex == 1;
         var dualActive = coverActive && CoverSourceIndex == 1;
+        var setActive = SelectedModeIndex == 3;
         var selectedTemplate = coverActive ? SelectedCoverTemplate : null;
         var customActive = selectedTemplate is not null;
         if (_lnkCoverSequence is not null)
@@ -1244,13 +1292,86 @@ public sealed class MainForm : Form
         {
             var path = (string)item.Tag!;
             if (roles.TryGetValue(path, out var role)) item.Text = role + "｜" + Path.GetFileName(path);
+            else if (setActive)
+            {
+                var scope = SetPrintPlanBuilder.DescribeScope(path, GetSetRange(path));
+                item.Text = Path.GetFileName(path) + $" ［{scope}］";
+            }
         }
         if (_btnSwapCover is not null)
         {
             _btnSwapCover.Visible = dualActive;
             _btnSwapCover.Enabled = dualActive && canPair && _list.Items.Count == 2 && !_running && !_batchRunning;
         }
+        if (_btnSetRanges is not null)
+        {
+            _btnSetRanges.Visible = setActive;
+            _btnSetRanges.Enabled = setActive && _list.Items.Count > 0 && !_running && !_batchRunning;
+        }
         UpdateModeHint();
+    }
+
+    private string GetSetRange(string path) =>
+        _setRanges.TryGetValue(path, out var range) ? range : string.Empty;
+
+    private SetPrintPlan? BuildCurrentSetPlan(IReadOnlyList<ListViewItem> items, out string? error)
+    {
+        var paths = items.Select(i => (string)i.Tag!).ToList();
+        var ranges = paths.Select(GetSetRange).ToList();
+        return SetPrintPlanBuilder.Build(paths, ranges, (int)_numCopies.Value, out error);
+    }
+
+    private void OpenSetRangesDialog()
+    {
+        if (_running || _batchRunning) return;
+        if (SelectedModeIndex != 3) return;
+        var items = _list.Items.Cast<ListViewItem>().ToList();
+        if (items.Count == 0)
+        {
+            MessageBox.Show(this, "列表是空的；先添加文件，再设置每一项的打印范围。", "成套打印范围",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var paths = items.Select(i => (string)i.Tag!).ToList();
+        var current = paths.Select(GetSetRange).ToList();
+        using var dlg = new SetRangesForm(paths, current);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _setRanges.Clear();
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var range = SetPrintPlanBuilder.NormalizeRange(dlg.Ranges[i]);
+            if (range.Length > 0) _setRanges[paths[i]] = range;
+        }
+        foreach (ListViewItem item in _list.Items)
+        {
+            var path = (string)item.Tag!;
+            item.ToolTipText = path + "\r\n成套范围：" + SetPrintPlanBuilder.DescribeScope(path, GetSetRange(path));
+        }
+        RefreshCoverFileUi();
+        if (BuildCurrentSetPlan(items, out var error) is { } plan)
+            Log($"成套范围已更新：{DescribeSetPlan(plan)}");
+        else
+            Log($"[错误] 成套范围无效：{error}");
+    }
+
+    private static string DescribeSetOrder(SetPrintPlan plan) =>
+        string.Join(" → ", plan.Items.Select(i => $"{Path.GetFileName(i.Path)}（{i.Scope}）"));
+
+    private static string DescribeSetPlan(SetPrintPlan plan) =>
+        $"{plan.Copies} 套 × {plan.Items.Count} 项：{DescribeSetOrder(plan)}";
+
+    private string BuildSetHint(out bool valid)
+    {
+        valid = true;
+        if (_list is null || _list.Items.Count == 0)
+            return "成套打印：按列表顺序把整列当作一套并整套重复；每项可单独设置页/工作表范围，请先添加文件。";
+        var items = _list.Items.Cast<ListViewItem>().ToList();
+        if (BuildCurrentSetPlan(items, out var error) is not { } plan)
+        {
+            valid = false;
+            return "成套打印无法开始：" + error;
+        }
+        return $"成套打印：{DescribeSetPlan(plan)}；各项按顺序单独送印并等队列清空，全部项和套成功才自动清空列表。";
     }
 
     private void UpdateModeHint()
@@ -1266,6 +1387,7 @@ public sealed class MainForm : Form
             1 when SelectedCoverTemplate is not null => BuildSameDocTemplateHint(out valid),
             1 => "第 1 页按封皮，其余按内容；请使用单面打印。",
             2 => $"前 {(int)_numPageCoverPages.Value} 页为封皮，每页按页分组；其余为内容；请使用单面打印。",
+            3 => BuildSetHint(out valid),
             _ => $"间隔 {interval} 秒（每份/作业之间）；页范围：{pagesHint}（Word/PDF 按页，表格按工作表序号）。",
         };
         _lblModeHint.ForeColor = valid ? SystemColors.GrayText : Color.Firebrick;
@@ -1524,6 +1646,7 @@ public sealed class MainForm : Form
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
         menu.Items.Add("规则与页数预览(&V)…", null, (_, _) => ShowPrintPreview());
+        menu.Items.Add("设置成套范围(&G)…", null, (_, _) => OpenSetRangesDialog());
         menu.Opening += (_, _) =>
         {
             var hasSelection = _list.SelectedItems.Count > 0;
@@ -1534,6 +1657,11 @@ public sealed class MainForm : Form
                 var text = item.Text ?? string.Empty;
                 if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !busy;
                 else if (text.StartsWith("规则")) item.Enabled = !busy && _list.Items.Count > 0;
+                else if (text.StartsWith("设置成套"))
+                {
+                    item.Visible = SelectedModeIndex == 3;
+                    item.Enabled = !busy && _list.Items.Count > 0;
+                }
                 else item.Enabled = !busy && hasSelection;
             }
         };
@@ -2054,7 +2182,9 @@ public sealed class MainForm : Form
 
         foreach (ListViewItem item in _list.SelectedItems.Cast<ListViewItem>().ToList())
         {
-            _map.Remove((string)item.Tag!);
+            var path = (string)item.Tag!;
+            _map.Remove(path);
+            _setRanges.Remove(path);
             _list.Items.Remove(item);
         }
         UpdateCounters();
@@ -2068,6 +2198,7 @@ public sealed class MainForm : Form
         var count = _list.Items.Count;
         _list.Items.Clear();
         _map.Clear();
+        _setRanges.Clear();
         UpdateCounters();
         Log($"已清空列表（{count} 个文件）。");
     }
@@ -2091,6 +2222,7 @@ public sealed class MainForm : Form
         var count = _list.Items.Count;
         _list.Items.Clear();
         _map.Clear();
+        _setRanges.Clear();
         UpdateCounters();
         Log($"全部打印完成，已自动清空列表（{count} 个文件）；各文件完成记录见上方日志。");
     }
@@ -2479,7 +2611,10 @@ public sealed class MainForm : Form
             (int)_numInterval.Value,
             tuning.CoverPairWaitDrainEachStep,
             Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000),
-            _dualSwap);
+            _dualSwap,
+            SelectedModeIndex == 3
+                ? _list.Items.Cast<ListViewItem>().Select(i => GetSetRange((string)i.Tag!)).ToList()
+                : null);
         using var dlg = new PrintPreviewForm(PrintPreviewBuilder.Build(paths, input));
         dlg.ShowDialog(this);
     }
@@ -2614,7 +2749,7 @@ public sealed class MainForm : Form
         _running = running;
         var locked = running || _batchRunning;
         _btnStart.Enabled = !locked;
-        _btnStop.Enabled = running;
+        _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3);
         _btnAdd.Enabled = !locked;
         _btnClear.Enabled = !locked;
         _btnPreview.Enabled = !locked && _list.Items.Count > 0;
@@ -2626,6 +2761,7 @@ public sealed class MainForm : Form
         _rbModeDaily.Enabled = !locked;
         _rbModeCover.Enabled = !locked;
         _rbModePage.Enabled = !locked;
+        _rbModeSet.Enabled = !locked;
         _numCoverCopies.Enabled = !locked;
         _numContentCopies.Enabled = !locked;
         _numPageCoverPages.Enabled = !locked;
@@ -2649,6 +2785,13 @@ public sealed class MainForm : Form
 
     private sealed record RemainderPrintRequest(IReadOnlyList<ListViewItem> Items, CoverPairPlan? DualPlan,
         CoverPairPlan? SameDocPlan, string Description, CoverFilePair? FilePair = null);
+
+    private sealed record SetPrintItemContext(int SetNumber, int SetCount, int ItemNumber, int ItemCount,
+        string Pages, string Scope)
+    {
+        public string LogPrefix => $"[第{SetNumber}/{SetCount}套·第{ItemNumber}/{ItemCount}项] ";
+        public string CompletionNote => $"第 {SetNumber}/{SetCount} 套 · 第 {ItemNumber}/{ItemCount} 项 · {Scope}";
+    }
 
     /// <summary>只对顺序模板路径：根据引擎报告的已送出份数，计算从首个未完成步骤开始的剩余计划。</summary>
     private static RemainderPrintRequest? BuildRemainderRequest(PrintSummary summary, IReadOnlyList<ListViewItem> runItems,
@@ -2679,12 +2822,170 @@ public sealed class MainForm : Form
         return null;
     }
 
+    private bool ConfirmPrinterForRun(PrinterEntry printer, int effectiveTimeoutSec)
+    {
+        if (printer.IsOffline &&
+            MessageBox.Show(this, $"打印机「{printer.Name}」当前显示为离线，作业会堆在队列里。\r\n仍然继续？",
+                "打印机离线", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return false;
+        if (printer.NeedsInteraction &&
+            MessageBox.Show(this, $"「{printer.Name}」会弹另存为对话框，批量打印会一直等（每份最多 {effectiveTimeoutSec}s）。\r\n" +
+                            "建议改用真实打印机或 priPrinter 这类虚拟打印机。\r\n仍然继续？",
+                "需要交互的打印机", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return false;
+        return true;
+    }
+
+    private Task WaitForUiIdleAsync()
+    {
+        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!IsHandleCreated || IsDisposed)
+        {
+            tcs.TrySetResult(null);
+            return tcs.Task;
+        }
+        try { BeginInvoke(new Action(() => tcs.TrySetResult(null))); }
+        catch (InvalidOperationException) { tcs.TrySetResult(null); }
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// 成套打印：列表顺序就是一套内顺序，每项用各自范围，整套重复 N 套。
+    /// 逐项复用现有单任务串行引擎（每次完成后才送下一项）；任一项失败/停止即不再送后续项和后续套。
+    /// </summary>
+    private async Task StartSetPrintAsync(IReadOnlyList<ListViewItem> items)
+    {
+        if (_running || _batchRunning) return;
+        _lastRunAllOk = false;
+        var printer = Selected;
+        if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+        var plan = BuildCurrentSetPlan(items, out var planError);
+        if (plan is null)
+        {
+            MessageBox.Show(this, planError ?? "成套打印规则无效。", "成套打印", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var tuning = ResolvePrinterTuning(printer.Name);
+        var effectiveTimeoutSec = Math.Clamp(tuning.TimeoutSec, 10, 3600);
+        if (!ConfirmPrinterForRun(printer, effectiveTimeoutSec)) return;
+
+        var copies = plan.Copies;
+        var paths = plan.Items.Select(i => i.Path).ToArray();
+        _batchRunning = true;
+        SetRunningUi(false);
+        _counted.Clear();
+        _runRule = null;
+        _runCoverPair = null;
+        _runCoverPageSequence = null;
+        _runDailyNote = string.Empty;
+        _runHadWarnings = false;
+        _runTotal = plan.TotalOccurrences;
+        _runDone = 0;
+        _runSucceeded = 0;
+        _runSetLabel = string.Empty;
+        _runSetNote = string.Empty;
+        _setStopRequested = false;
+        _bar.Maximum = Math.Max(1, _runTotal);
+        _bar.Value = 0;
+        _lblProgress.Text = $"0 / {_runTotal} · 成套打印：{copies} 套 × {items.Count} 项";
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            item.SubItems[1].Text = "—";
+            item.SubItems[2].Text = "待打印";
+            item.SubItems[3].Text = "—";
+            item.ForeColor = SystemColors.ControlText;
+            item.ToolTipText = paths[i] + "\r\n成套范围：" + plan.Items[i].Scope;
+        }
+        Log($"开始成套打印：{copies} 套 × {items.Count} 项 → {printer.Name}；每套顺序：{DescribeSetOrder(plan)}（逐项打印并等本机队列清空；人工装订）");
+
+        var allOk = true;
+        var stopRequested = false;
+        try
+        {
+            for (var set = 1; set <= copies && allOk; set++)
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    var planItem = plan.Items[i];
+                    var context = new SetPrintItemContext(set, copies, i + 1, items.Count, planItem.Pages, planItem.Scope);
+                    _runSetLabel = context.LogPrefix;
+                    _runSetNote = context.CompletionNote;
+                    await StartPrintingAsync(new[] { item }, setContext: context);
+                    await WaitForUiIdleAsync();
+                    if (_setStopRequested)
+                    {
+                        stopRequested = true;
+                        allOk = false;
+                        break;
+                    }
+                    if (!_lastRunAllOk)
+                    {
+                        allOk = false;
+                        break;
+                    }
+                }
+            }
+            if (allOk && _runDone != _runTotal) allOk = false;
+        }
+        catch (Exception ex)
+        {
+            allOk = false;
+            Log("[错误] 成套打印中断：" + ex.Message);
+        }
+        finally
+        {
+            _runSetLabel = string.Empty;
+            _runSetNote = string.Empty;
+            _setStopRequested = false;
+            _batchRunning = false;
+            SetRunningUi(false);
+            _ = RefreshSelectedStatusAsync(showProgress: false);
+        }
+
+        _lastRunAllOk = allOk;
+        if (allOk)
+        {
+            // 每项完成后已等 UI 队列处理完进度回调，这里同步清空，避免解锁后抢点开始造成重打。
+            AutoClearAfterSetPrintSuccess(paths, copies);
+        }
+        else
+        {
+            if (stopRequested)
+            {
+                if (_runSucceeded >= _runTotal)
+                    Log($"已请求停止成套打印：全部 {_runTotal} 项均已成功送出，但停止请求发生在结束前，列表保留；请核对打印机/队列后手动处理。");
+                else
+                    Log($"已请求停止成套打印：成功 {_runSucceeded}/{_runTotal} 项，其余项未送、部分送出或告警（终态 {_runDone}/{_runTotal}），后续项/套未送，列表保留；已送出或在队列中的作业仍会打印，请核对后手动补打，不要直接整批重试。");
+            }
+            else
+                Log($"成套打印已中断：成功 {_runSucceeded}/{_runTotal} 项，其余项失败、跳过、告警或未送（终态 {_runDone}/{_runTotal}），列表保留。已送出的项可能已出纸，请先核对再手动补打，不要直接整批重试以免重复。");
+            _bar.Value = Math.Min(_runTotal, _runDone);
+            _lblProgress.Text = $"{_runDone} / {_runTotal}（成套中断）";
+        }
+    }
+
+    private void AutoClearAfterSetPrintSuccess(string[] printedPaths, int sets)
+    {
+        if (_running || _batchRunning || _runHadWarnings || _runDone != _runTotal) return;
+        if (_list.Items.Count != printedPaths.Length) return;
+        var current = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        if (!current.SequenceEqual(printedPaths, StringComparer.OrdinalIgnoreCase)) return;
+        var count = _list.Items.Count;
+        _list.Items.Clear();
+        _map.Clear();
+        _setRanges.Clear();
+        UpdateCounters();
+        Log($"成套打印全部完成，已自动清空列表（{count} 个文件，{sets} 套，共 {_runTotal} 项）；逐项完成记录见上方日志。");
+    }
+
     private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset,
         CoverPairPlan? overridePairPlan = null, CoverPairPlan? overrideSameDocPlan = null,
-        CoverFilePair? overrideFilePair = null)
+        CoverFilePair? overrideFilePair = null, SetPrintItemContext? setContext = null)
     {
         if (_running) return;
-        if (_batchRunning && overrideFilePair is null) return;
+        if (_batchRunning && overrideFilePair is null && setContext is null) return;
         _lastRunAllOk = false;
         var isRemainder = overridePairPlan is not null || overrideSameDocPlan is not null;
 
@@ -2695,6 +2996,11 @@ public sealed class MainForm : Form
 
         var printer = Selected;
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+        if (setContext is null && SelectedModeIndex == 3)
+        {
+            await StartSetPrintAsync(items);
+            return;
+        }
         if (overrideFilePair is null && overridePairPlan is null && overrideSameDocPlan is null &&
             items.Count > 2 && SelectedModeIndex == 1 && CoverSourceIndex == 1)
         {
@@ -2706,9 +3012,12 @@ public sealed class MainForm : Form
         CoverPairJob? coverPairJob = null;
         CoverPairPlan? coverPageSequencePlan = null;
         CoverSequenceTemplate? coverSequenceTemplate = null;
-        var mode = SelectedModeIndex;
-        var pagesText = mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
-        var intervalSec = mode == 0 ? (int)_numInterval.Value : 0;
+        var mode = setContext is null ? SelectedModeIndex : 0;
+        var pagesText = setContext is not null
+            ? SetPrintPlanBuilder.NormalizeRange(setContext.Pages)
+            : mode == 0 ? (_txtPages.Text ?? string.Empty).Trim() : string.Empty;
+        var intervalSec = setContext is null && mode == 0 ? (int)_numInterval.Value : 0;
+        var copies = setContext is null ? (int)_numCopies.Value : 1;
         var hasSpreadsheet = items.Any(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var kind) && kind == PrintFileKind.Spreadsheet);
         var allSpreadsheets = items.All(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var kind) && kind == PrintFileKind.Spreadsheet);
         if (mode != 0 && items.Any(i => !PrintFileKinds.IsWord((string)i.Tag!)))
@@ -2844,15 +3153,8 @@ public sealed class MainForm : Form
         var effectiveQueueGraceMs = Math.Clamp(printerTuning.QueueGraceMs, 0, 30000);
         var effectiveQueuePollMs = Math.Clamp(printerTuning.QueuePollMs, 50, 5000);
 
-        if (printer.IsOffline &&
-            MessageBox.Show($"打印机「{printer.Name}」当前显示为离线，作业会堆在队列里。\r\n仍然继续？",
-                "打印机离线", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-            return;
-
-        if (printer.NeedsInteraction &&
-            MessageBox.Show($"「{printer.Name}」会弹另存为对话框，批量打印会一直等（每份最多 {effectiveTimeoutSec}s）。\r\n" +
-                            "建议改用真实打印机或 priPrinter 这类虚拟打印机。\r\n仍然继续？",
-                "需要交互的打印机", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        // 成套打印由外层在开始前确认一次；内部每项重用同一打印机，不再重复弹两次确认框。
+        if (setContext is null && !ConfirmPrinterForRun(printer, effectiveTimeoutSec))
             return;
 
         foreach (var item in items)
@@ -2860,12 +3162,14 @@ public sealed class MainForm : Form
             item.SubItems[1].Text = "—";
             item.SubItems[2].Text = "待打印";
             item.SubItems[3].Text = "—";
-            item.ToolTipText = (string)item.Tag!;
+            item.ToolTipText = setContext is not null
+                ? (string)item.Tag! + "\r\n成套范围：" + setContext.Scope
+                : (string)item.Tag!;
             item.ForeColor = SystemColors.ControlText;
         }
 
         var tasks = items.Select(i => new PrintTask(i.Index, (string)i.Tag!, rule)).ToList();
-        var opt = new PrintOptions(printer.Name, printer.Port, (int)_numCopies.Value, pagesText,
+        var opt = new PrintOptions(printer.Name, printer.Port, copies, pagesText,
             effectiveTimeoutSec, effectiveHangSec, intervalSec,
             effectiveStepIntervalMs, effectiveWaitDrain,
             effectiveQueueGraceMs, effectiveQueuePollMs,
@@ -2874,31 +3178,45 @@ public sealed class MainForm : Form
             _cfg.ExternalPdfEditorPath);
 
         _counted.Clear();
-        _runTotal = tasks.Count;
-        _runDone = 0;
         _runRule = rule;
         _runCoverPair = coverPairJob;
         _runCoverPageSequence = coverPageSequencePlan;
-        _runHadWarnings = false;
         var rangeLabel = hasSpreadsheet ? "页/表范围" : "页范围";
-        _runDailyNote = rule is null && coverPairJob is null && coverPageSequencePlan is null && (pagesText.Length > 0 || intervalSec > 0)
-            ? string.Join("，", new[]
-            {
-                $"共 {(int)_numCopies.Value} 份",
-                pagesText.Length > 0 ? $"{rangeLabel} {pagesText}" : null,
-                intervalSec > 0 ? $"间隔 {intervalSec} 秒/份" : null,
-            }.Where(x => x is not null))
-            : string.Empty;
-        _bar.Maximum = Math.Max(1, _runTotal);
-        _bar.Value = 0;
-        _lblProgress.Text = $"0 / {_runTotal}";
+        if (setContext is null)
+        {
+            _runTotal = tasks.Count;
+            _runDone = 0;
+            _runSucceeded = 0;
+            _runHadWarnings = false;
+            _runSetLabel = string.Empty;
+            _runSetNote = string.Empty;
+            _runDailyNote = rule is null && coverPairJob is null && coverPageSequencePlan is null && (pagesText.Length > 0 || intervalSec > 0)
+                ? string.Join("，", new[]
+                {
+                    $"共 {copies} 份",
+                    pagesText.Length > 0 ? $"{rangeLabel} {pagesText}" : null,
+                    intervalSec > 0 ? $"间隔 {intervalSec} 秒/份" : null,
+                }.Where(x => x is not null))
+                : string.Empty;
+            _bar.Maximum = Math.Max(1, _runTotal);
+            _bar.Value = 0;
+            _lblProgress.Text = $"0 / {_runTotal}";
+        }
+        else
+        {
+            _runDailyNote = string.Empty;
+            _runSetLabel = setContext.LogPrefix;
+            _runSetNote = setContext.CompletionNote;
+        }
 
         _cts = new CancellationTokenSource();
         SetRunningUi(true);
         // 去掉列表的选中态和虚线焦点框，并让焦点落到"停止"上，打印时界面更干净
         _list.SelectedItems.Clear();
         _btnStop.Focus();
-        if (rule is { Mode: PrintMode.PageGroupedCover })
+        if (setContext is not null)
+            Log($"成套第 {setContext.SetNumber}/{setContext.SetCount} 套 · 第 {setContext.ItemNumber}/{setContext.ItemCount} 项：{Path.GetFileName(tasks[0].Path)}（{setContext.Scope}）→ {printer.Name}");
+        else if (rule is { Mode: PrintMode.PageGroupedCover })
             Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封皮按页分打：前 {rule.CoverPages} 页封皮，每页 {rule.CoverCopies} 份，内容 {rule.ContentCopies} 份）");
         else if (rule is { SplitCover: true })
             Log($"开始打印 {tasks.Count} 份 → {printer.Name}（封面/内容：封皮 {rule.CoverCopies} 份、内容 {rule.ContentCopies} 份）");
@@ -2928,7 +3246,7 @@ public sealed class MainForm : Form
             var extras = new List<string>();
             if (intervalSec > 0) extras.Add($"间隔 {intervalSec} 秒/份");
             if (pagesText.Length > 0) extras.Add($"{rangeLabel} {pagesText}");
-            Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（份数 {(int)_numCopies.Value}" +
+            Log($"开始打印 {tasks.Count} 个文件 → {printer.Name}（份数 {copies}" +
                 (extras.Count > 0 ? "，" + string.Join("，", extras) : string.Empty) + "）");
         }
 
@@ -2959,7 +3277,7 @@ public sealed class MainForm : Form
                     MessageBox.Show(this, $"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             }
-            else if (summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0)
+            else if (setContext is null && summary.Ok == tasks.Count && summary.Failed == 0 && summary.Skipped == 0)
             {
                 // 等本轮所有进度回调（逐文件完成日志）处理完，再自动清空；只清“整份列表都成功打印完”的情况。
                 var printedPaths = tasks.Select(t => t.Path).ToArray();
@@ -2980,14 +3298,15 @@ public sealed class MainForm : Form
             _ = RefreshSelectedStatusAsync(showProgress: false);
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
-            _btnStart.Enabled = hasItems;
-            _btnClear.Enabled = hasItems;
-            _btnPreview.Enabled = hasItems;
+            var locked = _running || _batchRunning;
+            _btnStart.Enabled = hasItems && !locked;
+            _btnClear.Enabled = hasItems && !locked;
+            _btnPreview.Enabled = hasItems && !locked;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
                 _bar.Value = Math.Min(_runTotal, _runDone);
-                _lblProgress.Text = $"{_runDone} / {_runTotal}";
+                _lblProgress.Text = $"{_runDone} / {_runTotal}" + (setContext is null ? string.Empty : "（成套）");
             }
         }
         if (reprint is not null)
@@ -3069,6 +3388,7 @@ public sealed class MainForm : Form
             var count = current.Count;
             _list.Items.Clear();
             _map.Clear();
+            _setRanges.Clear();
             UpdateCounters();
             Log($"批量 {pairs.Count} 对全部打印完成，已自动清空列表（{count} 个文件）。");
         }
@@ -3108,6 +3428,7 @@ public sealed class MainForm : Form
                 item.ForeColor = string.IsNullOrEmpty(u.Message) ? SystemColors.ControlText : Color.FromArgb(180, 95, 0);
                 if (!string.IsNullOrEmpty(u.Message)) _runHadWarnings = true;
                 var planNote = DualCoverPlanNote(u.Index, u.PageCount) ?? CoverTemplatePlanNote(u.PageCount) ?? CoverPlanNote(u.PageCount);
+                if (planNote is null && _runSetNote.Length > 0) planNote = _runSetNote;
                 if (planNote is null && _runRule is null && _runCoverPair is null && _runCoverPageSequence is null && _runDailyNote.Length > 0)
                     planNote = _runDailyNote;
                 if (planNote is not null)
@@ -3144,11 +3465,15 @@ public sealed class MainForm : Form
         }
 
         if (!string.IsNullOrEmpty(logText) && u.State != JobState.Printing)
-            Log($"[{u.Index + 1}] {Path.GetFileName(path)}：{logText}");
+        {
+            var logOrigin = _runSetLabel.Length > 0 ? _runSetLabel : $"[{u.Index + 1}] ";
+            Log($"{logOrigin}{Path.GetFileName(path)}：{logText}");
+        }
 
         if ((u.State is JobState.Done or JobState.Failed or JobState.Skipped) && _counted.Add(u.Index))
         {
             _runDone++;
+            if (u.State == JobState.Done && string.IsNullOrEmpty(u.Message)) _runSucceeded++;
             _bar.Value = Math.Min(_bar.Maximum, _runDone);
             _lblProgress.Text = $"{_runDone} / {_runTotal}";
         }
@@ -3265,7 +3590,7 @@ public sealed class MainForm : Form
 
         if (_batchRunning)
         {
-            MessageBox.Show(this, "正在批量打印，请等当前这一对结束，或先点「停止」结束后再关闭。", "批量打印中",
+            MessageBox.Show(this, "正在批量/成套打印，请先点「停止」或等当前步骤结束后再关闭。", "正在打印",
                 MessageBoxButtons.OK, MessageBoxIcon.Information);
             e.Cancel = true;
             return;

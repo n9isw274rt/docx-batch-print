@@ -21,7 +21,8 @@ public sealed record PrintPreviewInput(
     int DailyIntervalSec,
     bool WaitDrainEachStep,
     int StepIntervalMs,
-    bool DualSwapped = false);
+    bool DualSwapped = false,
+    IReadOnlyList<string>? SetItemPages = null);
 
 /// <summary>只读打印规则/页数估算预览；不会启动 WPS/PDF 工具，也不打印。</summary>
 public static class PrintPreviewBuilder
@@ -73,7 +74,7 @@ public static class PrintPreviewBuilder
         }
         sb.AppendLine();
 
-        var blockers = input.ModeIndex == 0 ? new List<PreviewFileInfo>() : infos.Where(i => !PrintFileKinds.IsWord(i.Path)).ToList();
+        var blockers = input.ModeIndex is 1 or 2 ? infos.Where(i => !PrintFileKinds.IsWord(i.Path)).ToList() : new List<PreviewFileInfo>();
         if (blockers.Count > 0)
         {
             sb.AppendLine("【无法按当前模式打印】");
@@ -89,6 +90,8 @@ public static class PrintPreviewBuilder
             BuildCover(sb, infos, input);
         else if (input.ModeIndex == 2)
             BuildPageGrouped(sb, infos, input);
+        else if (input.ModeIndex == 3)
+            BuildSet(sb, infos, input);
         else
             sb.AppendLine("未知打印模式。");
 
@@ -219,6 +222,84 @@ public static class PrintPreviewBuilder
         }
     }
 
+    private static void BuildSet(StringBuilder sb, List<PreviewFileInfo> infos, PrintPreviewInput input)
+    {
+        sb.AppendLine("【规则】成套打印");
+        var paths = infos.Select(i => i.Path).ToList();
+        var ranges = input.SetItemPages?.ToList();
+        var plan = SetPrintPlanBuilder.Build(paths, ranges, input.DailyCopies, out var error);
+        if (plan is null)
+        {
+            sb.AppendLine("成套规则无效：" + error);
+            return;
+        }
+        sb.AppendLine($"整套份数：{plan.Copies} 套；每套 {plan.Items.Count} 项，逐套按下列顺序打印（每项用自己的范围）。");
+        sb.AppendLine("每项是独立打印作业：整套每一项均完成且无告警，并且全部套数成功，才会自动清空列表。");
+        double knownPages = 0;
+        var anyUnknown = false;
+        for (var i = 0; i < infos.Count; i++)
+        {
+            var info = infos[i];
+            var item = plan.Items[i];
+            string estimate;
+            if (info.Kind is "PDF" or "DOCX")
+            {
+                if (info.Pages is int pages)
+                {
+                    var selected = PrintPlanBuilder.ParsePageRanges(item.Pages, pages, out var rangeError);
+                    if (selected is null)
+                    {
+                        estimate = $"范围无效或超出文档页数（共 {pages} 页）：{rangeError}";
+                        anyUnknown = true;
+                    }
+                    else
+                    {
+                        var selectedPages = selected.Sum(r => r.Kind == PageRangeKind.All ? pages : r.To - r.From + 1);
+                        var total = selectedPages * plan.Copies;
+                        knownPages += total;
+                        estimate = $"约 {selectedPages} 页/套 × {plan.Copies} 套 = {total} 页";
+                    }
+                }
+                else
+                {
+                    estimate = "页数未知，按实际打印为准";
+                    anyUnknown = true;
+                }
+            }
+            else if (info.Kind is "XLSX" or "XLS")
+            {
+                if (info.Sheets is int sheets)
+                {
+                    var selected = PrintPlanBuilder.ParsePageRanges(item.Pages, sheets, out var rangeError, "工作表");
+                    if (selected is null)
+                    {
+                        estimate = $"工作表范围无效或超出（共 {sheets} 个工作表）：{rangeError}";
+                    }
+                    else
+                    {
+                        var selectedSheets = selected.Sum(r => r.Kind == PageRangeKind.All ? sheets : r.To - r.From + 1);
+                        estimate = $"{selectedSheets} 个工作表/套 × {plan.Copies} 套 = {selectedSheets * plan.Copies} 个工作表（物理页数未知）";
+                    }
+                }
+                else
+                {
+                    estimate = "工作表数未知，按实际打印为准";
+                }
+                anyUnknown = true;
+            }
+            else
+            {
+                estimate = "页数未知，按实际打印为准";
+                anyUnknown = true;
+            }
+            sb.AppendLine($"  {i + 1}. {Path.GetFileName(info.Path)} — {item.Scope}：{estimate}");
+        }
+        sb.AppendLine(knownPages > 0
+            ? $"Word/PDF 估算合计：{knownPages:0.##} 页" + (anyUnknown ? "（未含页数未知或表格的物理页；DOCX 属性页数可能滞后）。" : "（DOCX 属性页数可能滞后，仅估算）。")
+            : "估算合计：无法根据现有属性估算物理页数，以实际打印为准。");
+        sb.AppendLine("中途停止或失败时不再送后续项/后续套；当前版本不自动补打成套剩余，请核对已送内容后手动补打。");
+    }
+
     private static CoverPairPlan? ParsePlan(PrintPreviewInput input, StringBuilder sb)
     {
         if (!string.IsNullOrWhiteSpace(input.TemplatePattern))
@@ -253,6 +334,7 @@ public static class PrintPreviewBuilder
         0 => "日常打印",
         1 => "封面/内容分打",
         2 => "封皮按页分打",
+        3 => "成套打印",
         _ => $"未知（{mode}）",
     };
 

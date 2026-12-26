@@ -103,8 +103,8 @@ public sealed class AboutForm : Form
         {
             AutoSize = true,
             MaximumSize = new Size(548, 0),
-            Text = "批量打印 Word 文档（.docx / .doc）：串行送印、按打印队列判定完成。\r\n" +
-                   "支持日常整份、封面/内容分打、封皮按页分打。",
+            Text = "批量打印 Word 文档、Excel 表格与 PDF：串行送印、按打印队列判定完成。\r\n" +
+                   "支持日常打印、封面/内容分打、封皮按页分打、成套打印。",
             Margin = new Padding(0, 0, 0, 4),
         };
 

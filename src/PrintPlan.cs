@@ -1,11 +1,12 @@
 namespace DocxPrint;
 
-/// <summary>打印模式：日常整份 / 封面内容分打（皮内穿插） / 封皮按页分打（多页封皮）。</summary>
+/// <summary>打印模式：日常整份 / 封面内容分打（皮内穿插） / 封皮按页分打（多页封皮） / 成套打印（多项依次成组重复）。</summary>
 public enum PrintMode
 {
     Daily,
     CoverContent,
     PageGroupedCover,
+    SetPrint,
 }
 
 /// <summary>
@@ -15,7 +16,7 @@ public enum PrintMode
 /// </summary>
 public sealed record PrintRule(PrintMode Mode, int CoverPages, int CoverCopies, int ContentCopies)
 {
-    public bool SplitCover => Mode != PrintMode.Daily;
+    public bool SplitCover => Mode is PrintMode.CoverContent or PrintMode.PageGroupedCover;
 
     public static readonly PrintRule Whole = new(PrintMode.Daily, 1, 0, 0);
 
