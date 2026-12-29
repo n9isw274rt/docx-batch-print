@@ -76,6 +76,7 @@ public sealed class MainForm : Form
     private Button _btnRefresh = null!;
     private RichTextBox _log = null!;
     private Label _logHeader = null!;
+    private ToolTip? _progressTip;
 
     private List<PrinterEntry> _printers = new();
     private UpdateInfo? _pendingUpdate;
@@ -916,37 +917,42 @@ public sealed class MainForm : Form
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        // 进度条/文件数也用两列表格，保持同一条垂直中线
+        // 进度条固定宽，进度文字吃掉剩余宽度并自动省略，不能反过来把右侧“检查更新”挤出窗口。
         var bottomLeft = new TableLayoutPanel
         {
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Anchor = AnchorStyles.Left,
+            Dock = DockStyle.Fill,
+            Height = Sc(24),
+            AutoSize = false,
             ColumnCount = 2,
             RowCount = 1,
             Margin = new Padding(0),
         };
         bottomLeft.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottomLeft.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        bottomLeft.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        bottomLeft.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        bottomLeft.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
 
         _bar = new ProgressBar
         {
             Anchor = AnchorStyles.Left,
-            Width = Sc(200),
+            Width = Sc(112),
             Height = Sc(14),
             Margin = new Padding(0, 0, 8, 0),
         };
         _lblProgress = new Label
         {
-            Anchor = AnchorStyles.Left,
-            AutoSize = true,
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
             Text = "0 个文件",
             Margin = new Padding(0),
+            AccessibleName = "打印进度",
         };
 
         bottomLeft.Controls.Add(_bar, 0, 0);
         bottomLeft.Controls.Add(_lblProgress, 1, 0);
+        _progressTip = new ToolTip();
+        _progressTip.SetToolTip(_lblProgress, _lblProgress.Text);
 
         // 更新状态入口固定在底部右侧，兼作手动“检查更新”；按钮已移到右栏，不再需要防推动按钮
         _lblUpdateStatus = new Label
@@ -1360,6 +1366,10 @@ public sealed class MainForm : Form
     private static string DescribeSetPlan(SetPrintPlan plan) =>
         $"{plan.Copies} 套 × {plan.Items.Count} 项：{DescribeSetOrder(plan)}";
 
+    private static string DescribeSetKinds(SetPrintPlan plan) =>
+        string.Join(" → ", plan.Items.Select(i =>
+            $"{(i.Kind == PrintFileKind.Spreadsheet ? "Excel" : i.Kind == PrintFileKind.Pdf ? "PDF" : "Word")}（{i.Scope}）"));
+
     private string BuildSetHint(out bool valid)
     {
         valid = true;
@@ -1371,7 +1381,7 @@ public sealed class MainForm : Form
             valid = false;
             return "成套打印无法开始：" + error;
         }
-        return $"成套打印：{DescribeSetPlan(plan)}；各项按顺序单独送印并等队列清空，全部项和套成功才自动清空列表。";
+        return $"成套打印：{plan.Copies} 套 × {plan.Items.Count} 项；每套 {DescribeSetKinds(plan)}；逐项等队列清空，全部成功才自动清空。";
     }
 
     private void UpdateModeHint()
@@ -2721,6 +2731,12 @@ public sealed class MainForm : Form
 
     // ------------------------------------------------------------------ 状态
 
+    private void SetProgressText(string text, string? tooltip = null)
+    {
+        _lblProgress.Text = text;
+        _progressTip?.SetToolTip(_lblProgress, string.IsNullOrEmpty(tooltip) ? text : tooltip);
+    }
+
     private void UpdateCounters()
     {
         if (!_running)
@@ -2730,7 +2746,7 @@ public sealed class MainForm : Form
         }
 
         var hasItems = _list.Items.Count > 0;
-        _lblProgress.Text = $"{_list.Items.Count} 个文件";
+        SetProgressText($"{_list.Items.Count} 个文件");
         _lblEmpty.Visible = !hasItems;
 
         // 空列表时开始/清空点不动；添加始终可用（打印中由 SetRunningUi 禁用）
@@ -2887,7 +2903,7 @@ public sealed class MainForm : Form
         _setStopRequested = false;
         _bar.Maximum = Math.Max(1, _runTotal);
         _bar.Value = 0;
-        _lblProgress.Text = $"0 / {_runTotal} · 成套打印：{copies} 套 × {items.Count} 项";
+        SetProgressText($"0 / {_runTotal} · 成套打印：{copies} 套 × {items.Count} 项");
         for (var i = 0; i < items.Count; i++)
         {
             var item = items[i];
@@ -2962,7 +2978,7 @@ public sealed class MainForm : Form
             else
                 Log($"成套打印已中断：成功 {_runSucceeded}/{_runTotal} 项，其余项失败、跳过、告警或未送（终态 {_runDone}/{_runTotal}），列表保留。已送出的项可能已出纸，请先核对再手动补打，不要直接整批重试以免重复。");
             _bar.Value = Math.Min(_runTotal, _runDone);
-            _lblProgress.Text = $"{_runDone} / {_runTotal}（成套中断）";
+            SetProgressText($"{_runDone} / {_runTotal}（成套中断）");
         }
     }
 
@@ -3200,7 +3216,7 @@ public sealed class MainForm : Form
                 : string.Empty;
             _bar.Maximum = Math.Max(1, _runTotal);
             _bar.Value = 0;
-            _lblProgress.Text = $"0 / {_runTotal}";
+            SetProgressText($"0 / {_runTotal}");
         }
         else
         {
@@ -3306,7 +3322,7 @@ public sealed class MainForm : Form
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
                 _bar.Value = Math.Min(_runTotal, _runDone);
-                _lblProgress.Text = $"{_runDone} / {_runTotal}" + (setContext is null ? string.Empty : "（成套）");
+                SetProgressText($"{_runDone} / {_runTotal}" + (setContext is null ? string.Empty : "（成套）"));
             }
         }
         if (reprint is not null)
@@ -3413,7 +3429,12 @@ public sealed class MainForm : Form
         if (u.PageCount > 0) item.SubItems[1].Text = isSpreadsheetFile ? $"{u.PageCount} 表" : u.PageCount.ToString();
         if (u.Elapsed > TimeSpan.Zero) item.SubItems[3].Text = $"{u.Elapsed.TotalSeconds:F1}s";
         if (u.State == JobState.Printing)
-            _lblProgress.Text = $"{Math.Min(_runTotal, _runDone + 1)} / {_runTotal} · 正在打印：{ShortName(Path.GetFileName(path))}";
+        {
+            var progressTip = _runSetNote.Length > 0
+                ? $"{_runSetNote}\r\n{path}"
+                : path;
+            SetProgressText($"{Math.Min(_runTotal, _runDone + 1)} / {_runTotal} · 正在打印：{Path.GetFileName(path)}", progressTip);
+        }
 
         switch (u.State)
         {
@@ -3475,7 +3496,7 @@ public sealed class MainForm : Form
             _runDone++;
             if (u.State == JobState.Done && string.IsNullOrEmpty(u.Message)) _runSucceeded++;
             _bar.Value = Math.Min(_bar.Maximum, _runDone);
-            _lblProgress.Text = $"{_runDone} / {_runTotal}";
+            SetProgressText($"{_runDone} / {_runTotal}");
         }
 
         if (u.State != JobState.Pending) _list.EnsureVisible(u.Index);
@@ -3690,6 +3711,8 @@ public sealed class MainForm : Form
             _deviceTip = null;
             _modeHintTip?.Dispose();
             _modeHintTip = null;
+            _progressTip?.Dispose();
+            _progressTip = null;
             _coverSeqMenu?.Dispose();
             _coverSeqMenu = null!;
         }

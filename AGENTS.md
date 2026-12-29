@@ -61,6 +61,7 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 - **列表/日志分栏绝不用 `SplitContainer`**(`SplitterDistance` 布局/高 DPI 抛异常, 曾致崩溃): 保留自管 TableLayoutPanel+分隔条拖动+高度夹取, 空间不足保持原布局, 只保存合法高度. 空列表提示只在表头下方, 不用 `Dock=Fill` 盖表头; 日志区与列表同观感, 不改回 `GroupBox`.
 - **整窗拖放**: 递归挂主窗体与子控件并用 `DragAcceptFiles`/`WM_DROPFILES` 兜底; 任意位置拖入统一添加去重; 行拖拽排序只由列表自身发起. 数值框/标签用 `TableLayoutPanel`+Anchor 对齐, 不靠 Margin 硬凑.
 - **UI 改动必须实际打开窗口截图确认**(主界面、设置三页、外部工具、关于/诊断、更新弹窗, 尤其 880×520), 不能只静态审计或离屏测试.
+- **底栏进度**: 进度条宽 112px(200 会挤掉文件名, 最小 880×520 下较长文件名将省略), `_lblProgress` 用 `Dock=Fill + AutoEllipsis` 吃掉 `bottomLeft` 剩余宽度, 不能改回 `AutoSize=true` 或 `ShortName(...,12)` 硬截; `SetProgressText` 同时更新 `_progressTip`, OnJobUpdate 打印中给完整文件名(必要时尾部省略)并在 tooltip 给完整路径+成套「第几套/第几项/范围」; 右侧 `_lblUpdateStatus` 固定 220px, 进度标签右边缘不得与其重叠。成套提示 `BuildSetHint` 用类型+范围摘要(`DescribeSetKinds`: Word/PDF/Excel), 完整文件名顺序看列表/日志/tooltip, 不再把完整文件名全塞进提示行.
 
 ## 打印机状态(只显示, 不控制)
 

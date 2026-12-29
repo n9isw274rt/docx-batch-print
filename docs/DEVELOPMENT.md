@@ -2,6 +2,14 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 底栏进度与成套提示 UI 修正（未发版，2026-12-29）
+
+- **问题**：成套打印进行到第 `5 / 6` 项时，底栏仅显示 `正在打印：42718-2030-…`：`OnJobUpdate` 用 `ShortName(文件名, 12)` 硬截；同时 `_lblProgress.AutoSize=true`，文字很长时可由布局撑出，而不是在进度条与右侧更新状态之间约束省略。
+- **改法**：`bottomLeft` 改为 `Dock=Fill/AutoSize=false/Height=24`，列改为“进度条 AutoSize + 标签 Percent100”；进度条从 200px 缩到 112px 把宽度让给文件名；`_lblProgress` `Dock=Fill/AutoSize=false/AutoEllipsis=true/TextAlign=MiddleLeft`，右侧 `_lblUpdateStatus` 仍固定 220px。新增 `SetProgressText(text, tooltip?)` 统一更新标签和 `_progressTip`，替换全部 `_lblProgress.Text` 直接赋值；打印中不再 `ShortName`，直接传完整 `Path.GetFileName(path)`，由标签宽度决定是否尾部省略，tooltip 给 `_runSetNote`（第几套/第几项/范围）+ 完整路径；空闲/总数/中断等文案也同步 tooltip。`Dispose` 释放 `_progressTip`。
+- **成套提示**：`BuildSetHint` 不再拼完整文件名，改为 `2 套 × 3 项；每套 Word（全部页） → PDF（全部页） → Excel（工作表 1）；逐项等队列清空，全部成功才自动清空。`；完整文件名顺序仍见列表、日志和 tooltip。
+- **验证（离屏 WinForms + DrawToBitmap，用户正在运行的实例未被操作）**：`out/SetSmoke` 将 `_settingsImportedPendingRestart=true` 防止写用户设置，用反射触发真实 `OnJobUpdate(Printing)`（长 PDF 文件名，`_runTotal=6/_runDone=4`）后测量。默认客户区 `976×554`：进度条 112px、标签 `616px`、文字自然宽 `484px` → 完整显示；`bottomLeft` 右缘 `742`、右侧更新状态左缘 `750`，无重叠。最小窗口客户区 `864×481`：标签 `504px` → 该长文件名也完整显示（`504 > 484`，截图末尾 `.PDF` 可见），标签右缘 `630` < 更新状态 `638`，不挤出布局；更长文件名才由 `AutoEllipsis` 尾部省略，tooltip 始终含完整长文件名和 `第 2/2 套 · 第 2/3 项 · 全部页`（属性核对 `tooltipHasFullName=True`）。成套摘要提示宽 `944px`、文字 `706px` 完整显示；880×520 顶部 4 模式与“每项范围…”按钮不溢出。截图 `out/set-smoke/progress-1015.png`、`progress-880.png`、`main-1015.png`、`main-880.png`（忽略目录）。未做真实鼠标悬停截图；tooltip 文本由控件属性核对。
+- **其它 UI 复核**：其余界面分区（顶部设备状态两行、4 模式行、列表/日志分隔、右栏按钮、底部更新状态）在默认和 880×520 截图均完整；此次未改其他控件布局。真实高 DPI 的物理像素由 WinForms 自动缩放，未另做人工高 DPI 截图。
+
 ## 碳粉 0% 可打印判定微调（未发版，2026-12-27）
 
 - **现场只读探测**：HP LaserJet Pro MFP M127-M128 PCLmS（M128fn）后台就绪，IPP state=3、accepting=True、reasons=`toner-low-warning`，PJL 就绪 CODE=10001，SNMP 仅耗材 `CC388A` Type=3（toner）Level=0/Max=100 → 0%，SNMP trays/alerts 为空。旧 `BuildAlerts` 因 SNMP supply 0% 合成 `Critical=true` 的“缺粉 / 碳粉已用尽”，`ComputeReadiness` 据此输出 `● 不可打印 [2]`、ShortText=缺粉；现场确认实际仍可打印。
