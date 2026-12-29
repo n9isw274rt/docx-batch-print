@@ -56,12 +56,13 @@ DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 
 ## 界面禁区(改前先看)
 
-- **最小尺寸 880×520**, 尽量"扁". 顶部设备行=打印机下拉 + **右侧两行状态区**(可打印/设备/告警; 耗材/纸盒); **状态区不能另起一行**, 否则最小高度被抬高; 880 宽下拉仍显示完整默认打印机名. 其下固定高度「打印设置」(单选+参数同行+提示行), 切模式顶部高度不变; 主体左列表/日志、右操作栏; 底部进度/当前文件与更新状态(固定宽右对齐).
+- **最小尺寸 880×520(逻辑96 DPI)**, 尽量"扁". 顶部设备行=打印机下拉 + **右侧两行状态区**(可打印/设备/告警; 耗材/纸盒); **状态区不能另起一行**, 否则最小高度被抬高; 880 宽下拉仍显示完整默认打印机名. 其下固定高度「打印设置」(单选+参数同行+提示行), 切模式顶部高度不变; 主体左列表/日志、右操作栏; 底部进度/当前文件与更新状态(固定宽右对齐).
 - **右栏顺序**: `开始打印`(加粗)/`停止` → `添加文件…`/`清空列表` → 弹性空白 → 分隔线 → `关于`/`设置`/`日志目录`/`清空打印队列`; **「更多」已取消, 不加回**. 打印中禁用添加/清空/清空队列等, 空列表禁用清空列表.
 - **列表/日志分栏绝不用 `SplitContainer`**(`SplitterDistance` 布局/高 DPI 抛异常, 曾致崩溃): 保留自管 TableLayoutPanel+分隔条拖动+高度夹取, 空间不足保持原布局, 只保存合法高度. 空列表提示只在表头下方, 不用 `Dock=Fill` 盖表头; 日志区与列表同观感, 不改回 `GroupBox`.
 - **整窗拖放**: 递归挂主窗体与子控件并用 `DragAcceptFiles`/`WM_DROPFILES` 兜底; 任意位置拖入统一添加去重; 行拖拽排序只由列表自身发起. 数值框/标签用 `TableLayoutPanel`+Anchor 对齐, 不靠 Margin 硬凑.
 - **UI 改动必须实际打开窗口截图确认**(主界面、设置三页、外部工具、关于/诊断、更新弹窗, 尤其 880×520), 不能只静态审计或离屏测试.
 - **底栏进度**: 进度条宽 112px(200 会挤掉文件名, 最小 880×520 下较长文件名将省略), `_lblProgress` 用 `Dock=Fill + AutoEllipsis` 吃掉 `bottomLeft` 剩余宽度, 不能改回 `AutoSize=true` 或 `ShortName(...,12)` 硬截; `SetProgressText` 同时更新 `_progressTip`, OnJobUpdate 打印中给完整文件名(必要时尾部省略)并在 tooltip 给完整路径+成套「第几套/第几项/范围」; 右侧 `_lblUpdateStatus` 固定 220px, 进度标签右边缘不得与其重叠。成套提示 `BuildSetHint` 用类型+范围摘要(`DescribeSetKinds`: Word/PDF/Excel), 完整文件名顺序看列表/日志/tooltip, 不再把完整文件名全塞进提示行.
+- **高 DPI 主窗体**: `MainForm` 必须保持 `AutoScaleDimensions=96×96` + `AutoScaleMode=Dpi`(Program PerMonitorV2 + SystemFonts.MessageBoxFont), 不要改回 Inherit/None 或把 Sc 手动乘第二次; 基准像素用 Sc(96 DPI). `OnLoad` 需 `NormalizeDpiMinimumSize()`(按实际 DPI 重设最小窗, WinForms 自动缩放 MinimumSize 会略小) 再 `RestoreWindow()`; `OnDpiChanged` 重设最小窗并按新旧 DPI 比例缩放 `_logHeight`. 保存 Width/Height/LogHeight 必须换算成 96 DPI 逻辑值, 恢复时再 Sc; 否则 150% 启动/保存会反复放大. 右栏主按钮 48、次按钮 25、紧凑上下边距(合计约315逻辑px) 不要放大回原27/大间距, 否则 880×520 及150%最小窗 `规则预览…` 会被下面按钮覆盖.
 
 ## 打印机状态(只显示, 不控制)
 

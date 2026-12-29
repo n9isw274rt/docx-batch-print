@@ -117,14 +117,16 @@ public sealed class MainForm : Form
         _loadNotice = AppSettings.LastLoadNotice;
         NormalizeCoverSequenceState();
 
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
         BuildUi();
-        RestoreWindow();
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)!; } catch { }
 
         _updateTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.UpdateCheckIntervalMin, 5, 1440) * 60 * 1000 };
         _updateTimer.Tick += (_, _) => { if (!_running) _ = CheckForUpdatesAsync(); };
         _statusTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000 };
         _statusTimer.Tick += (_, _) => { if (!_running) _ = RefreshSelectedStatusAsync(showProgress: false); };
+        Shown += (_, _) => BeginInvoke(new Action(ApplySavedLogHeight));
 
         Shown += (_, _) => BeginInvoke(new Action(() =>
         {
@@ -794,23 +796,23 @@ public sealed class MainForm : Form
             var b = NewButton(text);
             b.AutoSize = false;
             b.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            // 主按钮（开始/停止）单独加高到 48；其余按 Win32 标准按钮高度（约 27，与「刷新」一致），宽度至少标准宽
-            b.Height = Sc(primary ? 48 : 27);
+            // 主按钮（开始/停止）保持 48；次按钮 25 并收紧上下间距，保证 880×520 最小窗也能完整放下整列。
+            b.Height = Sc(primary ? 48 : 25);
             b.TextAlign = ContentAlignment.MiddleCenter;
-            b.Margin = new Padding(0, 0, 0, 6);
+            b.Margin = new Padding(0, 0, 0, 2);
             if (primary) b.Font = new Font(b.Font, FontStyle.Bold);
             return b;
         }
 
         _btnStart = RailButton("开始打印", primary: true);
         // 稍微下移 2px：按钮顶部与左侧文件列表的顶边对齐
-        _btnStart.Margin = new Padding(0, Sc(2), 0, 6);
+        _btnStart.Margin = new Padding(0, Sc(2), 0, 2);
         _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
 
         _btnStop = RailButton("停止");
         _btnStop.Height = Sc(48);   // 与「开始打印」同尺寸
         _btnStop.Enabled = false;
-        _btnStop.Margin = new Padding(0, 0, 0, 6);
+        _btnStop.Margin = new Padding(0, 0, 0, 2);
         _btnStop.Click += (_, _) =>
         {
             if (_batchRunning && SelectedModeIndex == 3) _setStopRequested = true;
@@ -820,15 +822,15 @@ public sealed class MainForm : Form
         };
 
         _btnAdd = RailButton("添加文件…");
-        _btnAdd.Margin = new Padding(0, 0, 0, 4);
+        _btnAdd.Margin = new Padding(0, 0, 0, 2);
         _btnAdd.Click += (_, _) => AddFilesDialog();
 
         _btnClear = RailButton("清空列表");
-        _btnClear.Margin = new Padding(0, 0, 0, 4);
+        _btnClear.Margin = new Padding(0, 0, 0, 2);
         _btnClear.Click += (_, _) => ClearList();
 
         _btnPreview = RailButton("规则预览…");
-        _btnPreview.Margin = new Padding(0, 0, 0, 4);
+        _btnPreview.Margin = new Padding(0, 0, 0, 2);
         _btnPreview.Enabled = false;
         _btnPreview.Click += (_, _) => ShowPrintPreview();
 
@@ -860,11 +862,11 @@ public sealed class MainForm : Form
             Height = 1,
             Dock = DockStyle.Fill,
             BackColor = Color.FromArgb(0xD0, 0xD5, 0xDB),
-            Margin = new Padding(0, 4, 0, 4),
+            Margin = new Padding(0, 1, 0, 1),
         };
 
         var btnAbout = RailButton("关于");
-        btnAbout.Margin = new Padding(0, 0, 0, 2);
+        btnAbout.Margin = new Padding(0, 0, 0, 1);
         btnAbout.Click += (_, _) =>
         {
             using var dlg = new AboutForm();
@@ -873,17 +875,17 @@ public sealed class MainForm : Form
         };
 
         var btnSettings = RailButton("设置");
-        btnSettings.Margin = new Padding(0, 0, 0, 2);
+        btnSettings.Margin = new Padding(0, 0, 0, 1);
         btnSettings.Click += (_, _) => OpenSettings();
 
         // 原先「更多」里的低频入口直接拆出来，右栏底部一排看得到
         var btnLogDir = RailButton("日志目录");
-        btnLogDir.Margin = new Padding(0, 0, 0, 2);
+        btnLogDir.Margin = new Padding(0, 0, 0, 1);
         btnLogDir.Click += (_, _) => OpenLogDirectory();
 
         _btnDetails = RailButton("打印机详情");
         _btnDetails.Enabled = false;
-        _btnDetails.Margin = new Padding(0, 0, 0, 2);
+        _btnDetails.Margin = new Padding(0, 0, 0, 1);
         _btnDetails.Click += (_, _) => ShowDeviceDetails();
         _deviceTip.SetToolTip(_btnDetails, "查看完整设备详情（含能力、驱动/端口、HP 网页用量等）");
 
@@ -1035,6 +1037,41 @@ public sealed class MainForm : Form
         control.DragLeave += (_, _) => ResetDropHighlight();
         control.DragDrop += OnDragDrop;
         foreach (Control child in control.Controls) EnableWholeWindowDrop(child);
+    }
+
+    /// <summary>
+    /// WinForms 的 Dpi 自动缩放与手工 Sc() 混用时，MinimumSize 会被缩成略小于 1.5 倍的值；
+    /// 在自动缩放完成后按实际 DeviceDpi 重设一次，保证 150% 下最小窗仍能完整容纳右栏全部按钮。
+    /// </summary>
+    private void NormalizeDpiMinimumSize()
+    {
+        var min = new Size(Sc(880), Sc(520));
+        MinimumSize = min;
+        if (Width < min.Width || Height < min.Height)
+            Size = new Size(Math.Max(Width, min.Width), Math.Max(Height, min.Height));
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        NormalizeDpiMinimumSize();
+        RestoreWindow();
+        var headerHeight = GetListHeaderHeight();
+        if (_logHeader.Height != headerHeight) _logHeader.Height = headerHeight;
+        LayoutColumns();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        var oldDpi = e.DeviceDpiOld;
+        var newDpi = e.DeviceDpiNew;
+        base.OnDpiChanged(e);
+        NormalizeDpiMinimumSize();
+        if (_logHeight > 0 && oldDpi > 0 && newDpi > 0 && newDpi != oldDpi)
+        {
+            _logHeight = (int)Math.Round(_logHeight * (double)newDpi / oldDpi);
+            ApplyLogHeight(_logHeight);
+        }
     }
 
     /// <summary>当前打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打 / 3 成套打印。</summary>
@@ -3545,35 +3582,25 @@ public sealed class MainForm : Form
 
     private void RestoreWindow()
     {
+        // 按 96 DPI 逻辑像素保存/恢复尺寸（AutoScaleMode.Dpi 会先把窗体按当前 DPI 放大）。
+        var wanted = new Size(Sc(Math.Clamp(_cfg.Width, 200, 10000)), Sc(Math.Clamp(_cfg.Height, 150, 10000)));
+        Screen? matched = null;
         if (_cfg.X != int.MinValue && _cfg.Y != int.MinValue)
         {
-            var bounds = new Rectangle(_cfg.X, _cfg.Y, _cfg.Width, _cfg.Height);
-            if (Screen.AllScreens.Any(s => s.WorkingArea.IntersectsWith(bounds)))
-            {
-                Location = new Point(_cfg.X, _cfg.Y);
-                Size = new Size(Math.Max(MinimumSize.Width, _cfg.Width), Math.Max(MinimumSize.Height, _cfg.Height));
-            }
-            else
-            {
-                StartPosition = FormStartPosition.CenterScreen;
-            }
+            var bounds = new Rectangle(_cfg.X, _cfg.Y, wanted.Width, wanted.Height);
+            matched = Screen.AllScreens.FirstOrDefault(s => s.WorkingArea.IntersectsWith(bounds));
         }
-        else
-        {
-            StartPosition = FormStartPosition.CenterScreen;
-        }
-
+        var screen = matched ?? Screen.PrimaryScreen;
+        if (screen is null) return;
+        var work = screen.WorkingArea;
+        var width = Math.Clamp(wanted.Width, Math.Min(MinimumSize.Width, work.Width), work.Width);
+        var height = Math.Clamp(wanted.Height, Math.Min(MinimumSize.Height, work.Height), work.Height);
+        var x = matched is null ? work.Left + Math.Max(0, (work.Width - width) / 2) : Math.Clamp(_cfg.X, work.Left, work.Right - width);
+        var y = matched is null ? work.Top + Math.Max(0, (work.Height - height) / 2) : Math.Clamp(_cfg.Y, work.Top, work.Bottom - height);
+        StartPosition = FormStartPosition.Manual;
+        Location = new Point(x, y);
+        Size = new Size(width, height);
         if (_cfg.Maximized) WindowState = FormWindowState.Maximized;
-
-        // 日志标题行/列宽在 Load 同步；日志区高度等窗口显示、布局稳定后再恢复。
-        Load += (_, _) =>
-        {
-            // 日志标题行与列表原生表头等高（主题/DPI 不同时以实际表头为准）
-            var headerHeight = GetListHeaderHeight();
-            if (_logHeader.Height != headerHeight) _logHeader.Height = headerHeight;
-            LayoutColumns();
-        };
-        Shown += (_, _) => BeginInvoke(new Action(ApplySavedLogHeight));
     }
 
     private int SplitterBarHeight => Sc(6);
@@ -3584,7 +3611,7 @@ public sealed class MainForm : Form
     private void ApplySavedLogHeight()
     {
         if (IsDisposed || _splitGrid.IsDisposed || _splitGrid.Height <= 0) return;
-        ApplyLogHeight(_cfg.LogHeight > 0 ? _cfg.LogHeight : 0);
+        ApplyLogHeight(_cfg.LogHeight > 0 ? Sc(_cfg.LogHeight) : 0);
     }
 
     /// <summary>窗口尺寸变化时重新夹取当前日志高度，保证列表/日志都不低于最小高度。</summary>
@@ -3670,8 +3697,9 @@ public sealed class MainForm : Form
 
         if (WindowState == FormWindowState.Normal)
         {
-            _cfg.Width = Width;
-            _cfg.Height = Height;
+            // 以 96 DPI 逻辑像素保存；150% 时窗口物理像素是逻辑值的 1.5 倍，下次启动再由 DPI 自动缩放恢复。
+            _cfg.Width = Math.Max(1, (int)Math.Round(Width * 96.0 / DeviceDpi));
+            _cfg.Height = Math.Max(1, (int)Math.Round(Height * 96.0 / DeviceDpi));
             _cfg.X = Location.X;
             _cfg.Y = Location.Y;
         }
@@ -3679,9 +3707,9 @@ public sealed class MainForm : Form
         // 只写夹取过的合法高度；窗口被压得极小时保留上一次的合法值，绝不写负数。
         if (SplitLayoutMath.TryClampLogHeight(_splitGrid.Height - SplitterBarHeight, _logHeight,
                 LogMinHeight, ListMinHeight, out var saveLogHeight))
-            _cfg.LogHeight = saveLogHeight;
+            _cfg.LogHeight = Math.Max(1, (int)Math.Round(saveLogHeight * 96.0 / DeviceDpi));
         else if (_logHeight > 0)
-            _cfg.LogHeight = _logHeight;
+            _cfg.LogHeight = Math.Max(1, (int)Math.Round(_logHeight * 96.0 / DeviceDpi));
 
         PersistConfig();
     }

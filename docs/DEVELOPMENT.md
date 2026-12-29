@@ -2,13 +2,21 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 高 DPI（150%）缩放修复（未发版，2026-12-29）
+
+- **根因**：`Program` 使用 `PerMonitorV2` 且默认字体取 `SystemFonts.MessageBoxFont`（150% 时为 13.5pt），但 `MainForm` 没有声明 WinForms 自动缩放（默认 `AutoScaleMode=Inherit`、`AutoScaleDimensions=0`）。`BuildUi()` 构造阶段 `Sc()` 读到的 `DeviceDpi` 尚未按最终显示器 DPI 生效，控件仍按 96 DPI 的像素尺寸创建；窗口显示后字体已放大到 1.5 倍而按钮/标签宽度高度没有，导致按钮文字被裁、顶部状态被截、右栏互相重叠。只修文本截断不够，必须统一缩放模型。
+- **改法**：`MainForm` 在 `BuildUi` 前设 `AutoScaleDimensions = new SizeF(96F, 96F)`、`AutoScaleMode = AutoScaleMode.Dpi`，由 WinForms 随 DPI 自动缩放控件尺寸/边距/字体；保留 `Sc()` 仅作 96 DPI 基准与运行期动态布局用，不再手动二次缩放。验证时 `AutoScaleDimensions/CurrentAutoScaleDimensions` 在 150% 下变为144、控件按 1.5× 放大（进度条112→168、开始/停止120×48→180×72、更新状态220→330、状态首列68→102、字体9→13.5pt），100% 下保持基准值。
+- **最小窗口/右栏**：WinForms 对 `MinimumSize` 的自动缩放会略小于 1.5 倍（1309×752 而非1320×780），最小窗下右栏高度不足会造成“规则预览…/关于”重叠。新增 `NormalizeDpiMinimumSize()`，在 `OnLoad` 与 `OnDpiChanged` 中按实际 `DeviceDpi` 重设 `Sc(880)×Sc(520)`（100%为880×520，150%为1320×780）。右栏次按钮高25、底边距2（主按钮仍48、顶/底2；分隔线上下1；下半组底边距1），100%最小窗整列实际占用约315px（rail高326），150%最小窗约499px（rail高510），全部按钮顺序显示不重叠。
+- **窗口与日志高度持久化**：`SaveSettings` 把 `Width/Height/LogHeight` 按 `*96/DeviceDpi` 存为逻辑像素；`RestoreWindow` 从构造函数移到 `OnLoad`，在自动缩放后按 `Sc(logical)` 恢复并夹取到当前屏幕 `WorkingArea`（有交集的多屏可负坐标，否则主屏居中）；X/Y 仍为物理屏幕坐标。`ApplySavedLogHeight` 用 `Sc(_cfg.LogHeight)`；`OnDpiChanged` 按新旧 DPI 比例调整 `_logHeight` 并重套用，避免 150% 下日志区反而缩小。这样在150%保存→100%启动、100%保存→150%启动都不会把物理尺寸反复乘1.5，也不会把窗口丢到屏幕外。
+- **验证**：`out/DpiProbe`（离屏，`_settingsImportedPendingRestart=true` 防止动用户设置）在本机实际150%和模拟 DPI 切换下验证：字体13.5pt、主要控件1.5×；`OnLoad` 后 `MinimumSize=1320×780`；96→144 的 `WM_DPICHANGED` 后 bar168/start180×72/update330/状态列102，日志内区124→187px；96 DPI基准最小窗和模拟150%最小窗右栏全部控件均按顺序不重叠（100% rail 326px/占用315；150% rail510px/占用499）。另验证 `SaveSettings` 于150%最小窗后 `_cfg.Width=880 Height=520 LogHeight=156`（逻辑值）；测试后恢复真实 settings 文件。`out/SetSmoke` 在模拟144 DPI带真实三文件与进度（`5/6·正在打印`）验证：客户区1528×907 时进度文字自然宽734、标签988；最小窗客户区1304×741 时标签764，均完整显示长文件名/无重叠，提示宽1480文字1050 fit=True；锁定/解锁状态正常。截图 `out/set-smoke/progress-1015.png`、`progress-880.png`、`out/dpi-probe/after-144-min.png`（忽略目录）。实际设置页/规则预览/范围对话框在150%的截图也正常（`out/dpi-probe/settings-144.png`、`preview-144.png`、`ranges-144.png`）。没有自动操作真实鼠标/键盘或改变系统缩放设置。
+
 ## 底栏进度与成套提示 UI 修正（未发版，2026-12-29）
 
 - **问题**：成套打印进行到第 `5 / 6` 项时，底栏仅显示 `正在打印：42718-2030-…`：`OnJobUpdate` 用 `ShortName(文件名, 12)` 硬截；同时 `_lblProgress.AutoSize=true`，文字很长时可由布局撑出，而不是在进度条与右侧更新状态之间约束省略。
 - **改法**：`bottomLeft` 改为 `Dock=Fill/AutoSize=false/Height=24`，列改为“进度条 AutoSize + 标签 Percent100”；进度条从 200px 缩到 112px 把宽度让给文件名；`_lblProgress` `Dock=Fill/AutoSize=false/AutoEllipsis=true/TextAlign=MiddleLeft`，右侧 `_lblUpdateStatus` 仍固定 220px。新增 `SetProgressText(text, tooltip?)` 统一更新标签和 `_progressTip`，替换全部 `_lblProgress.Text` 直接赋值；打印中不再 `ShortName`，直接传完整 `Path.GetFileName(path)`，由标签宽度决定是否尾部省略，tooltip 给 `_runSetNote`（第几套/第几项/范围）+ 完整路径；空闲/总数/中断等文案也同步 tooltip。`Dispose` 释放 `_progressTip`。
 - **成套提示**：`BuildSetHint` 不再拼完整文件名，改为 `2 套 × 3 项；每套 Word（全部页） → PDF（全部页） → Excel（工作表 1）；逐项等队列清空，全部成功才自动清空。`；完整文件名顺序仍见列表、日志和 tooltip。
-- **验证（离屏 WinForms + DrawToBitmap，用户正在运行的实例未被操作）**：`out/SetSmoke` 将 `_settingsImportedPendingRestart=true` 防止写用户设置，用反射触发真实 `OnJobUpdate(Printing)`（长 PDF 文件名，`_runTotal=6/_runDone=4`）后测量。默认客户区 `976×554`：进度条 112px、标签 `616px`、文字自然宽 `484px` → 完整显示；`bottomLeft` 右缘 `742`、右侧更新状态左缘 `750`，无重叠。最小窗口客户区 `864×481`：标签 `504px` → 该长文件名也完整显示（`504 > 484`，截图末尾 `.PDF` 可见），标签右缘 `630` < 更新状态 `638`，不挤出布局；更长文件名才由 `AutoEllipsis` 尾部省略，tooltip 始终含完整长文件名和 `第 2/2 套 · 第 2/3 项 · 全部页`（属性核对 `tooltipHasFullName=True`）。成套摘要提示宽 `944px`、文字 `706px` 完整显示；880×520 顶部 4 模式与“每项范围…”按钮不溢出。截图 `out/set-smoke/progress-1015.png`、`progress-880.png`、`main-1015.png`、`main-880.png`（忽略目录）。未做真实鼠标悬停截图；tooltip 文本由控件属性核对。
-- **其它 UI 复核**：其余界面分区（顶部设备状态两行、4 模式行、列表/日志分隔、右栏按钮、底部更新状态）在默认和 880×520 截图均完整；此次未改其他控件布局。真实高 DPI 的物理像素由 WinForms 自动缩放，未另做人工高 DPI 截图。
+- **验证（离屏 WinForms + DrawToBitmap，用户正在运行的实例未被操作）**：`out/SetSmoke` 将 `_settingsImportedPendingRestart=true` 防止写用户设置，用反射触发真实 `OnJobUpdate(Printing)`（长 PDF 文件名，`_runTotal=6/_runDone=4`）后测量。96 DPI 基准下默认/最小窗标签宽 `653/504px`、文字自然宽 `484px` → 完整显示，无重叠；150% 下见上一节（标签764px、文字734px+底部工具提示完整）。成套摘要提示宽 `944px`（96 DPI）/1480px（150%）、文字 `706px`/1050px 完整显示；顶部 4 模式、“每项范围…”按钮和右栏全部按钮均不溢出。截图 `out/set-smoke/progress-1015.png`、`progress-880.png`、`main-1015.png`、`main-880.png`（忽略目录）。未做真实鼠标悬停截图；tooltip 文本由控件属性核对。
+- **其它 UI 复核**：其余界面分区（顶部设备状态两行、4 模式行、列表/日志分隔、右栏按钮、底部更新状态）在默认和最小窗截图均完整；真实高 DPI 的缩放已由顶部「高 DPI（150%）缩放修复」覆盖。
 
 ## 碳粉 0% 可打印判定微调（未发版，2026-12-27）
 
