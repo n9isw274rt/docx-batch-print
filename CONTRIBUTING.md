@@ -111,6 +111,7 @@ pwsh tools\release.ps1 -Mode light -Bump revision -Note "修复了……" -Token
 - `README.md`：面向使用者；不放内部/流程内容。
 - `AGENTS.md`：交接硬约束与“别踩的坑”，附关键入口与已知未验证；流程看本文，逐方法名/历史修复流水/实测细节看 DEVELOPMENT。
 - `docs/DEVELOPMENT.md`：实现、验收记录；末尾“自动发布验证记录”由脚本追加，不要手改标记区。
+- `docs/TECH-DEBT.md`：架构债与改动前检查单（分层/编排/更新/DPI/状态规则等的历史绕路、何时值得动、护栏）；**改架构、拆主窗体、动打印编排/更新流程/DPI 前先看**，债务还清或新增时更新，不随每版例行重写。
 - `CHANGELOG.md`：按版本的用户可见变化总账；release notes 从它生成，二者都不放验证日志、测试数和内部打磨。
 - `docs/design/`：历史设计记录（顶部标注；规则仍有效，当前 UI 以 README/AGENTS/代码为准）。
 

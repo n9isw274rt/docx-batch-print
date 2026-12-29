@@ -1,6 +1,6 @@
 # 文印助手 — 开发交接说明
 
-只留硬约束、禁区、入口与已知未验证。流程/提交/检查/发版见 [CONTRIBUTING.md](CONTRIBUTING.md)(唯一来源); 实现细节、证据与历史见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); 用法见 [README.md](README.md)。
+只留硬约束、禁区、入口与已知未验证。**改架构、拆主窗体、动打印编排/更新流程/DPI 前先查 [docs/TECH-DEBT.md](docs/TECH-DEBT.md)**; 流程/提交/检查/发版见 [CONTRIBUTING.md](CONTRIBUTING.md)(唯一来源); 实现细节、证据与历史见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md); 用法见 [README.md](README.md).
 
 ## 项目与入口
 
