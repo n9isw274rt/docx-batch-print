@@ -39,6 +39,7 @@
 - `src/MainForm.cs` 约 3800 行，是主窗口、控件工厂、事件绑定、设置保存、更新检查/下载、列表管理、打印开始/停止/队列状态的总入口。
 - 运行状态散在多个字段：`_running`、`_batchRunning`、`_setStopRequested`、`_cts`、`_lastRunAllOk`、`_runRule/_runCoverPair/_runCoverPageSequence`、`_runDone/_runTotal/_runSucceeded`、`_counted`、`_runSetNote`。
 - “成套打印”不是引擎里的新计划类型，而是 `MainForm.StartSetPrintAsync` 按套/项循环，逐项调用现有 `StartPrintingAsync(..., setContext)` 的单任务引擎；外层和内层共用计数/进度/停止标志。此前双文件多对也是类似的外层循环。
+- 2026-12-30 批量成套已先走一步：规则/方案存储/批次状态与方案编辑、预检两个窗体拆到 `SetBatchPlanner`/`SetSchemeStore`/`SetBatchRunState`/`SetSchemeForm`/`SetBatchForm`，单组执行核心抽成 `RunSetPlanCoreAsync`；但外层组循环、主列表映射、进度和暂停/停止联动仍在 `MainForm`，双文件多对/日常等模式也仍沿用原结构。
 - `OnJobUpdate` 同时管行状态、tooltip、日志、进度、告警标志、完成计数；判断“全部成功/中断”还要区分终态计数 `_runDone` 和真正成功数 `_runSucceeded`。
 
 **为什么现在还能接受**：这是单人/小团队工具，模式数量有限，行为通过 `--selftest`、priPrinter 实测和部分离屏冒烟验证；没有并发执行，状态基本都在 UI 线程串行推进。
@@ -142,6 +143,7 @@
 
 - 纯逻辑测试在 `tests/DocxPrint.Tests`，受 `tools\check.ps1` 与 CI 保护；但 WPS/Excel/PDF 真实打印、打印队列、看门狗、DPI/界面/升级等仍主要靠 `out/` 下临时探针和人工核对。
 - 这些 `out/*` 工程被 `.gitignore` 忽略、默认不参与 CI；环境/驱动/字体变化后无法原样复跑。过去修成套打印/DPI 时就靠临时写 `out/DpiProbe`、`out/SetSmoke` 才抓到问题。
+- 批量成套新增了 `out/BatchSmoke`（真实目录只读预检、方案往返、100%/150% 截图）和 `out/BatchFlowSmoke`（priPrinter 两组实际流程）；同样只在 `out/`，未纳入受控测试。
 - UI 的私有方法和真实按钮事件很难直接单测；`ShowDialog`/MessageBox 在离屏也不便自动化。
 
 **什么时候值得动**：某类冒烟第二次抓到回归，或换机器时发现证据无法复现。不要把所有临时探针都当产品代码入库。
