@@ -143,7 +143,7 @@
 
 - 纯逻辑测试在 `tests/DocxPrint.Tests`，受 `tools\check.ps1` 与 CI 保护；但 WPS/Excel/PDF 真实打印、打印队列、看门狗、DPI/界面/升级等仍主要靠 `out/` 下临时探针和人工核对。
 - 这些 `out/*` 工程被 `.gitignore` 忽略、默认不参与 CI；环境/驱动/字体变化后无法原样复跑。过去修成套打印/DPI 时就靠临时写 `out/DpiProbe`、`out/SetSmoke` 才抓到问题。
-- 成套工作台沿用并扩展了临时冒烟：`out/BatchSmoke`（真实目录自动清单/同类范围/套数/方案往返/100% 与 150% 生产与进度看板截图）、`out/BatchFlowSmoke`（priPrinter 两组全成功 + 缺失组失败后看板续打未开始组）、`out/WorkbenchFlowSmoke`（真实主窗体→模态工作台取消/开始链路）；同样只在 `out/`，未纳入受控测试。
+- 成套工作台沿用并扩展了临时冒烟：`out/BatchSmoke`（真实目录自动清单/同类范围/套数/方案往返/100% 与 150% 生产与进度看板截图）、`out/BatchFlowSmoke`（priPrinter 两组全成功 + 缺失组失败后看板续打未开始组）、`out/WorkbenchFlowSmoke`（真实主窗体→模态工作台取消/开始链路、模式3 主窗口拖入 3 文件夹）；同样只在 `out/`，未纳入受控测试。
 - UI 的私有方法和真实按钮事件很难直接单测；`ShowDialog`/MessageBox 在离屏也不便自动化。
 
 **什么时候值得动**：某类冒烟第二次抓到回归，或换机器时发现证据无法复现。不要把所有临时探针都当产品代码入库。

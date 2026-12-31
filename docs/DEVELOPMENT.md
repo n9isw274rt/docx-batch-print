@@ -2,6 +2,17 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 成套清单增删、拖放与自由清单（未发版，2026-12-31 补充）
+
+在 v1.5.4 之后补齐“把成套清单当成真正可编辑清单”的能力，详见 [设计文档的增删/拖放小节](design/set-batch-print.md#增删拖放与自由清单2026-12-31-补充)。
+
+- **自由来源/拖放**：`SetBatchSource.Custom`（无来源）用于从主窗口或工作台直接拖入文件夹、或从空清单新建空组的场景；两来源单选都不勾选并显示“直接添加的套组”。`MainForm.AddPaths(paths, fromDrop:true)` 在模式3且拖入项含目录时不展开成主列表文件，而是 `OpenSetBatchWorkbench(preferFolder:false, initialFolders:dirs, initialFiles:files)`；主列表已有文件不会混入。工作台 `OnHandleCreated` 调 `DragAcceptFiles`，`WndProc(WM_DROPFILES)` 读取全部拖入路径并 `BeginInvoke(ImportPaths(paths, userInitiated:true))`，因此拖到任何子控件上都能接收。`AddFilesDialog()` / `AddFolderDialog()` 也走 `ImportPaths`。
+- **建组规则**：`AddFolderGroupsInternal` 对每个文件夹：顶层有支持文档（忽略 `~$*`）→ 用当前方案 `with { Grouping = SingleFolder }` 走 `SetBatchPlanner.Scan` 生成 1 组（自动规则仍排除默认 `*j114*`）、`AppendUnusedAsExcludedItems`、`DefaultRangeForKind` 取 Excel 默认范围、组副本取顶部套数；顶层无支持文档 → 按自然序递归展开一级子目录（父文件夹拖入自动展开 17 组）；按 `Directory` 忽略大小写去重。散文件 `AddFilesToGroupInternal` 加入当前选中组；无选中组则新建“拖入文件”组（重名自动加序号）；同组同路径去重、只收支持类型、按最大 `SortOrder+1` 追加并 `NormalizeItemOrder`，默认 Included=true。`AddEmptyGroup` 新建唯一名空组（新套组/新套组 2…），空组由现有校验报“没有要打印的文件”并禁用开始，添加文件后自动恢复有效。
+- **增删/排序/提示**：左侧新增「添加文件夹…」「新建空组」「上移」「下移」「删除本组」（ListBox 支持 Delete，删组有 Yes/No 确认），右侧新增「添加文件…」「移除所选」（网格支持 Delete，编辑单元格文本时不拦截 Delete）；`MoveGroup` 交换组顺序，`RemoveGroupAt`/`DeleteSelectedItem` 只修改草稿不碰磁盘。删/加后经 `RefreshGroupList → ShowSelectedGroup/ShowEmptyState → RefreshSummary → UpdateGroupButtons` 全量刷新；组内 `UpdateItemButtons` 同步新按钮可用性。`OnAllCopiesChanged` 在 `CurrentList` 多组时也能显示“本组套数”（`multiGroup = Folder||Custom||组数>1`）。`ShowEmptyState/RefreshSummary` 对 Custom/空清单/清空后的空状态分别给出“拖入文件夹/文件或添加文件夹/新建空组”的引导。
+- **防丢修改**：`_draftDirty` 在增删组/项、移动、勾选、改范围、改套数、批量范围、忽略待选项时置真，`RebuildDraft` 清零；`ConfirmDiscardDraft` 用于来源切换（取消则恢复原单选项）、重新选择文件夹、切换方案、编辑/删除/导入方案（仅 Folder 来源会重新生成时）；`OnFormClosing` 在非“开始打印”退出（`_allowClose=false`）且有修改时询问放弃。`OnItemCellValueChanged` 等原有编辑交互仍生效。
+- **验证**：`tools\check.ps1` 通过：Release 0 警告、405 项测试通过、格式检查通过。`out/BatchSmoke`（改用隔离输出路径编译，避免占用用户正在运行的程序文件）追加场景：`initialFolders=[032,016,071]` → Custom 3 组、每组 3 项=9 项、2 套预计 18 次；删 032 Excel → 8 项/16 次且仍有效，重新添加 → 9 项/18 次；016 上移 → 顺序 `[016,032,071]`；删 071 组 → 2 组 6 项/12 次；新建空组 → 起始禁用且报 1 处错误，添加 1 个 Word → 3 组 7 项/14 次并有效；拖父文件夹 → 展开 17 组 51 项。截图 `out/batch-smoke/workbench-100-three-folders.png`、`workbench-100-custom-edited.png`、`workbench-100-custom-min.png`、`workbench-100-parent-drop.png`；100%/150% 最小窗布局把新增按钮换行后仍完整可见。`out/WorkbenchFlowSmoke` 追加：真实主窗体（模式3）`AddPaths([3个文件夹], fromDrop:true)` → 模态工作台 `source=Custom groups=3 listRows=3 items=9`，取消后主列表仍为 0；此前“模态取消→再次打开→开始打印→priPrinter 单 PDF 完成”继续通过。实际 Explorer 鼠标拖放未人工操作，走同一 `ImportPaths`/`AddPaths` 代码路径。
+- 说明：v1.5.4 已发布的二进制不包含本节新增；此变更处于本地未发版状态，版本号暂仍 1.5.4，待用户确认后再发下一版。
+
 ## 成套打印工作台整合（未发版，2026-12-31）
 
 按可用性反馈把上一版“规则配置器式”的批量成套重做为单套/批量共用的成套清单工作台。完整设计见 [docs/design/set-batch-print.md](design/set-batch-print.md)。

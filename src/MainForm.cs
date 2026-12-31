@@ -1979,7 +1979,7 @@ public sealed class MainForm : Form
 
         if (_running) { Log("打印中，先停止再添加文件。"); return; }
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths) return;
-        AddPaths(paths);
+        AddPaths(paths, fromDrop: true);
     }
 
     private void OnItemDrag(object? sender, ItemDragEventArgs e)
@@ -2114,7 +2114,7 @@ public sealed class MainForm : Form
                 if (paths.Count > 0)
                 {
                     if (_running) Log("打印中，先停止再添加文件。");
-                    else AddPaths(paths);
+                    else AddPaths(paths, fromDrop: true);
                 }
             }
             catch { }
@@ -2136,16 +2136,27 @@ public sealed class MainForm : Form
         if (dlg.ShowDialog(this) == DialogResult.OK) AddPaths(dlg.FileNames);
     }
 
-    private void AddPaths(IEnumerable<string> paths)
+    private void AddPaths(IEnumerable<string> paths, bool fromDrop = false)
     {
         if (_running || _batchRunning) return;
+        var incoming = paths.ToList();
+        if (fromDrop && SelectedModeIndex == 3)
+        {
+            var folders = incoming.Where(Directory.Exists).ToList();
+            if (folders.Count > 0)
+            {
+                var files = incoming.Where(File.Exists).ToList();
+                OpenSetBatchWorkbench(preferFolder: false, initialFolders: folders, initialFiles: files);
+                return;
+            }
+        }
         var added = 0;
         var skipped = 0;
 
         _list.BeginUpdate();
         try
         {
-            foreach (var p in paths)
+            foreach (var p in incoming)
             {
                 List<string> files;
                 try
@@ -2883,7 +2894,8 @@ public sealed class MainForm : Form
         return tcs.Task;
     }
 
-    private void OpenSetBatchWorkbench(bool preferFolder)
+    private void OpenSetBatchWorkbench(bool preferFolder,
+        IReadOnlyList<string>? initialFolders = null, IReadOnlyList<string>? initialFiles = null)
     {
         if (_running || _batchRunning) return;
         if (SelectedModeIndex != 3)
@@ -2891,7 +2903,10 @@ public sealed class MainForm : Form
             Log("请先切换到「成套打印」，再打开成套清单。");
             return;
         }
-        var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        var dropped = (initialFolders?.Count ?? 0) + (initialFiles?.Count ?? 0) > 0;
+        var paths = dropped
+            ? new List<string>()
+            : _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
         var ranges = paths.Select(GetSetRange).ToList();
         string? initialFolder = null;
         if (paths.Count > 0)
@@ -2903,7 +2918,8 @@ public sealed class MainForm : Form
                 if (!string.IsNullOrEmpty(parent)) initialFolder = parent;
             }
         }
-        using var dlg = new SetBatchForm(paths, ranges, (int)_numCopies.Value, initialFolder, preferFolder);
+        using var dlg = new SetBatchForm(paths, ranges, (int)_numCopies.Value, initialFolder, preferFolder,
+            store: null, initialFolders: initialFolders, initialFiles: initialFiles);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Plan is null) return;
         var plan = dlg.Plan;
         var board = new SetBatchProgressForm(plan);

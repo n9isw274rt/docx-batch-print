@@ -6,6 +6,7 @@ public enum SetBatchSource
 {
     CurrentList,
     Folder,
+    Custom,
 }
 
 /// <summary>
@@ -23,6 +24,8 @@ public sealed class SetBatchForm : Form
     private readonly SetSchemeStore _store;
     private readonly IReadOnlyList<string> _currentPaths;
     private readonly IReadOnlyList<string> _currentRanges;
+    private readonly IReadOnlyList<string> _initialFolders;
+    private readonly IReadOnlyList<string> _initialFiles;
     private readonly ToolTip _tip = new();
 
     private readonly RadioButton _rbCurrentList;
@@ -46,6 +49,13 @@ public sealed class SetBatchForm : Form
     private readonly Button _btnItemDown;
     private readonly Button _btnApplyRangeKind;
     private readonly Button _btnIgnorePending;
+    private readonly Button _btnAddFolder;
+    private readonly Button _btnNewGroup;
+    private readonly Button _btnGroupUp;
+    private readonly Button _btnGroupDown;
+    private readonly Button _btnDeleteGroup;
+    private readonly Button _btnAddFiles;
+    private readonly Button _btnDeleteItem;
     private readonly Label _lblItemHint;
     private readonly Label _lblSummary;
     private readonly Button _btnStart;
@@ -64,6 +74,8 @@ public sealed class SetBatchForm : Form
     private bool _updatingItems;
     private bool _updatingCopies;
     private bool _checkedChangePending;
+    private bool _draftDirty;
+    private bool _allowClose;
 
     public SetBatchPlan? Plan { get; private set; }
     public SetBatchSource Source => _source;
@@ -74,13 +86,18 @@ public sealed class SetBatchForm : Form
         int currentCopies = 1,
         string? initialFolder = null,
         bool preferFolder = false,
-        SetSchemeStore? store = null)
+        SetSchemeStore? store = null,
+        IReadOnlyList<string>? initialFolders = null,
+        IReadOnlyList<string>? initialFiles = null)
     {
         _store = store ?? new SetSchemeStore();
         _currentPaths = currentPaths?.ToList() ?? new List<string>();
         _currentRanges = currentRanges?.ToList() ?? new List<string>();
         _folderRoot = initialFolder ?? string.Empty;
-        _source = preferFolder || _currentPaths.Count == 0 ? SetBatchSource.Folder : SetBatchSource.CurrentList;
+        var dropped = (initialFolders?.Count ?? 0) + (initialFiles?.Count ?? 0) > 0;
+        _source = dropped ? SetBatchSource.Custom
+            : preferFolder || _currentPaths.Count == 0 ? SetBatchSource.Folder
+            : SetBatchSource.CurrentList;
 
         Text = "成套打印 · 清单";
         StartPosition = FormStartPosition.CenterParent;
@@ -100,6 +117,8 @@ public sealed class SetBatchForm : Form
             MinimumSize = new Size(minWidth, 0),
             Margin = new Padding(0, 0, 6, 0),
         };
+        _initialFolders = initialFolders?.ToList() ?? new List<string>();
+        _initialFiles = initialFiles?.ToList() ?? new List<string>();
 
         // ---------- 顶部：来源 / 文件夹 / 方案 / 套数 ----------
         _rbCurrentList = new RadioButton
@@ -276,18 +295,49 @@ public sealed class SetBatchForm : Form
             if (index >= 0 && index < _groupList.Items.Count && _groupList.Items[index] is GroupRow row)
                 _tip.SetToolTip(_groupList, row.Directory);
         };
+        _groupList.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Delete) { e.Handled = true; DeleteSelectedGroup(); }
+        };
+        _btnAddFolder = SmallButton("添加文件夹…", 96);
+        _btnAddFolder.Click += (_, _) => AddFolderDialog();
+        _btnNewGroup = SmallButton("新建空组", 78);
+        _btnNewGroup.Click += (_, _) => AddEmptyGroup();
+        _btnGroupUp = SmallButton("上移", 54);
+        _btnGroupUp.Margin = new Padding(10, 0, 4, 0);
+        _btnGroupUp.Click += (_, _) => MoveGroup(-1);
+        _btnGroupDown = SmallButton("下移", 54);
+        _btnGroupDown.Margin = new Padding(0, 0, 4, 0);
+        _btnGroupDown.Click += (_, _) => MoveGroup(1);
+        _btnDeleteGroup = SmallButton("删除本组", 76);
+        _btnDeleteGroup.Click += (_, _) => DeleteSelectedGroup();
+        var groupButtons = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = true,
+            Margin = new Padding(0, 6, 0, 0),
+        };
+        groupButtons.Controls.Add(_btnAddFolder);
+        groupButtons.Controls.Add(_btnNewGroup);
+        groupButtons.Controls.Add(_btnGroupUp);
+        groupButtons.Controls.Add(_btnGroupDown);
+        groupButtons.Controls.Add(_btnDeleteGroup);
         var left = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 2,
+            RowCount = 3,
             Margin = new Padding(0, 0, 10, 0),
         };
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.Controls.Add(_lblGroupsHeader, 0, 0);
         left.Controls.Add(_groupList, 0, 1);
+        left.Controls.Add(groupButtons, 0, 2);
 
         // ---------- 右侧：当前组的唯一一张文件清单 ----------
         _lblGroupTitle = new Label
@@ -406,8 +456,20 @@ public sealed class SetBatchForm : Form
         _gridItems.CellEndEdit += (_, e) => OnItemCellEndEdit(e.RowIndex, e.ColumnIndex);
         _gridItems.CellFormatting += OnItemCellFormatting;
         _gridItems.SelectionChanged += (_, _) => UpdateItemButtons();
+        _gridItems.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Delete && !_gridItems.IsCurrentCellInEditMode)
+            {
+                e.Handled = true;
+                DeleteSelectedItem();
+            }
+        };
         _gridItems.DataError += (_, e) => e.ThrowException = false;
 
+        _btnAddFiles = SmallButton("添加文件…", 84);
+        _btnAddFiles.Click += (_, _) => AddFilesDialog();
+        _btnDeleteItem = SmallButton("移除所选", 78);
+        _btnDeleteItem.Click += (_, _) => DeleteSelectedItem();
         _btnItemUp = SmallButton("上移");
         _btnItemUp.Click += (_, _) => MoveItem(-1);
         _btnItemDown = SmallButton("下移");
@@ -422,9 +484,11 @@ public sealed class SetBatchForm : Form
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
+            WrapContents = true,
             Margin = new Padding(0, 6, 0, 2),
         };
+        itemButtons.Controls.Add(_btnAddFiles);
+        itemButtons.Controls.Add(_btnDeleteItem);
         itemButtons.Controls.Add(_btnItemUp);
         itemButtons.Controls.Add(_btnItemDown);
         itemButtons.Controls.Add(_btnApplyRangeKind);
@@ -438,7 +502,7 @@ public sealed class SetBatchForm : Form
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.GrayText,
-            Text = "打勾=打印；排在下方且灰显的文件不会打印。同组内打勾的文件按“顺序”依次送印。",
+            Text = "打勾=打印；未勾选灰显不打印。可把文件夹拖进窗口添加套组、把文件拖进当前组；Delete 移除选中文件（不动磁盘）。",
             Margin = new Padding(0, 0, 0, 0),
         };
 
@@ -546,7 +610,17 @@ public sealed class SetBatchForm : Form
         LoadLibrary();
         _initializing = false;
         ApplySourceUi();
-        RebuildDraft();
+        if (_source == SetBatchSource.Custom)
+        {
+            _draft = CreateEmptyDraft();
+            ImportInitialPaths();
+        }
+        else
+        {
+            RebuildDraft();
+        }
+        _tip.SetToolTip(_groupList, "可把文件夹/文件拖到此窗口：文件夹各自成为新套组，文件加入当前组。\r\n选中套组后按 Delete 或点“删除本组”可从本次清单移除（不删除磁盘文件）。");
+        _tip.SetToolTip(_lblItemHint, "可以把文件夹或文件拖到本窗口任意位置：\r\n· 文件夹 → 每个文件夹各自成为一个新套组（自动按当前规则生成文件清单）\r\n· 文件 → 加入当前选中的套组；若还没有套组则新建“拖入文件”套组\r\nDelete 移除选中文件（仅从本次清单移除，不删除磁盘文件）。");
         Shown += (_, _) =>
         {
             if (!string.IsNullOrEmpty(_loadWarning))
@@ -558,6 +632,50 @@ public sealed class SetBatchForm : Form
     {
         base.OnHandleCreated(e);
         UpdateGroupItemHeight();
+        try { DragAcceptFiles(Handle, true); } catch { }
+    }
+
+    private const int WM_DROPFILES = 0x0233;
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern void DragAcceptFiles(IntPtr hWnd, bool fAccept);
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern uint DragQueryFile(IntPtr hDrop, uint iFile, StringBuilder? lpszFile, uint cch);
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    private static extern void DragFinish(IntPtr hDrop);
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_DROPFILES)
+        {
+            var paths = new List<string>();
+            try
+            {
+                var hDrop = m.WParam;
+                var count = DragQueryFile(hDrop, 0xFFFFFFFF, null, 0);
+                for (uint i = 0; i < count; i++)
+                {
+                    var len = DragQueryFile(hDrop, i, null, 0);
+                    var sb = new StringBuilder((int)len + 1);
+                    if (DragQueryFile(hDrop, i, sb, (uint)sb.Capacity) > 0) paths.Add(sb.ToString());
+                }
+                DragFinish(hDrop);
+            }
+            catch { }
+            if (paths.Count > 0) BeginInvoke(new Action(() => ImportPaths(paths, userInitiated: true)));
+            m.Result = IntPtr.Zero;
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.Cancel || _allowClose) return;
+        if (_draftDirty && _draft is { Groups.Count: > 0 } &&
+            MessageBox.Show(this, "放弃当前清单的修改（手动添加/删除的套组和文件、勾选、范围、套数等）吗？",
+                "成套打印 · 清单", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            e.Cancel = true;
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
@@ -635,6 +753,10 @@ public sealed class SetBatchForm : Form
 
     private void SelectScheme(SetScheme? scheme)
     {
+        if (scheme is null ? _activeSchemeName is null : string.Equals(scheme.Name, _activeSchemeName, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("切换方案"))
+            return;
         if (scheme is null)
         {
             _activeSchemeName = null;
@@ -673,7 +795,6 @@ public sealed class SetBatchForm : Form
         _numCopiesAll.Value = Math.Clamp(saved.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
         _updatingCopies = false;
         UpdateSchemeButton();
-        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
     }
 
     private void EditActiveScheme()
@@ -681,6 +802,8 @@ public sealed class SetBatchForm : Form
         if (_activeSchemeName is null) return;
         using var dlg = new SetSchemeForm(_activeScheme with { DefaultCopies = (int)_numCopiesAll.Value });
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("修改方案规则"))
+            return;
         var original = _activeSchemeName;
         var saved = SaveSchemeEntry(dlg.Scheme, original);
         if (saved is null) return;
@@ -745,6 +868,8 @@ public sealed class SetBatchForm : Form
         if (_activeSchemeName is null) return;
         var index = _library.FindIndex(s => string.Equals(s.Name, _activeSchemeName, StringComparison.OrdinalIgnoreCase));
         if (index < 0) return;
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("删除方案"))
+            return;
         if (MessageBox.Show(this, $"确定删除方案「{_activeSchemeName}」吗？", "删除方案",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
@@ -780,6 +905,8 @@ public sealed class SetBatchForm : Form
             MessageBox.Show(this, ex.Message, "导入方案失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("导入方案"))
+            return;
         var existing = _library.FindIndex(s => string.Equals(s.Name, imported.Name, StringComparison.OrdinalIgnoreCase));
         if (existing >= 0)
         {
@@ -846,6 +973,15 @@ public sealed class SetBatchForm : Form
         if (_initializing) return;
         var picked = _rbFolder.Checked ? SetBatchSource.Folder : SetBatchSource.CurrentList;
         if (picked == _source) return;
+        var previous = _source;
+        if (!ConfirmDiscardDraft("切换来源"))
+        {
+            _initializing = true;
+            _rbCurrentList.Checked = previous == SetBatchSource.CurrentList;
+            _rbFolder.Checked = previous == SetBatchSource.Folder;
+            _initializing = false;
+            return;
+        }
         _source = picked;
         ApplySourceUi();
         _selectedGroupIndex = 0;
@@ -855,24 +991,43 @@ public sealed class SetBatchForm : Form
     private void ApplySourceUi()
     {
         var isFolder = _source == SetBatchSource.Folder;
+        var isCustom = _source == SetBatchSource.Custom;
+        var multiGroup = isFolder || isCustom || (_draft?.Groups.Count ?? 0) > 1;
         _lblRoot.Visible = isFolder;
         _lblFolder.Visible = isFolder;
         _btnBrowse.Visible = isFolder;
         _btnScheme.Visible = isFolder;
-        _lblCopiesAll.Text = isFolder ? "每组套数" : "套数";
-        _lblGroupCopies.Visible = isFolder;
-        _numCopiesGroup.Visible = isFolder;
-        _lblSourceNotice.Visible = isFolder && _currentPaths.Count > 0;
-        _lblSourceNotice.Text = _lblSourceNotice.Visible
-            ? $"主窗口现有 {_currentPaths.Count} 个文件不参与本次打印"
-            : string.Empty;
-        _tip.SetToolTip(_lblSourceNotice, _lblSourceNotice.Visible
-            ? "开始打印后主窗口列表会用于显示当前正在打印的组；开始前主列表里的文件不会被打印。"
-            : null);
+        _lblCopiesAll.Text = multiGroup ? "每组套数" : "套数";
+        _lblGroupCopies.Visible = multiGroup;
+        _numCopiesGroup.Visible = multiGroup;
+        _lblSourceNotice.Visible = (isFolder && _currentPaths.Count > 0) || isCustom;
+        if (isCustom)
+        {
+            _lblSourceNotice.Text = "直接添加的套组：可继续拖入文件夹或文件";
+            _tip.SetToolTip(_lblSourceNotice, "可以把文件夹拖到窗口任意位置，每个文件夹成为新套组；文件拖入当前选中的套组。点上方来源可重新按当前列表/父文件夹生成。");
+        }
+        else if (isFolder && _currentPaths.Count > 0)
+        {
+            _lblSourceNotice.Text = $"主窗口现有 {_currentPaths.Count} 个文件不参与本次打印";
+            _tip.SetToolTip(_lblSourceNotice, "开始打印后主窗口列表会用于显示当前正在打印的组；开始前主列表里的文件不会被打印。");
+        }
+        else
+        {
+            _lblSourceNotice.Text = string.Empty;
+            _tip.SetToolTip(_lblSourceNotice, null);
+        }
         _lblRoot.Text = string.IsNullOrEmpty(_folderRoot) ? "（未选择文件夹）" : _folderRoot;
         _lblRoot.ForeColor = string.IsNullOrEmpty(_folderRoot) ? SystemColors.GrayText : SystemColors.ControlText;
         _tip.SetToolTip(_lblRoot, string.IsNullOrEmpty(_folderRoot) ? null : _folderRoot);
         UpdateSchemeButton();
+    }
+
+    private bool ConfirmDiscardDraft(string action)
+    {
+        if (!_draftDirty || _draft is null || _draft.Groups.Count == 0) return true;
+        return MessageBox.Show(this,
+            $"{action}会重新生成清单，当前手动添加/删除、勾选、范围和套数修改将丢失。\r\n\r\n继续？",
+            "成套打印 · 清单", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     private void BrowseRoot()
@@ -884,6 +1039,7 @@ public sealed class SetBatchForm : Form
             SelectedPath = Directory.Exists(_folderRoot) ? _folderRoot : string.Empty,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        if (!ConfirmDiscardDraft("更换文件夹")) return;
         _folderRoot = dlg.SelectedPath;
         ApplySourceUi();
         _selectedGroupIndex = 0;
@@ -895,6 +1051,7 @@ public sealed class SetBatchForm : Form
         if (_initializing || _updatingCopies || _draft is null) return;
         var copies = (int)_numCopiesAll.Value;
         foreach (var group in _draft.Groups) group.Copies = copies;
+        _draftDirty = true;
         var selected = SelectedGroup;
         if (selected is not null)
         {
@@ -915,6 +1072,7 @@ public sealed class SetBatchForm : Form
         var group = SelectedGroup;
         if (group is null) return;
         group.Copies = (int)_numCopiesGroup.Value;
+        _draftDirty = true;
         RefreshGroupList(_selectedGroupIndex);
         RefreshSummary();
     }
@@ -930,6 +1088,16 @@ public sealed class SetBatchForm : Form
     {
         _scanError = null;
         _draft = null;
+        _draftDirty = false;
+        if (_source == SetBatchSource.Custom)
+        {
+            _draft = CreateEmptyDraft();
+            _selectedGroupIndex = -1;
+            RefreshGroupList();
+            ShowEmptyState();
+            RefreshSummary();
+            return;
+        }
         if (_source == SetBatchSource.Folder)
         {
             if (!string.IsNullOrEmpty(_folderRoot))
@@ -957,6 +1125,7 @@ public sealed class SetBatchForm : Form
             _draft = SetBatchPlanner.CreateManualDraft(_currentPaths, _currentRanges, (int)_numCopiesAll.Value, out var error);
             _scanError = error;
         }
+        _draftDirty = false;
 
         if (_draft is not null && _draft.Groups.Count > 0)
         {
@@ -1003,6 +1172,328 @@ public sealed class SetBatchForm : Form
         foreach (var slot in _activeScheme.Slots)
             if (SetBatchDisplay.KindMatches(slot.Kind, kind)) return slot.Range;
         return string.Empty;
+    }
+
+    private SetBatchDraft CreateEmptyDraft() => new()
+    {
+        RootDirectory = _source == SetBatchSource.Folder ? _folderRoot : string.Empty,
+        Scheme = _activeScheme,
+    };
+
+    private SetBatchDraft EnsureDraft() => _draft ??= CreateEmptyDraft();
+
+    private void SwitchToCustomIfEmptySource()
+    {
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) return;
+        if (_source == SetBatchSource.CurrentList && _currentPaths.Count > 0) return;
+        _source = SetBatchSource.Custom;
+        _initializing = true;
+        _rbCurrentList.Checked = false;
+        _rbFolder.Checked = false;
+        _initializing = false;
+        ApplySourceUi();
+        _draft ??= CreateEmptyDraft();
+        _scanError = null;
+    }
+
+    private static List<string> EnumerateSupportedFiles(string directory)
+    {
+        var list = new List<string>();
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly))
+        {
+            if (Path.GetFileName(file).StartsWith("~$", StringComparison.Ordinal)) continue;
+            if (!PrintFileKinds.IsSupported(file)) continue;
+            list.Add(Path.GetFullPath(file));
+        }
+        list.Sort((a, b) => SetBatchPlanner.CompareNatural(Path.GetFileName(a), Path.GetFileName(b)));
+        return list;
+    }
+
+    private int AddFolderGroupsInternal(string directory, List<string>? addedNames = null)
+    {
+        var draft = EnsureDraft();
+        string fullDir;
+        try { fullDir = Path.GetFullPath(directory); }
+        catch { return 0; }
+        if (!Directory.Exists(fullDir)) return 0;
+        List<string> direct;
+        try { direct = EnumerateSupportedFiles(fullDir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        if (direct.Count > 0)
+        {
+            if (draft.Groups.Any(g => string.Equals(g.Directory, fullDir, StringComparison.OrdinalIgnoreCase))) return 0;
+            SetBatchGroupDraft? group = null;
+            try
+            {
+                var scheme = _activeScheme with { Grouping = SetBatchGrouping.SingleFolder };
+                var scanned = SetBatchPlanner.Scan(fullDir, scheme);
+                if (scanned.Groups.Count > 0) group = scanned.Groups[0];
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                group = null;
+            }
+            if (group is null) return 0;
+            group.Copies = Math.Clamp((int)_numCopiesAll.Value, 1, SetPrintPlanBuilder.MaxCopies);
+            AppendUnusedAsExcludedItems(group);
+            SetBatchPlanner.NormalizeItemOrder(group);
+            draft.Groups.Add(group);
+            addedNames?.Add(group.Name);
+            return 1;
+        }
+        string[] subdirs;
+        try { subdirs = Directory.GetDirectories(fullDir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        Array.Sort(subdirs, (a, b) => SetBatchPlanner.CompareNatural(Path.GetFileName(a), Path.GetFileName(b)));
+        var count = 0;
+        foreach (var sub in subdirs) count += AddFolderGroupsInternal(sub, addedNames);
+        return count;
+    }
+
+    private string UniqueGroupName(string baseName)
+    {
+        var draft = _draft;
+        if (draft is null || !draft.Groups.Any(g => string.Equals(g.Name, baseName, StringComparison.OrdinalIgnoreCase)))
+            return baseName;
+        for (var n = 2; n < 10000; n++)
+        {
+            var candidate = $"{baseName} {n}";
+            if (!draft.Groups.Any(g => string.Equals(g.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+                return candidate;
+        }
+        return baseName;
+    }
+
+    private SetBatchGroupDraft CreateNewGroupInternal(string name)
+    {
+        var draft = EnsureDraft();
+        var group = new SetBatchGroupDraft
+        {
+            Name = UniqueGroupName(name),
+            Directory = string.Empty,
+            Copies = Math.Clamp((int)_numCopiesAll.Value, 1, SetPrintPlanBuilder.MaxCopies),
+        };
+        draft.Groups.Add(group);
+        return group;
+    }
+
+    private int AddFilesToGroupInternal(SetBatchGroupDraft group, IEnumerable<string> files)
+    {
+        var nextOrder = group.Items.Count == 0 ? 0 : group.Items.Max(i => i.SortOrder) + 1;
+        var added = 0;
+        foreach (var file in files)
+        {
+            if (string.IsNullOrWhiteSpace(file) || !File.Exists(file)) continue;
+            if (Path.GetFileName(file).StartsWith("~$", StringComparison.Ordinal)) continue;
+            if (!PrintFileKinds.TryGetKind(file, out var kind)) continue;
+            string full;
+            try { full = Path.GetFullPath(file); }
+            catch { continue; }
+            if (group.Items.Any(i => string.Equals(i.Path, full, StringComparison.OrdinalIgnoreCase))) continue;
+            group.Items.Add(new SetBatchItemDraft
+            {
+                SortOrder = nextOrder++,
+                SlotIndex = -1,
+                SlotRole = string.Empty,
+                Required = false,
+                Path = full,
+                Kind = kind,
+                Included = true,
+                Range = DefaultRangeForKind(kind),
+                Manual = true,
+                PendingDecision = false,
+            });
+            added++;
+        }
+        if (added > 0) SetBatchPlanner.NormalizeItemOrder(group);
+        return added;
+    }
+
+    private void ImportInitialPaths()
+    {
+        var draft = EnsureDraft();
+        var addedNames = new List<string>();
+        var folders = 0;
+        foreach (var folder in _initialFolders) folders += AddFolderGroupsInternal(folder, addedNames);
+        var files = 0;
+        if (_initialFiles.Count > 0)
+        {
+            var group = CreateNewGroupInternal("拖入文件");
+            files = AddFilesToGroupInternal(group, _initialFiles);
+            if (files == 0) draft.Groups.Remove(group);
+        }
+        _draftDirty = draft.Groups.Count > 0;
+        _selectedGroupIndex = draft.Groups.Count > 0 ? 0 : -1;
+        RefreshGroupList(_selectedGroupIndex);
+        if (_selectedGroupIndex >= 0) ShowSelectedGroup();
+        else ShowEmptyState();
+        RefreshSummary();
+        UpdateGroupButtons();
+        if (folders + files == 0)
+        {
+            _scanError = "拖入的内容里没有可添加的文档（docx/doc/xlsx/xls/pdf），或文件夹已在清单中。";
+            ShowEmptyState();
+            RefreshSummary();
+        }
+    }
+
+    private void ImportPaths(IReadOnlyList<string> paths, bool userInitiated)
+    {
+        if (paths.Count == 0) return;
+        SwitchToCustomIfEmptySource();
+        var draft = EnsureDraft();
+        var dirs = paths.Where(Directory.Exists).ToList();
+        var files = paths.Where(File.Exists).ToList();
+        var targetGroup = SelectedGroup;
+        var addedNames = new List<string>();
+        var folders = 0;
+        foreach (var dir in dirs) folders += AddFolderGroupsInternal(dir, addedNames);
+        var addedFiles = 0;
+        SetBatchGroupDraft? fileGroup = null;
+        if (files.Count > 0)
+        {
+            fileGroup = targetGroup ?? CreateNewGroupInternal("拖入文件");
+            addedFiles = AddFilesToGroupInternal(fileGroup, files);
+            if (targetGroup is null && addedFiles == 0) draft.Groups.Remove(fileGroup);
+        }
+        if (folders + addedFiles == 0)
+        {
+            if (userInitiated)
+                MessageBox.Show(this, "没有添加任何内容：所选文件夹里没有支持的文档（或已经在清单中）、或所选文件无法添加。",
+                    "成套清单", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        _draftDirty = true;
+        _scanError = null;
+        ApplySourceUi();
+        var select = addedNames.Count > 0
+            ? draft.Groups.FindIndex(g => string.Equals(g.Name, addedNames[0], StringComparison.Ordinal))
+            : (fileGroup is not null ? draft.Groups.IndexOf(fileGroup) : _selectedGroupIndex);
+        _selectedGroupIndex = Math.Max(0, select);
+        RefreshGroupList(_selectedGroupIndex);
+        ShowSelectedGroup();
+        RefreshSummary();
+        UpdateGroupButtons();
+        if (userInitiated)
+        {
+            _lblItemHint.Text = $"已添加 {folders} 个套组、{addedFiles} 个文件到清单。";
+            _lblItemHint.ForeColor = GreenText;
+        }
+    }
+
+    private void AddFolderDialog()
+    {
+        using var dlg = new FolderBrowserDialog
+        {
+            Description = "选择要加入清单的文件夹：单个文件夹会成为一个套组；若选父文件夹则其每个子文件夹各成一套（多文件夹可直接一起拖进窗口）",
+            ShowNewFolderButton = false,
+            SelectedPath = Directory.Exists(_folderRoot) ? _folderRoot : string.Empty,
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        ImportPaths(new[] { dlg.SelectedPath }, userInitiated: true);
+    }
+
+    private void AddEmptyGroup()
+    {
+        SwitchToCustomIfEmptySource();
+        var group = CreateNewGroupInternal("新套组");
+        _draftDirty = true;
+        _scanError = null;
+        ApplySourceUi();
+        _selectedGroupIndex = _draft!.Groups.IndexOf(group);
+        RefreshGroupList(_selectedGroupIndex);
+        ShowSelectedGroup();
+        RefreshSummary();
+        UpdateGroupButtons();
+        _lblItemHint.Text = "新套组为空：点「添加文件…」或把文件拖进来即可加入；打勾=打印。";
+        _lblItemHint.ForeColor = SystemColors.GrayText;
+    }
+
+    private void AddFilesDialog()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "添加文件到当前套组",
+            Multiselect = true,
+            Filter = "支持的文档 (*.docx;*.doc;*.xlsx;*.xls;*.pdf)|*.docx;*.doc;*.xlsx;*.xls;*.pdf|Word 文档 (*.docx;*.doc)|*.docx;*.doc|Excel 表格 (*.xlsx;*.xls)|*.xlsx;*.xls|PDF 文档 (*.pdf)|*.pdf|所有文件 (*.*)|*.*",
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        ImportPaths(dlg.FileNames, userInitiated: true);
+    }
+
+    private void MoveGroup(int delta)
+    {
+        if (_draft is null || _selectedGroupIndex < 0) return;
+        var target = _selectedGroupIndex + delta;
+        if (target < 0 || target >= _draft.Groups.Count) return;
+        (_draft.Groups[_selectedGroupIndex], _draft.Groups[target]) = (_draft.Groups[target], _draft.Groups[_selectedGroupIndex]);
+        _selectedGroupIndex = target;
+        _draftDirty = true;
+        RefreshGroupList(target);
+        ShowSelectedGroup();
+        RefreshSummary();
+    }
+
+    private void DeleteSelectedGroup()
+    {
+        var draft = _draft;
+        var group = SelectedGroup;
+        if (draft is null || group is null || _selectedGroupIndex < 0) return;
+        var name = group.Name;
+        var count = group.Items.Count;
+        if (MessageBox.Show(this, $"从本次清单移除套组「{name}」（{count} 个文件）？\r\n不会删除磁盘上的文件。", "移除套组",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        var index = _selectedGroupIndex;
+        RemoveGroupAt(index);
+        if (_selectedGroupIndex >= 0)
+        {
+            _lblItemHint.Text = $"已从本次清单移除套组「{name}」（磁盘文件未删除）。";
+            _lblItemHint.ForeColor = GreenText;
+        }
+    }
+
+    private void RemoveGroupAt(int index)
+    {
+        var draft = _draft;
+        if (draft is null || index < 0 || index >= draft.Groups.Count) return;
+        draft.Groups.RemoveAt(index);
+        _draftDirty = true;
+        ApplySourceUi();
+        _selectedGroupIndex = draft.Groups.Count == 0 ? -1 : Math.Min(index, draft.Groups.Count - 1);
+        RefreshGroupList(_selectedGroupIndex);
+        if (_selectedGroupIndex >= 0) ShowSelectedGroup();
+        else ShowEmptyState();
+        RefreshSummary();
+        UpdateGroupButtons();
+    }
+
+    private void DeleteSelectedItem()
+    {
+        var group = SelectedGroup;
+        if (group is null || _gridItems.SelectedRows.Count == 0) return;
+        var row = _gridItems.SelectedRows[0].Index;
+        if (row < 0 || row >= group.Items.Count) return;
+        var item = group.Items[row];
+        group.Items.RemoveAt(row);
+        SetBatchPlanner.NormalizeItemOrder(group);
+        _draftDirty = true;
+        PopulateItems(group);
+        RefreshGroupList(_selectedGroupIndex);
+        UpdateAttention(group);
+        RefreshSummary();
+        _lblItemHint.Text = $"已从本次清单移除「{item.FileName}」（磁盘文件未删除），需要时可重新添加。";
+        _lblItemHint.ForeColor = GreenText;
+    }
+
+    private void UpdateGroupButtons()
+    {
+        var hasGroup = SelectedGroup is not null && _selectedGroupIndex >= 0;
+        _btnAddFolder.Enabled = true;
+        _btnNewGroup.Enabled = true;
+        _btnGroupUp.Enabled = hasGroup && _selectedGroupIndex > 0;
+        _btnGroupDown.Enabled = hasGroup && _draft is not null && _selectedGroupIndex < _draft.Groups.Count - 1;
+        _btnDeleteGroup.Enabled = hasGroup;
     }
 
     private sealed record GroupRow(string Title, string Subtitle, Color SubtitleColor, string Directory);
@@ -1069,6 +1560,7 @@ public sealed class SetBatchForm : Form
             try { _groupList.TopIndex = topIndex; } catch (ArgumentOutOfRangeException) { }
         }
         _lblGroupsHeader.Text = $"套组（{_draft?.Groups.Count ?? 0}）";
+        UpdateGroupButtons();
     }
 
     private void OnGroupSelectionChanged()
@@ -1078,6 +1570,7 @@ public sealed class SetBatchForm : Form
         if (_draft is null || index < 0 || index >= _draft.Groups.Count) return;
         _selectedGroupIndex = index;
         ShowSelectedGroup();
+        UpdateGroupButtons();
     }
 
     private void DrawGroupRow(object? sender, DrawItemEventArgs e)
@@ -1104,7 +1597,9 @@ public sealed class SetBatchForm : Form
 
     private void ShowEmptyState()
     {
-        _lblGroupTitle.Text = _source == SetBatchSource.CurrentList ? "当前列表为空" : "清单还没有生成";
+        _lblGroupTitle.Text = _source == SetBatchSource.CurrentList ? "当前列表为空"
+            : _source == SetBatchSource.Custom ? "清单为空"
+            : "清单还没有生成";
         _tip.SetToolTip(_lblGroupTitle, null);
         _updatingItems = true;
         _gridItems.Rows.Clear();
@@ -1123,7 +1618,13 @@ public sealed class SetBatchForm : Form
         }
         else if (_source == SetBatchSource.CurrentList)
         {
-            text = "当前列表没有文件。\r\n可以点上面的“按文件夹生成”，或取消后先往主窗口列表添加文件。";
+            text = "当前列表没有文件。\r\n可以点“按文件夹生成”，或直接把文件夹/文件拖进来；也可以取消后先往主窗口列表添加文件。";
+            bg = Color.FromArgb(236, 244, 255);
+            fg = Color.FromArgb(30, 64, 120);
+        }
+        else if (_source == SetBatchSource.Custom)
+        {
+            text = "清单为空：把文件夹拖进窗口，每个文件夹会自动成为一个套组；也可以点左下方「添加文件夹…」或「新建空组」。\r\n把文件拖进当前套组即可加入打印项。";
             bg = Color.FromArgb(236, 244, 255);
             fg = Color.FromArgb(30, 64, 120);
         }
@@ -1136,8 +1637,10 @@ public sealed class SetBatchForm : Form
         }
         else
         {
-            text = _draft?.Notices.FirstOrDefault()
-                   ?? "这个文件夹下没有可生成的套组。\r\n请选择包含委托单子文件夹的父文件夹，或切换到“当前列表”。";
+            text = _draftDirty
+                ? "清单已清空：可继续拖入文件夹/文件，或点左下方「添加文件夹…」「新建空组」；也可切换来源重新生成。"
+                : _draft?.Notices.FirstOrDefault()
+                  ?? "这个文件夹下没有可生成的套组。\r\n请选择包含委托单子文件夹的父文件夹，也可直接拖入文件夹/文件，或切换到“当前列表”。";
             bg = Color.FromArgb(255, 247, 230);
             fg = AmberText;
         }
@@ -1148,6 +1651,7 @@ public sealed class SetBatchForm : Form
         _tip.SetToolTip(_lblAttention, text);
         _lblItemHint.Text = string.Empty;
         UpdateItemButtons();
+        UpdateGroupButtons();
     }
 
     private void ShowSelectedGroup()
@@ -1204,7 +1708,7 @@ public sealed class SetBatchForm : Form
         {
             _updatingItems = false;
         }
-        _lblItemHint.Text = "打勾=打印；排在下方且灰显的文件不会打印。同组内打勾的文件按“顺序”依次送印。";
+        _lblItemHint.Text = "打勾=打印；未勾选灰显不打印。可把文件夹拖进窗口添加套组、把文件拖进当前组；Delete 移除选中文件（不动磁盘）。";
         _lblItemHint.ForeColor = SystemColors.GrayText;
         UpdateItemButtons();
     }
@@ -1263,6 +1767,8 @@ public sealed class SetBatchForm : Form
         var item = hasSelection && rowIndex >= 0 && rowIndex < group!.Items.Count ? group.Items[rowIndex] : null;
         _btnItemUp.Enabled = item is not null && item.Included && rowIndex > 0 && group!.Items[rowIndex - 1].Included;
         _btnItemDown.Enabled = item is not null && item.Included && rowIndex + 1 < group!.Items.Count && group.Items[rowIndex + 1].Included;
+        _btnAddFiles.Enabled = true;
+        _btnDeleteItem.Enabled = hasSelection;
         _btnApplyRangeKind.Enabled = item is not null;
         _btnApplyRangeKind.Text = item is null
             ? "将本项范围应用到全部同类"
@@ -1278,6 +1784,7 @@ public sealed class SetBatchForm : Form
         item.Included = Convert.ToBoolean(_gridItems.Rows[rowIndex].Cells[0].Value ?? false);
         if (item.SlotIndex >= 0) SetBatchPlanner.ResolveSlotPending(group, item.SlotIndex);
         SetBatchPlanner.NormalizeItemOrder(group);
+        _draftDirty = true;
         if (_checkedChangePending) return;
         _checkedChangePending = true;
         _updatingItems = true;
@@ -1327,6 +1834,7 @@ public sealed class SetBatchForm : Form
         var value = NormalizeFriendlyRange(cell.Value?.ToString());
         var normalized = SetPrintPlanBuilder.NormalizeRange(value);
         group.Items[rowIndex].Range = normalized;
+        _draftDirty = true;
         _updatingItems = true;
         try
         {
@@ -1364,6 +1872,7 @@ public sealed class SetBatchForm : Form
         group.Items[to].SortOrder = fromOrder;
         group.Items[from].SortOrder = toOrder;
         var moved = group.Items[to];
+        _draftDirty = true;
         PopulateItems(group, moved);
         RefreshGroupList(_selectedGroupIndex);
         UpdateAttention(group);
@@ -1385,6 +1894,7 @@ public sealed class SetBatchForm : Form
             return;
         }
         var count = SetBatchPlanner.ApplyRangeToKind(draft, item.Kind, item.Range);
+        _draftDirty = true;
         var scope = SetPrintPlanBuilder.DescribeScope(item.Path, item.Range);
         PopulateItems(group, item);
         RefreshGroupList(_selectedGroupIndex);
@@ -1400,6 +1910,7 @@ public sealed class SetBatchForm : Form
         if (group is null) return;
         var cleared = SetBatchPlanner.ResolveAllPendingAsExcluded(group);
         if (cleared == 0) return;
+        _draftDirty = true;
         SetBatchPlanner.NormalizeItemOrder(group);
         PopulateItems(group);
         RefreshGroupList(_selectedGroupIndex);
@@ -1413,12 +1924,14 @@ public sealed class SetBatchForm : Form
         {
             var text = _scanError;
             if (string.IsNullOrEmpty(text) && _source == SetBatchSource.Folder && string.IsNullOrEmpty(_folderRoot))
-                text = "请选择一个父文件夹，或切回“当前列表”。";
+                text = "请选择一个父文件夹，或直接把文件夹/文件拖进窗口，或切回“当前列表”。";
             if (string.IsNullOrEmpty(text) && _source == SetBatchSource.Folder)
-                text = "没有可打印的套组。";
+                text = _draftDirty ? "清单为空：可继续拖入文件夹/文件或点“添加文件夹…”。" : "没有可打印的套组。";
             if (string.IsNullOrEmpty(text))
-                text = "请先往主窗口添加文件，或切换到“按文件夹生成”。";
-            _lblSummary.Text = text + "\r\n处理上面的提示后即可开始打印。";
+                text = _source == SetBatchSource.Custom
+                    ? "清单为空：请拖入文件夹/文件，或点“添加文件夹…”“新建空组”。"
+                    : "请先往主窗口添加文件、切换到“按文件夹生成”，或直接拖入文件夹/文件。";
+            _lblSummary.Text = text + "\r\n添加或选择套组后即可开始打印。";
             _lblSummary.ForeColor = _source == SetBatchSource.Folder && string.IsNullOrEmpty(_folderRoot)
                 ? SystemColors.GrayText
                 : RedText;
@@ -1479,6 +1992,7 @@ public sealed class SetBatchForm : Form
             return;
         }
         Plan = plan;
+        _allowClose = true;
         DialogResult = DialogResult.OK;
         Close();
     }
