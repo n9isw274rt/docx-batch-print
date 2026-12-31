@@ -526,8 +526,10 @@ public static class SetBatchPlanner
         }
     }
 
-    public static IReadOnlyList<SetBatchIssue> ValidateGroup(SetBatchDraft draft, int groupIndex)
+    public static IReadOnlyList<SetBatchIssue> ValidateGroup(SetBatchDraft draft, int groupIndex,
+        Func<string, bool>? fileExists = null)
     {
+        fileExists ??= File.Exists;
         var issues = new List<SetBatchIssue>();
         if (groupIndex < 0 || groupIndex >= draft.Groups.Count) return issues;
         var group = draft.Groups[groupIndex];
@@ -547,7 +549,7 @@ public static class SetBatchPlanner
                 issues.Add(new SetBatchIssue(groupIndex, i, true, $"{item.FileName}：候选文件尚未确认。"));
             if (!SetPrintPlanBuilder.ValidateItem(item.Path, item.Range, out var rangeError))
                 issues.Add(new SetBatchIssue(groupIndex, i, true, rangeError ?? "打印范围无效。"));
-            if (!File.Exists(item.Path))
+            if (!fileExists(item.Path))
                 issues.Add(new SetBatchIssue(groupIndex, i, true, $"{item.FileName}：文件不存在。"));
         }
         if (included.Count == 0)
@@ -580,15 +582,17 @@ public static class SetBatchPlanner
         return issues;
     }
 
-    public static IReadOnlyList<SetBatchIssue> ValidateDraft(SetBatchDraft draft)
+    public static IReadOnlyList<SetBatchIssue> ValidateDraft(SetBatchDraft draft,
+        Func<string, bool>? fileExists = null)
     {
         var issues = new List<SetBatchIssue>();
         for (var i = 0; i < draft.Groups.Count; i++)
-            issues.AddRange(ValidateGroup(draft, i));
+            issues.AddRange(ValidateGroup(draft, i, fileExists));
         return issues;
     }
 
-    public static SetBatchPlan? BuildPlan(SetBatchDraft draft, out string? error)
+    public static SetBatchPlan? BuildPlan(SetBatchDraft draft, out string? error,
+        Func<string, bool>? fileExists = null)
     {
         error = null;
         if (draft.Groups.Count == 0)
@@ -596,7 +600,7 @@ public static class SetBatchPlanner
             error = draft.Notices.Count > 0 ? draft.Notices[0] : "没有可打印的套组。";
             return null;
         }
-        var issues = ValidateDraft(draft);
+        var issues = ValidateDraft(draft, fileExists);
         var errors = issues.Where(i => i.IsError).ToList();
         if (errors.Count > 0)
         {

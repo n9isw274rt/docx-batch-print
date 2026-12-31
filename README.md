@@ -33,13 +33,15 @@ GitHub 访问不畅时，可从 [Gitee 镜像](https://gitee.com/kjhg345tr/docx-
 
 | 项目 | 要求 |
 |---|---|
-| 操作系统 | Windows 10 1607 及以上，64 位 |
-| 运行时 | .NET 8 桌面运行时（[下载](https://dotnet.microsoft.com/download/dotnet/8.0)） |
-| 办公软件 | 默认 WPS Office（文字 / 表格）；也可在「设置 → 外部工具」切换到已安装的 Microsoft Word / Excel（Excel 后端未实测）；PDF 需要 PDF-XChange Editor（路径可在外部工具中覆盖） |
+| 操作系统 | Windows 10 1607 及以上 / Windows 11，64 位（x64） |
+| 运行时 | .NET 8 桌面运行时（[下载](https://dotnet.microsoft.com/download/dotnet/8.0)；.NET 8 官方支持已结束，本地可用 `tools\build-single.ps1 -SelfContained` 打包内嵌运行时的版本） |
+| 办公软件 | 默认 WPS Office（文字 / 表格）；也可在「设置 → 外部工具」切换到已安装的 Microsoft Word（未完整回归），表格的 Microsoft Excel 后端未支持/未实测；PDF 需要 PDF-XChange Editor（路径可在外部工具中覆盖） |
 
 缺少 .NET 运行时时，双击后会弹出系统提示并给出下载链接，安装后重新运行即可。
 
 > 从 1.4.0 起只提供框架依赖单文件，不再发布自带 .NET 运行时的版本；1.3.1 是最后一个带运行时版本，仍可继续使用。
+
+不同显示缩放、多显示器、网络盘、权限、WPS/打印机差异及未验证边界见 [跨环境兼容性说明](docs/COMPATIBILITY.md)。
 
 ### 安装步骤
 

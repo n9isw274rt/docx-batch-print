@@ -117,6 +117,8 @@ public sealed class MainForm : Form
     private int _statusSeq;
     private bool _allowClose;
     private bool _closeInProgress;
+    private bool _loadingPrinters;
+    private bool _openingPreview;
     private bool _settingsImportedPendingRestart;
     private int _runTotal;
     private int _runDone;
@@ -1713,33 +1715,53 @@ public sealed class MainForm : Form
 
     private void LoadPrinters()
     {
-        var printers = Spooler.ListPrinters();
-        _printers = printers;
+        if (_loadingPrinters) return;
+        _loadingPrinters = true;
+        _ = LoadPrintersAsync();
+    }
 
-        var keep = (_cboPrinter.SelectedItem as PrinterEntry)?.Name ?? _cfg.Printer;
-
-        _cboPrinter.BeginUpdate();
-        _cboPrinter.Items.Clear();
-        foreach (var p in printers) _cboPrinter.Items.Add(p);
-        _cboPrinter.EndUpdate();
-
-        var pick = printers.FirstOrDefault(p => p.Name == keep)
-                   ?? printers.FirstOrDefault(p => p.IsDefault)
-                   ?? printers.FirstOrDefault();
-        if (pick is not null) _cboPrinter.SelectedItem = pick;
-
-        if (printers.Count == 0) Log("[警告] 没有找到任何打印机。");
-        else Log($"打印机列表：{printers.Count} 台。");
-
-        // 端口/在线状态要问驱动，网络打印机会慢几百毫秒 —— 放后台，绝不阻塞 UI
-        Task.Run(() =>
+    private async Task LoadPrintersAsync()
+    {
+        try
         {
-            foreach (var p in printers)
+            // 枚举网络打印机/驱动可能很慢，放后台，绝不阻塞 UI
+            var printers = await Task.Run(Spooler.ListPrinters);
+            if (IsDisposed) return;
+            _printers = printers;
+
+            var keep = (_cboPrinter.SelectedItem as PrinterEntry)?.Name ?? _cfg.Printer;
+
+            _cboPrinter.BeginUpdate();
+            _cboPrinter.Items.Clear();
+            foreach (var p in printers) _cboPrinter.Items.Add(p);
+            _cboPrinter.EndUpdate();
+
+            var pick = printers.FirstOrDefault(p => p.Name == keep)
+                       ?? printers.FirstOrDefault(p => p.IsDefault)
+                       ?? printers.FirstOrDefault();
+            if (pick is not null) _cboPrinter.SelectedItem = pick;
+
+            if (printers.Count == 0) Log("[警告] 没有找到任何打印机。");
+            else Log($"打印机列表：{printers.Count} 台。");
+
+            // 端口/在线状态要问驱动，网络打印机会慢几百毫秒 —— 同样放后台
+            _ = Task.Run(() =>
             {
-                try { p.RefreshDetails(); } catch { }
-            }
-            PostToUi(RefreshPrinterLabels);
-        });
+                foreach (var p in printers)
+                {
+                    try { p.RefreshDetails(); } catch { }
+                }
+                PostToUi(RefreshPrinterLabels);
+            });
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) Log("[错误] 读取打印机列表失败：" + ex.Message);
+        }
+        finally
+        {
+            _loadingPrinters = false;
+        }
     }
 
     private void RefreshPrinterLabels()
@@ -2649,9 +2671,9 @@ public sealed class MainForm : Form
     }
 
     /// <summary>只读预览当前列表/模式/顺序模板下的计划与页数估算（Word 属性页数为估算）。</summary>
-    private void ShowPrintPreview()
+    private async void ShowPrintPreview()
     {
-        if (_running || _batchRunning) return;
+        if (_running || _batchRunning || _openingPreview) return;
         var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
         if (paths.Count == 0)
         {
@@ -2679,8 +2701,26 @@ public sealed class MainForm : Form
             SelectedModeIndex == 3
                 ? _list.Items.Cast<ListViewItem>().Select(i => GetSetRange((string)i.Tag!)).ToList()
                 : null);
-        using var dlg = new PrintPreviewForm(PrintPreviewBuilder.Build(paths, input));
-        dlg.ShowDialog(this);
+        _openingPreview = true;
+        UseWaitCursor = true;
+        try
+        {
+            // 读取 PDF/DOCX/XLSX 文件结构可能很慢（网络盘/大文件），放后台生成报告，不冻结主窗口。
+            var report = await Task.Run(() => PrintPreviewBuilder.Build(paths, input));
+            if (IsDisposed || _running || _batchRunning) return;
+            using var dlg = new PrintPreviewForm(report);
+            dlg.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, "生成规则预览失败：\r\n" + ex.Message, "规则预览", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _openingPreview = false;
+            if (!IsDisposed) UseWaitCursor = false;
+        }
     }
 
     private void OpenSettings()
@@ -4103,12 +4143,6 @@ public sealed class MainForm : Form
         _log.SelectionStart = _log.TextLength;
         _log.ScrollToCaret();
 
-        try
-        {
-            var dir = Path.Combine(AppSettings.DataDir, "logs");
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(Path.Combine(dir, $"{DateTime.Now:yyyyMMdd}.log"), line + Environment.NewLine);
-        }
-        catch { /* 日志写不进去不影响打印 */ }
+        LogFileWriter.Enqueue(line);
     }
 }

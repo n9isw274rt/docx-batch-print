@@ -1,12 +1,14 @@
-# 本地单文件发布：统一检查（可跳过）→ win-x64 框架依赖单文件发布 → 计算 SHA256/写构建信息。
+# 本地单文件发布：统一检查（可跳过）→ win-x64 单文件发布（默认框架依赖，可 -SelfContained）→ 计算 SHA256/写构建信息。
 # 用法：
 #   pwsh -NoProfile -File tools\build-single.ps1
 #   pwsh -NoProfile -File tools\build-single.ps1 -SkipCheck -Version 1.5.5
 #   pwsh -NoProfile -File tools\build-single.ps1 -OutputDir out\my-single
+#   pwsh -NoProfile -File tools\build-single.ps1 -SelfContained -OutputDir out\selfcontained
 # 产物（默认 out\single）：DocxPrint.exe、版本化文件名副本、SHA256SUMS.txt、build-info.json；
 # 另更新 out\DocxPrint-current-single-win-x64.exe 便于直接取用。
 param(
     [switch]$SkipCheck,
+    [switch]$SelfContained,
     [string]$Version = '',
     [string]$OutputDir = ''
 )
@@ -85,11 +87,15 @@ try {
     $staging = Join-Path $outRoot ('.single-staging-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $staging | Out-Null
 
-    Write-Host "==> 发布单文件（win-x64，框架依赖，Version=$buildVersion，commit=$commit$(if($dirty){'，dirty'}else{''})）" -ForegroundColor Cyan
-    Invoke-Native $dotnet @(
-        'publish', $csproj, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'false',
+    $selfContainedValue = if ($SelfContained) { 'true' } else { 'false' }
+    $modeLabel = if ($SelfContained) { '自包含（内嵌 .NET 运行时）' } else { '框架依赖' }
+    Write-Host "==> 发布单文件（win-x64，$modeLabel，Version=$buildVersion，commit=$commit$(if($dirty){'，dirty'}else{''})）" -ForegroundColor Cyan
+    $publishArgs = @(
+        'publish', $csproj, '-c', 'Release', '-r', 'win-x64', '--self-contained', $selfContainedValue,
         '-p:PublishSingleFile=true', "-p:Version=$buildVersion", '--nologo', '-o', $staging
     )
+    if ($SelfContained) { $publishArgs += @('-p:IncludeNativeLibrariesForSelfExtract=true') }
+    Invoke-Native $dotnet $publishArgs
 
     $builtExe = Join-Path $staging 'DocxPrint.exe'
     if (-not (Test-Path -LiteralPath $builtExe)) { throw "发布失败：未生成 $builtExe" }
@@ -100,13 +106,13 @@ try {
 
     New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
     Get-ChildItem -LiteralPath $OutputDir -File -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -eq 'DocxPrint.exe' -or $_.Name -like 'DocxPrint-v*-win-x64.exe' -or
+        $_.Name -eq 'DocxPrint.exe' -or $_.Name -like 'DocxPrint-v*-win-x64*.exe' -or
         $_.Name -in @('SHA256SUMS.txt', 'build-info.json')
     } | Remove-Item -Force
     $exePath = Join-Path $OutputDir 'DocxPrint.exe'
     Copy-Item -LiteralPath $builtExe -Destination $exePath -Force
     $safeVersion = ($buildVersion -replace '[^0-9A-Za-z._-]', '_')
-    $artifactName = "DocxPrint-v$safeVersion-$commit$(if($dirty){'-dirty'}else{''})-win-x64.exe"
+    $artifactName = "DocxPrint-v$safeVersion-$commit$(if($dirty){'-dirty'}else{''})-win-x64$(if($SelfContained){'-selfcontained'}else{''}).exe"
     $artifactPath = Join-Path $OutputDir $artifactName
     Copy-Item -LiteralPath $builtExe -Destination $artifactPath -Force
 
@@ -123,8 +129,8 @@ try {
         dirty = $dirty
         runtime = 'win-x64'
         framework = 'net8.0-windows'
-        selfContained = $false
-        needsDesktopRuntime = '.NET 8 Desktop Runtime'
+        selfContained = [bool]$SelfContained
+        needsDesktopRuntime = if ($SelfContained) { '无需（运行时已内嵌）' } else { '.NET 8 Desktop Runtime' }
         sdk = $sdkVersion
         publishedAt = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz')
         exe = 'DocxPrint.exe'
@@ -137,7 +143,8 @@ try {
     Write-Utf8 (Join-Path $OutputDir 'build-info.json') ($info | ConvertTo-Json -Depth 5)
 
     $stableCopy = Join-Path $outRoot 'DocxPrint-current-single-win-x64.exe'
-    if ($OutputDir -eq (Join-Path $outRoot 'single')) {
+    $updatedStable = $OutputDir -eq (Join-Path $outRoot 'single')
+    if ($updatedStable) {
         Copy-Item -LiteralPath $builtExe -Destination $stableCopy -Force
     }
 
@@ -145,11 +152,13 @@ try {
     Write-Host '单文件发布完成。' -ForegroundColor Green
     Write-Host "  单文件：$exePath（${size} bytes）"
     Write-Host "  版本化副本：$artifactPath"
-    if (Test-Path -LiteralPath $stableCopy) { Write-Host "  最新副本：$stableCopy" }
+    if ($updatedStable) { Write-Host "  最新副本：$stableCopy" }
+    else { Write-Host "  定向输出：未覆盖默认 out\\single 与最新副本目录" }
     Write-Host "  版本：$buildVersion（文件版本 $fileVersion）；commit=$commit$(if($dirty){'（工作区有未提交修改）'}else{''})"
     Write-Host "  SHA256：$hash"
     Write-Host "  构建信息：$(Join-Path $OutputDir 'build-info.json')；校验清单：$(Join-Path $OutputDir 'SHA256SUMS.txt')"
-    Write-Host "  依赖：仅此 exe；目标机需安装 .NET 8 Desktop Runtime。"
+    if ($SelfContained) { Write-Host '  依赖：仅此 exe；.NET 运行时已内嵌，目标机无需另装 .NET。' }
+    else { Write-Host '  依赖：仅此 exe；目标机需安装 .NET 8 Desktop Runtime（无运行时可使用 -SelfContained 打包）。' }
     if ($extras.Count -gt 0) {
         Write-Host "  注意：发布目录包含额外文件，singleFileOnly=false，见 build-info.json。" -ForegroundColor Yellow
     }

@@ -27,6 +27,8 @@ public sealed class SetBatchForm : Form
     private readonly IReadOnlyList<string> _initialFiles;
     private readonly ToolTip _tip = new();
     private ContextMenuStrip? _schemeMenu;
+    private readonly Dictionary<string, bool> _fileExistsCache = new(StringComparer.OrdinalIgnoreCase);
+    private string? _groupTooltipPath;
 
     private readonly RadioButton _rbCurrentList;
     private readonly RadioButton _rbFolder;
@@ -290,8 +292,12 @@ public sealed class SetBatchForm : Form
         _groupList.MouseMove += (_, e) =>
         {
             var index = _groupList.IndexFromPoint(e.Location);
-            if (index >= 0 && index < _groupList.Items.Count && _groupList.Items[index] is GroupRow row)
-                _tip.SetToolTip(_groupList, row.Directory);
+            var tip = index >= 0 && index < _groupList.Items.Count && _groupList.Items[index] is GroupRow row
+                ? row.Directory
+                : null;
+            if (string.Equals(tip, _groupTooltipPath, StringComparison.Ordinal)) return;
+            _groupTooltipPath = tip;
+            _tip.SetToolTip(_groupList, tip);
         };
         _groupList.KeyDown += (_, e) =>
         {
@@ -384,7 +390,7 @@ public sealed class SetBatchForm : Form
             Visible = false,
         };
 
-        _gridItems = new DataGridView
+        _gridItems = new BufferedDataGridView
         {
             Dock = DockStyle.Fill,
             AllowUserToAddRows = false,
@@ -399,8 +405,8 @@ public sealed class SetBatchForm : Form
             BorderStyle = BorderStyle.FixedSingle,
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
             ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.False },
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells,
-            RowTemplate = { MinimumHeight = 26 },
+            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
+            RowTemplate = { Height = 44, MinimumHeight = 26 },
             Margin = new Padding(0),
             AccessibleName = "当前组的全部文件",
         };
@@ -557,8 +563,11 @@ public sealed class SetBatchForm : Form
         _btnStart = new Button
         {
             Text = "开始打印",
-            AutoSize = true,
-            MinimumSize = new Size(160, 0),
+            // 固定尺寸：每次勾选只改按钮文字，不能因 AutoSize 触发底部/整窗反复重排。
+            AutoSize = false,
+            Size = new Size(230, 32),
+            MinimumSize = new Size(230, 32),
+            TextAlign = ContentAlignment.MiddleCenter,
             Enabled = false,
             Margin = new Padding(0),
         };
@@ -630,6 +639,7 @@ public sealed class SetBatchForm : Form
     {
         base.OnHandleCreated(e);
         UpdateGroupItemHeight();
+        UpdateItemRowHeight();
         try { DragAcceptFiles(Handle, true); } catch { }
     }
 
@@ -683,12 +693,21 @@ public sealed class SetBatchForm : Form
     {
         base.OnDpiChanged(e);
         UpdateGroupItemHeight();
+        UpdateItemRowHeight();
     }
 
     private void UpdateGroupItemHeight()
     {
         var h = Math.Max(48, (int)Math.Ceiling(Font.GetHeight() * 2.6));
         if (_groupList.ItemHeight != h) _groupList.ItemHeight = h;
+    }
+
+    private void UpdateItemRowHeight()
+    {
+        var h = Math.Max(32, (int)Math.Ceiling(Font.GetHeight() * 2.6));
+        if (_gridItems.RowTemplate.Height != h) _gridItems.RowTemplate.Height = h;
+        foreach (DataGridViewRow row in _gridItems.Rows)
+            if (row.Height != h) row.Height = h;
     }
 
     protected override void Dispose(bool disposing)
@@ -1143,8 +1162,21 @@ public sealed class SetBatchForm : Form
             ? _draft.Groups[_selectedGroupIndex]
             : null;
 
+    /// <summary>
+    /// 界面刷新用的文件存在性缓存：避免每次勾选/改范围对每个文件反复打磁盘；
+    /// 真正的“开始打印”仍走 BuildPlan 的实时 File.Exists 校验。
+    /// </summary>
+    private bool CachedFileExists(string path)
+    {
+        if (_fileExistsCache.TryGetValue(path, out var exists)) return exists;
+        exists = File.Exists(path);
+        _fileExistsCache[path] = exists;
+        return exists;
+    }
+
     private void RebuildDraft()
     {
+        _fileExistsCache.Clear();
         _scanError = null;
         _draft = null;
         _draftDirty = false;
@@ -1268,12 +1300,18 @@ public sealed class SetBatchForm : Form
         return list;
     }
 
-    private int AddFolderGroupsInternal(string directory, List<string>? addedNames = null)
+    private int AddFolderGroupsInternal(string directory, List<string>? addedNames = null,
+        int depth = 0, HashSet<string>? visited = null)
     {
+        if (depth > 8) return 0;
         var draft = EnsureDraft();
         string fullDir;
         try { fullDir = Path.GetFullPath(directory); }
         catch { return 0; }
+        if (fullDir.Length > 3)
+            fullDir = fullDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        visited ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!visited.Add(fullDir)) return 0;
         if (!Directory.Exists(fullDir)) return 0;
         List<string> direct;
         try { direct = EnumerateSupportedFiles(fullDir); }
@@ -1303,9 +1341,15 @@ public sealed class SetBatchForm : Form
         string[] subdirs;
         try { subdirs = Directory.GetDirectories(fullDir); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+        // 不跟随符号链接/目录联接，避免环路或跑到完全无关的目录；深度也设上限。
+        subdirs = subdirs.Where(d =>
+        {
+            try { return (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0; }
+            catch { return false; }
+        }).ToArray();
         Array.Sort(subdirs, (a, b) => SetBatchPlanner.CompareNatural(Path.GetFileName(a), Path.GetFileName(b)));
         var count = 0;
-        foreach (var sub in subdirs) count += AddFolderGroupsInternal(sub, addedNames);
+        foreach (var sub in subdirs) count += AddFolderGroupsInternal(sub, addedNames, depth + 1, visited);
         return count;
     }
 
@@ -1332,6 +1376,7 @@ public sealed class SetBatchForm : Form
 
     private void ReapplyFolderGroupsCore()
     {
+        _fileExistsCache.Clear();
         var draft = _draft;
         if (draft is null) return;
         var folderGroups = draft.Groups.Where(g => !string.IsNullOrEmpty(g.Directory)).ToList();
@@ -1465,6 +1510,7 @@ public sealed class SetBatchForm : Form
     private void ImportPaths(IReadOnlyList<string> paths, bool userInitiated)
     {
         if (paths.Count == 0) return;
+        _fileExistsCache.Clear();
         SwitchToCustomIfEmptySource();
         var draft = EnsureDraft();
         var dirs = paths.Where(Directory.Exists).ToList();
@@ -1640,7 +1686,7 @@ public sealed class SetBatchForm : Form
                 for (var i = 0; i < _draft.Groups.Count; i++)
                 {
                     var group = _draft.Groups[i];
-                    var issues = SetBatchPlanner.ValidateGroup(_draft, i);
+                    var issues = SetBatchPlanner.ValidateGroup(_draft, i, CachedFileExists);
                     var errors = issues.Where(x => x.IsError).ToList();
                     var pendingRoles = group.Items.Where(x => x.PendingDecision)
                         .Select(x => string.IsNullOrEmpty(x.SlotRole) ? "文件" : x.SlotRole).Distinct().ToList();
@@ -1802,6 +1848,7 @@ public sealed class SetBatchForm : Form
     private void PopulateItems(SetBatchGroupDraft group, SetBatchItemDraft? selectItem = null)
     {
         _updatingItems = true;
+        _gridItems.SuspendLayout();
         try
         {
             _gridItems.Rows.Clear();
@@ -1832,10 +1879,56 @@ public sealed class SetBatchForm : Form
         }
         finally
         {
+            _gridItems.ResumeLayout(true);
             _updatingItems = false;
         }
         _lblItemHint.Text = "打勾=打印；未勾选灰显不打印。可把文件夹拖进窗口添加套组、把文件拖进当前组；Delete 移除选中文件（不动磁盘）。";
         _lblItemHint.ForeColor = SystemColors.GrayText;
+        UpdateItemButtons();
+    }
+
+    /// <summary>勾选变化后若行顺序没变，只原地更新顺序/行样式，避免清空重建整张表；顺序变化时仍走 PopulateItems。</summary>
+    private void RefreshItemRowOrder(SetBatchGroupDraft group, SetBatchItemDraft focusItem)
+    {
+        if (_gridItems.Rows.Count != group.Items.Count)
+        {
+            PopulateItems(group, focusItem);
+            return;
+        }
+        for (var i = 0; i < group.Items.Count; i++)
+        {
+            if (!ReferenceEquals(_gridItems.Rows[i].Tag, group.Items[i]))
+            {
+                PopulateItems(group, focusItem);
+                return;
+            }
+        }
+        _updatingItems = true;
+        _gridItems.SuspendLayout();
+        DataGridViewRow? focusRow = null;
+        try
+        {
+            var order = 0;
+            for (var i = 0; i < group.Items.Count; i++)
+            {
+                var item = group.Items[i];
+                var row = _gridItems.Rows[i];
+                row.Cells[1].Value = item.Included ? (++order).ToString() : "—";
+                ApplyItemRowStyle(row, item);
+                if (ReferenceEquals(item, focusItem)) focusRow = row;
+            }
+            if (focusRow is not null)
+            {
+                _gridItems.ClearSelection();
+                _gridItems.CurrentCell = focusRow.Cells[2];
+                focusRow.Selected = true;
+            }
+        }
+        finally
+        {
+            _gridItems.ResumeLayout(true);
+            _updatingItems = false;
+        }
         UpdateItemButtons();
     }
 
@@ -1861,7 +1954,7 @@ public sealed class SetBatchForm : Form
     private void UpdateAttention(SetBatchGroupDraft group)
     {
         if (_draft is null || _selectedGroupIndex < 0) return;
-        var issues = SetBatchPlanner.ValidateGroup(_draft, _selectedGroupIndex);
+        var issues = SetBatchPlanner.ValidateGroup(_draft, _selectedGroupIndex, CachedFileExists);
         var errors = issues.Where(i => i.IsError).Select(i => i.Message).Distinct().ToList();
         if (errors.Count > 0)
         {
@@ -1929,7 +2022,7 @@ public sealed class SetBatchForm : Form
                     RefreshSummary();
                     return;
                 }
-                PopulateItems(group, item);
+                RefreshItemRowOrder(group, item);
                 RefreshGroupList(_selectedGroupIndex);
                 UpdateAttention(group);
                 RefreshSummary();
@@ -2074,7 +2167,7 @@ public sealed class SetBatchForm : Form
         for (var i = 0; i < _draft.Groups.Count; i++)
         {
             var group = _draft.Groups[i];
-            var issues = SetBatchPlanner.ValidateGroup(_draft, i);
+            var issues = SetBatchPlanner.ValidateGroup(_draft, i, CachedFileExists);
             foreach (var issue in issues.Where(x => x.IsError))
             {
                 errors++;

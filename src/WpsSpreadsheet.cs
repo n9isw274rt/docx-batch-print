@@ -86,20 +86,27 @@ public static class WpsSpreadsheetPrint
 
     public static string? FindDeviceAlias(string printerName)
     {
-        foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
+        var views = Environment.Is64BitOperatingSystem
+            ? new[] { RegistryView.Registry64, RegistryView.Registry32 }
+            : new[] { RegistryView.Default };
+        foreach (var view in views)
         {
-            try
+            foreach (var hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
             {
-                using var devices = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices");
-                if (devices is null) continue;
-                foreach (var name in devices.GetValueNames())
+                try
                 {
-                    if (!name.Equals(printerName, StringComparison.OrdinalIgnoreCase)) continue;
-                    var alias = ParsePortAlias(devices.GetValue(name) as string);
-                    if (alias is not null) return alias;
+                    using var root = RegistryKey.OpenBaseKey(hive, view);
+                    using var devices = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Devices");
+                    if (devices is null) continue;
+                    foreach (var name in devices.GetValueNames())
+                    {
+                        if (!name.Equals(printerName, StringComparison.OrdinalIgnoreCase)) continue;
+                        var alias = ParsePortAlias(devices.GetValue(name) as string);
+                        if (alias is not null) return alias;
+                    }
                 }
+                catch { /* 读注册表失败则尝试下一个根键/视图；找不到时由调用方提示 */ }
             }
-            catch { /* 读注册表失败则尝试下一个根键；找不到时由调用方提示 */ }
         }
         return null;
     }

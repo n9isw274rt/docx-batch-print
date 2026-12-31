@@ -99,12 +99,19 @@ public static class PdfPageCounter
     }
 }
 
+/// <summary>一批 PDF 打印调用的份数与该批完整的参数串。</summary>
+public sealed record PdfArgumentBatch(int Copies, string Arguments);
+
 /// <summary>
 /// 使用系统默认 PDF 工具（PDF-XChange Editor）的命令行静默打印。
-/// 实测（Editor 10.7）：必须带 default=no;showui=no 才按 printer/pages 参数工作；它没有 copies 参数，所以每份单独调用一次。
+/// 实测（Editor 10.7）：必须带 default=no;showui=no 才按 printer/pages 参数工作；它没有 copies 参数，
+/// 无间隔时用重复文件路径一次输出多份（超过命令行安全长度再分批），设了间隔时仍每份单独调用。
 /// </summary>
 public static class PdfXChangeCli
 {
+    /// <summary>传给 PDFXEdit.exe 的参数串安全上限，低于 Windows 命令行 32767 字符限制。</summary>
+    public const int MaxArgumentsLength = 30000;
+
     /// <summary>手动覆盖路径必须是存在的 PDFXEdit.exe，或其版本信息明确表明是 PDF-XChange Editor；不把任意 exe 当作 PDF 工具。</summary>
     public static bool IsPdfXChangeEditor(string? path)
     {
@@ -137,42 +144,166 @@ public static class PdfXChangeCli
             }
         }
 
-        // 优先用户当前的 .pdf 默认程序（UserChoice 指向 Applications\PDFXEdit.exe）
-        try
-        {
-            using var choice = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice");
-            var progId = choice?.GetValue("ProgId") as string;
-            if (!string.IsNullOrWhiteSpace(progId))
-            {
-                using var cmdKey = Registry.ClassesRoot.OpenSubKey(progId + @"\shell\open\command");
-                var exe = ExtractExecutable(cmdKey?.GetValue("") as string);
-                if (exe is not null && File.Exists(exe) && Path.GetFileName(exe).Equals("PDFXEdit.exe", StringComparison.OrdinalIgnoreCase))
-                    return exe;
-            }
-        }
-        catch { /* 读注册表失败则尝试常见安装位置 */ }
-
-        foreach (var root in new[] { Registry.LocalMachine, Registry.CurrentUser })
+        // 1) 用户当前的 .pdf 默认打开程序（UserChoice 指向 Applications\PDFXEdit.exe 或自定义 ProgID）
+        foreach (var view in RegistryViews())
         {
             try
             {
-                using var key = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PDFXEdit.exe");
-                var exe = ExtractExecutable(key?.GetValue("") as string);
-                if (exe is not null && File.Exists(exe)) return exe;
+                var progId = ReadRegistryString(RegistryHive.CurrentUser, view,
+                    @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\UserChoice", "ProgId");
+                if (!string.IsNullOrWhiteSpace(progId) && ExistingEditor(FindExecutableForProgId(progId, view)) is { } fromChoice)
+                    return fromChoice;
             }
             catch { }
         }
 
-        foreach (var folder in new[]
+        // 2) 老系统/策略环境下没有 UserChoice 时，看 .pdf 的类关联默认 ProgID
+        foreach (var view in RegistryViews())
+        {
+            try
+            {
+                var progId = ReadRegistryString(RegistryHive.ClassesRoot, view, ".pdf")
+                             ?? ReadRegistryString(RegistryHive.CurrentUser, view, @"Software\Classes\.pdf");
+                if (!string.IsNullOrWhiteSpace(progId) && ExistingEditor(FindExecutableForProgId(progId, view)) is { } fromClass)
+                    return fromClass;
+            }
+            catch { }
+        }
+
+        // 3) App Paths（同时看 64/32 位视图和 HKLM/HKCU）
+        foreach (var view in RegistryViews())
+        {
+            foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
+            {
+                var value = ReadRegistryString(hive, view,
+                    @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\PDFXEdit.exe");
+                if (ExistingEditor(ExtractExecutable(value)) is { } fromAppPaths) return fromAppPaths;
+                if (Directory.Exists(value) && ExistingEditor(Path.Combine(value, "PDFXEdit.exe")) is { } fromAppDir) return fromAppDir;
+            }
+        }
+
+        // 4) 未安装到 App Paths 的安装（卸载信息/安装目录），覆盖自定义盘符/用户目录安装
+        foreach (var view in RegistryViews())
+        {
+            foreach (var hive in new[] { RegistryHive.LocalMachine, RegistryHive.CurrentUser })
+            {
+                foreach (var exe in FindFromUninstall(hive, view))
+                    if (ExistingEditor(exe) is { } fromUninstall) return fromUninstall;
+            }
+        }
+
+        // 5) 常见安装目录（环境变量优先，不写死系统盘）
+        var folders = new List<string>();
+        foreach (var root in new[]
                  {
-                     @"D:\Program Files\PDFEditor", @"C:\Program Files\PDFEditor",
-                     @"C:\Program Files\Tracker Software\PDF Editor", @"C:\Program Files (x86)\Tracker Software\PDF Editor",
+                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                     Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                  })
         {
-            var exe = Path.Combine(folder, "PDFXEdit.exe");
-            if (File.Exists(exe)) return exe;
+            if (string.IsNullOrWhiteSpace(root)) continue;
+            folders.Add(Path.Combine(root, "Tracker Software", "PDF Editor"));
+            folders.Add(Path.Combine(root, "PDF-XChange Editor"));
+            folders.Add(Path.Combine(root, "Programs", "PDF-XChange Editor"));
+        }
+        folders.AddRange(new[]
+        {
+            @"D:\Program Files\PDFEditor", @"C:\Program Files\PDFEditor",
+        });
+        foreach (var folder in folders.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (ExistingEditor(Path.Combine(folder, "PDFXEdit.exe")) is { } direct) return direct;
+            if (ExistingEditor(Path.Combine(folder, "bin", "PDFXEdit.exe")) is { } bin) return bin;
         }
         return null;
+    }
+
+    private static IEnumerable<RegistryView> RegistryViews()
+    {
+        yield return RegistryView.Registry64;
+        if (Environment.Is64BitOperatingSystem) yield return RegistryView.Registry32;
+    }
+
+    private static string? ReadRegistryString(RegistryHive hive, RegistryView view, string subKey, string? valueName = null)
+    {
+        try
+        {
+            using var root = RegistryKey.OpenBaseKey(hive, view);
+            using var key = root.OpenSubKey(subKey);
+            return key?.GetValue(valueName) as string;
+        }
+        catch { return null; }
+    }
+
+    private static string? FindExecutableForProgId(string progId, RegistryView view)
+    {
+        var command = ReadRegistryString(RegistryHive.ClassesRoot, view, progId + @"\shell\open\command")
+                      ?? ReadRegistryString(RegistryHive.CurrentUser, view, @"Software\Classes\" + progId + @"\shell\open\command");
+        return ExtractExecutable(command);
+    }
+
+    private static string? ExistingEditor(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            var full = Path.GetFullPath(path.Trim().Trim('"'));
+            return IsPdfXChangeEditor(full) ? full : null;
+        }
+        catch { return null; }
+    }
+
+    private static IEnumerable<string> FindFromUninstall(RegistryHive hive, RegistryView view)
+    {
+        var found = new List<string>();
+        foreach (var basePath in new[]
+                 {
+                     @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                     @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+                 })
+        {
+            try
+            {
+                using var root = RegistryKey.OpenBaseKey(hive, view);
+                using var uninstall = root.OpenSubKey(basePath);
+                if (uninstall is null) continue;
+                foreach (var name in uninstall.GetSubKeyNames())
+                {
+                    try
+                    {
+                        using var key = uninstall.OpenSubKey(name);
+                        if (key is null) continue;
+                        var display = (key.GetValue("DisplayName") as string) ?? string.Empty;
+                        var publisher = (key.GetValue("Publisher") as string) ?? string.Empty;
+                        var isPdfXChange = display.Contains("PDF-XChange", StringComparison.OrdinalIgnoreCase) ||
+                                           publisher.Contains("Tracker Software", StringComparison.OrdinalIgnoreCase) ||
+                                           name.Contains("PDFXEdit", StringComparison.OrdinalIgnoreCase);
+                        if (!isPdfXChange) continue;
+                        foreach (var valueName in new[] { "DisplayIcon", "InstallLocation", "UninstallString" })
+                        {
+                            var raw = key.GetValue(valueName) as string;
+                            if (string.IsNullOrWhiteSpace(raw)) continue;
+                            var cleaned = raw.Trim().Trim('"');
+                            var comma = cleaned.LastIndexOf(',');
+                            if (comma > 0 && int.TryParse(cleaned[(comma + 1)..].Trim(), out _)) cleaned = cleaned[..comma].Trim().Trim('"');
+                            if (cleaned.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var dir = Path.GetDirectoryName(cleaned);
+                                if (!string.IsNullOrEmpty(dir)) found.Add(Path.Combine(dir, "PDFXEdit.exe"));
+                            }
+                            else if (Directory.Exists(cleaned))
+                            {
+                                found.Add(Path.Combine(cleaned, "PDFXEdit.exe"));
+                                found.Add(Path.Combine(cleaned, "bin", "PDFXEdit.exe"));
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+        return found;
     }
 
     private static string? ExtractExecutable(string? command)
@@ -191,12 +322,17 @@ public static class PdfXChangeCli
     public static ProcessStartInfo BuildStartInfo(string editorPath, string pdfPath, string printerName, int pageCount,
         IReadOnlyList<PageRange> ranges, int copies = 1)
     {
+        return BuildStartInfo(editorPath, BuildArguments(printerName, pdfPath, pageCount, ranges, copies));
+    }
+
+    public static ProcessStartInfo BuildStartInfo(string editorPath, string arguments)
+    {
         var psi = new ProcessStartInfo(editorPath)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
             WorkingDirectory = Path.GetDirectoryName(editorPath) ?? string.Empty,
-            Arguments = BuildArguments(printerName, pdfPath, pageCount, ranges, copies),
+            Arguments = arguments,
         };
         return psi;
     }
@@ -209,9 +345,70 @@ public static class PdfXChangeCli
     public static string BuildArguments(string printerName, string pdfPath, int pageCount,
         IReadOnlyList<PageRange> ranges, int copies = 1)
     {
+        var prefix = BuildArgumentPrefix(printerName, pageCount, ranges);
+        return AppendPdfCopies(prefix, pdfPath, Math.Max(1, copies));
+    }
+
+    /// <summary>
+    /// 计算无间隔 PDF 打印的安全分批：每批一次调用，重复文件路径 Copies 次。
+    /// 每批完整参数串均不超过 MaxArgumentsLength；单份本身超长等错误返回 false 和明确原因，不产生超长批次。
+    /// </summary>
+    public static bool TryBuildArgumentBatches(string printerName, string pdfPath, int pageCount,
+        IReadOnlyList<PageRange> ranges, int copies,
+        out IReadOnlyList<PdfArgumentBatch> batches, out string? error)
+    {
+        batches = Array.Empty<PdfArgumentBatch>();
+        error = null;
+        if (copies < 1)
+        {
+            error = "份数必须大于 0。";
+            return false;
+        }
+
+        var prefix = BuildArgumentPrefix(printerName, pageCount, ranges);
+        var perCopyLength = pdfPath.Length + 3; // 一个前导空格 + 一对引号 + 路径
+        var firstCopyLength = prefix.Length + perCopyLength;
+        if (firstCopyLength > MaxArgumentsLength)
+        {
+            error = $"PDF 打印命令过长：单份参数约 {firstCopyLength} 字符，超过安全上限 {MaxArgumentsLength} 字符。请缩短 PDF 文件路径或打印机名称，或减少页范围后重试。";
+            return false;
+        }
+
+        var maxCopiesPerBatch = (MaxArgumentsLength - prefix.Length) / perCopyLength;
+        var result = new List<PdfArgumentBatch>();
+        var remaining = copies;
+        while (remaining > 0)
+        {
+            var take = Math.Min(remaining, maxCopiesPerBatch);
+            var arguments = AppendPdfCopies(prefix, pdfPath, take);
+            if (arguments.Length > MaxArgumentsLength)
+            {
+                error = $"PDF 打印命令过长：单批参数 {arguments.Length} 字符，超过安全上限 {MaxArgumentsLength} 字符。";
+                return false;
+            }
+            result.Add(new PdfArgumentBatch(take, arguments));
+            remaining -= take;
+        }
+
+        batches = result;
+        return true;
+    }
+
+    private static string BuildArgumentPrefix(string printerName, int pageCount, IReadOnlyList<PageRange> ranges)
+    {
         var safePrinter = printerName.Replace("\"", string.Empty);
-        var files = string.Join(" ", Enumerable.Repeat($"\"{pdfPath}\"", Math.Max(1, copies)));
-        return $"/print:default=no;showui=no;printer=\"{safePrinter}\";pages={BuildPagesSpec(ranges, pageCount)} {files}";
+        return $"/print:default=no;showui=no;printer=\"{safePrinter}\";pages={BuildPagesSpec(ranges, pageCount)}";
+    }
+
+    private static string AppendPdfCopies(string prefix, string pdfPath, int copies)
+    {
+        var text = new StringBuilder(prefix);
+        for (var i = 0; i < copies; i++)
+        {
+            text.Append(' ');
+            text.Append('"').Append(pdfPath).Append('"');
+        }
+        return text.ToString();
     }
 
     public static string BuildPagesSpec(IReadOnlyList<PageRange> ranges, int pageCount)

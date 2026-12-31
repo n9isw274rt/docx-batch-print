@@ -42,7 +42,7 @@ public sealed class ExternalToolsForm : Form
             AutoSize = true,
             MaximumSize = new Size(610, 0),
             ForeColor = SystemColors.GrayText,
-            Text = "全部留空 = 自动检测：WPS 优先，未注册时回退 Microsoft Word / Excel（需已安装并注册 COM）。已有默认值不会被改动；这里只覆盖本机上的外部程序。点「检测当前」只读注册表/文件，不启动程序、不打印。",
+            Text = "全部留空 = 自动检测：Word/表格读取 Windows 默认文件关联与本机已注册 COM（Word 可用 WPS 文字或 Microsoft Word；表格优先已验证的 WPS，未注册才回退 Excel）。PDF 从 .pdf 默认程序、App Paths、卸载信息与常见安装目录查找 PDF-XChange Editor。这里只覆盖本机程序；「检测当前」只读注册表/文件，不启动、不打印。",
             Margin = new Padding(0, 0, 0, 8),
         };
 
@@ -92,7 +92,7 @@ public sealed class ExternalToolsForm : Form
             AutoSize = true,
             MaximumSize = new Size(590, 0),
             ForeColor = SystemColors.GrayText,
-            Text = "只支持 PDF-XChange Editor 的静默打印命令行；路径留空时沿用自动检测（.pdf 默认程序、App Paths、常见安装目录）。",
+            Text = "只支持 PDF-XChange Editor 的静默打印命令行；路径留空时自动检测（.pdf 默认程序、App Paths、卸载信息、常见安装目录；同时扫描 32/64 位注册表）。",
             Margin = new Padding(0, 2, 0, 0),
         };
         pdfGrid.Controls.Add(pdfHint, 0, 2);
@@ -168,7 +168,7 @@ public sealed class ExternalToolsForm : Form
         grid.Controls.Add(_wordProcess, 1, 1);
         grid.Controls.Add(_wordStatus, 0, 2);
         grid.SetColumnSpan(_wordStatus, 2);
-        grid.Controls.Add(FieldHint("留空=自动：优先 KWPS.Application（WPS 文字），未注册时 Word.Application（Microsoft Word）。进程名的自动值是 wps / WINWORD。"), 0, 3);
+        grid.Controls.Add(FieldHint("留空=自动：按 .docx 的 Windows 默认打开程序匹配 KWPS.Application（WPS 文字）或 Word.Application（Microsoft Word），无法判断时优先 WPS。进程名自动为 wps / WINWORD。"), 0, 3);
         grid.SetColumnSpan(grid.GetControlFromPosition(0, 3)!, 2);
         group.Controls.Add(grid);
         return group;
@@ -184,7 +184,7 @@ public sealed class ExternalToolsForm : Form
         grid.Controls.Add(_sheetProcess, 1, 1);
         grid.Controls.Add(_sheetStatus, 0, 2);
         grid.SetColumnSpan(_sheetStatus, 2);
-        grid.Controls.Add(FieldHint("留空=自动：优先 KET.Application（WPS 表格），未注册时 Excel.Application（Microsoft Excel）。Excel 后端未在本机实测；打印机别名写法按 on 处理。"), 0, 3);
+        grid.Controls.Add(FieldHint("留空=自动：优先 KET.Application（WPS 表格）；未注册时才按 .xlsx 默认关联/已注册项回退 Excel.Application（Microsoft Excel 后端未实测；别名按 on 处理）。"), 0, 3);
         grid.SetColumnSpan(grid.GetControlFromPosition(0, 3)!, 2);
         group.Controls.Add(grid);
         return group;

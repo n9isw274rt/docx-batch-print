@@ -102,7 +102,7 @@ public sealed class SetSchemeForm : Form
         copiesFlow.Controls.Add(lblCopiesUnit);
         fields.Controls.Add(copiesFlow, 3, 1);
 
-        _grid = new DataGridView
+        _grid = new BufferedDataGridView
         {
             Dock = DockStyle.Fill,
             AllowUserToAddRows = false,

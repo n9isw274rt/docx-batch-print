@@ -77,6 +77,7 @@
 - `src/PrintEngine.cs` 约 1300 行，静态类，内部直接 `new Thread` 建 STA、动态 COM 调 WPS 文字/表格、启动 PDF-XChange、查 Spooler 队列、看门狗杀进程、队列等待/重试。
 - 纯计划（`PrintPlanBuilder`/`CoverSequenceParser`/`PrintPlan`）有单测；但真实执行仍与 Windows/Office/打印机强耦合，测试项目没有假 COM/假队列的编排测试。
 - 不少行为是现场踩出来的：WPS `PrintOut` 的 `Pages` 参数无效、WPS 表格 `Copies=2` 只出一份、PDF 工具参数含空格会被二次转义、`WaitDrain` 在取消时返回 true 等。这些不是垃圾代码，是必要领域知识。
+- 2026-12-31：已收紧实例所有权（仅本次新建且无用户文档时才隐藏/关告警/强杀/Quit；复用实例保留可见性并恢复原 `ActivePrinter`；Excel 同样处理）、PDF 无间隔多份打印按 30000 字符分批。启动/收尾 COM 调用仍不在看门狗内，中间 RCW 仍未逐层释放，`dynamic` COM 结构未改；真实回归用一个 Word + 一个 xlsx + 一个 PDF 的 `--selftest` 到 priPrinter 3/3 通过，复用已有 WPS/Excel 实例的原打印机恢复与弹窗超时仍未做真实交互测试。
 
 **什么时候值得动**：要改送印/队列/超时/取消/看门狗，或一次回归代价明显上升时。不要为了“单测覆盖率”把 COM 全 mock 一遍。
 
@@ -146,6 +147,7 @@
 - 这些 `out/*` 工程被 `.gitignore` 忽略、默认不参与 CI；环境/驱动/字体变化后无法原样复跑。过去修成套打印/DPI 时就靠临时写 `out/DpiProbe`、`out/SetSmoke` 才抓到问题。
 - 成套工作台沿用并扩展了临时冒烟：`out/BatchSmoke`（真实目录自动清单/同类范围/套数/方案往返/100% 与 150% 生产与进度看板截图）、`out/BatchFlowSmoke`（priPrinter 两组全成功 + 缺失组失败后看板续打未开始组）、`out/WorkbenchFlowSmoke`（真实主窗体→模态工作台取消/开始链路、模式3 主窗口拖入 3 文件夹）；同样只在 `out/`，未纳入受控测试。
 - UI 的私有方法和真实按钮事件很难直接单测；`ShowDialog`/MessageBox 在离屏也不便自动化。
+- 2026-12-31 新增 `out/CompatProbe`（Windows 默认文件关联/PDF 探测、17 组工作台打开与勾选耗时、表操作分段计时）、`out/UiFormsProbe`（8 个子窗体 100%→150% 截图/尺寸）和 `out/print-regression`（`--selftest` 三格式真实打印样本目录）；这些仍是 `out/` 临时工程。受控测试已增补 `UiPerformanceTests`、`ExternalToolsDetectionTests`、`PdfCopyBatchTests`、`UiFormFitTests`，但默认程序探测与真实打印路径仍依赖机器环境。
 
 **什么时候值得动**：某类冒烟第二次抓到回归，或换机器时发现证据无法复现。不要把所有临时探针都当产品代码入库。
 

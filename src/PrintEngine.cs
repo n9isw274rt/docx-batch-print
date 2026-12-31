@@ -83,11 +83,13 @@ public static class PrintEngine
             throw new InvalidOperationException($"没有找到 {ExternalTools.WordDisplayName(wordProgId)}（{wordProgId}），无法打印 docx；请检查 设置 → 外部工具。");
 
         dynamic? app = null;
-        var preExistingDocs = 1;
         var ownsInstance = false;
         var ownedWpsPids = new HashSet<int>();
+        string? originalActivePrinter = null;
+        var restoreOriginalPrinter = false;
 
-        // 卡死看门狗：WPS 弹模态框时 COM 调用会一直不返回，只能杀掉我们自己的 WPS 让调用抛异常
+        // 卡死看门狗：WPS 弹模态框时 COM 调用会一直不返回，只能杀掉我们自己的 WPS 让调用抛异常。
+        // 保留现有覆盖范围：只保护已 Arm 的打印流程，不扩大到 CreateApp、ActivePrinter、Quit/FinalReleaseComObject 等启动/收尾 COM 调用。
         using var watchdog = new HangWatchdog(opt.HangSeconds);
         watchdog.Arm(new HashSet<int>(), canKill: false);
 
@@ -99,12 +101,56 @@ public static class PrintEngine
             app = CreateApp(wordProgId, out _);
             ownedWpsPids = SnapshotProcessPids(wordProcess).Where(id => !before.Contains(id)).ToHashSet();
             // 读不到文档数时按“用户正在使用”处理，宁可少杀也不误杀
+            int preExistingDocs;
             try { preExistingDocs = (int)app.Documents.Count; }
             catch { preExistingDocs = 1; }
             ownsInstance = preExistingDocs == 0 && ownedWpsPids.Count > 0;
+            originalActivePrinter = null;
+            restoreOriginalPrinter = false;
+            if (ownsInstance)
+            {
+                ConfigureOwnedWordApp(app);
+            }
+            else if (!TryGetActivePrinter(app, out originalActivePrinter))
+            {
+                throw new InvalidOperationException(
+                    $"无法读取现有 {wordLabel} 实例的当前打印机，不能安全复用；请关闭 {wordLabel} 后重试。");
+            }
+            else
+            {
+                restoreOriginalPrinter = true;
+            }
             if (!TrySetPrinter(app, opt))
                 throw new InvalidOperationException($"无法把 {ExternalTools.WordDisplayName(wordProgId)} 的打印机切换为「{opt.PrinterName}」。");
             watchdog.Arm(ownedWpsPids, ownsInstance);
+        }
+
+        // 重启后的实例先按新 PID 判定自有，再决定是否隐藏/关闭告警、是否允许看门狗强杀以及最终是否 Quit。
+        void AdoptRestartedWordApp(RestartResult restarted)
+        {
+            if (restarted.App is null)
+                throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
+            app = restarted.App;
+            ownedWpsPids = restarted.Pids;
+            ownsInstance = restarted.Pids.Count > 0;
+            originalActivePrinter = null;
+            restoreOriginalPrinter = false;
+            if (ownsInstance)
+            {
+                ConfigureOwnedWordApp(app);
+            }
+            else if (!TryGetActivePrinter(app, out originalActivePrinter))
+            {
+                throw new InvalidOperationException(
+                    $"无法读取重启后的 {wordLabel} 实例的当前打印机，不能安全复用，已中止。");
+            }
+            else
+            {
+                restoreOriginalPrinter = true;
+            }
+            watchdog.Arm(restarted.Pids, ownsInstance);
+            if (!TrySetPrinter(app, opt))
+                throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
         }
 
         try
@@ -164,14 +210,7 @@ public static class PrintEngine
                         $"{wordLabel} 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
                     CloseSlots();
                     var restarted = RestartApp(app, wordProgId, wordProcess);
-                    if (restarted.App is null)
-                        throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
-                    app = restarted.App;
-                    preExistingDocs = 0;
-                    ownedWpsPids = restarted.Pids;
-                    watchdog.Arm(restarted.Pids, restarted.Pids.Count > 0);
-                    if (!TrySetPrinter(app, opt))
-                        throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
+                    AdoptRestartedWordApp(restarted);
                 }
 
                 void ReportPairTerminal(JobState state, string? message)
@@ -450,15 +489,7 @@ public static class PrintEngine
                         $"{wordLabel} 超过 {opt.HangSeconds}s 无响应，已强制重启，正在重试…"));
 
                     var restarted = RestartApp(app, wordProgId, wordProcess);
-                    if (restarted.App is null)
-                        throw new InvalidOperationException(restarted.Error ?? "WPS 重启失败，已中止。");
-
-                    app = restarted.App;
-                    preExistingDocs = 0;          // 重启后的实例是我们自己的
-                    ownedWpsPids = restarted.Pids;
-                    watchdog.Arm(restarted.Pids, canKill: restarted.Pids.Count > 0);
-                    if (!TrySetPrinter(app, opt))
-                        throw new InvalidOperationException("WPS 重启后无法设置打印机，已中止。");
+                    AdoptRestartedWordApp(restarted);
                 }
 
                 void ReportNoSegmentSent()
@@ -768,7 +799,13 @@ public static class PrintEngine
         finally
         {
             watchdog.Disarm();
-            try { if (app is not null && preExistingDocs == 0) app.Quit(); } catch { }
+            try
+            {
+                if (app is not null && !ownsInstance && restoreOriginalPrinter && !string.IsNullOrEmpty(originalActivePrinter))
+                    app.ActivePrinter = originalActivePrinter;
+            }
+            catch { }
+            try { if (app is not null && ownsInstance) app.Quit(); } catch { }
             try { if (app is not null) Marshal.FinalReleaseComObject((object)app); } catch { }
         }
 
@@ -787,7 +824,7 @@ public static class PrintEngine
 
     /// <summary>
     /// 表格（xlsx/xls）走 WPS 表格直接 PrintOut；PDF 走默认 PDF-XChange Editor。
-    /// 这里处理 PDF：设了间隔时每份单独调用；没设间隔时一次调用用多段 pages + 重复文件路径输出所有份。
+    /// 这里处理 PDF：设了间隔时每份单独调用；没设间隔时按安全长度分批，每批用多段 pages + 重复文件路径输出该批份数。
     /// </summary>
     private static TaskOutcome RunNonWordTask(PrintTask task, PrintFileKind kind, PrintOptions opt,
         IProgress<JobUpdate> progress, CancellationToken ct, bool hasLaterTasks)
@@ -825,27 +862,47 @@ public static class PrintEngine
             progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
             var paced = opt.IntervalSec > 0;
             // 设了间隔：每份一次调用（pages 可带多段），等队列清空 + 间隔再送下一份。
-            // 没设间隔：一次调用用 pages 多段 + 重复文件路径参数输出所有份，避免每份都等 PDF 工具冷启动。
-            var jobCount = paced ? opt.Copies : 1;
-            var copiesPerJob = paced ? 1 : opt.Copies;
-            var submitted = 0;   // 已送出的作业数；不设间隔时 1 个作业包含所有份
+            // 没设间隔：按命令行安全长度分批，每批重复文件路径参数输出该批份数，全部批次成功才算完成，避免每份都等 PDF 工具冷启动。
+            var totalCopies = opt.Copies;
+            IReadOnlyList<PdfArgumentBatch> batches;
+            string? batchError;
+            if (paced)
+            {
+                // 每份单独调用，但先复用分批校验确认单份参数不会超长。
+                if (!PdfXChangeCli.TryBuildArgumentBatches(opt.PrinterName, pdfPath, pages, ranges, 1,
+                        out batches, out batchError))
+                    return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, batchError ?? "PDF 打印命令过长。");
+            }
+            else if (!PdfXChangeCli.TryBuildArgumentBatches(opt.PrinterName, pdfPath, pages, ranges, totalCopies,
+                         out batches, out batchError))
+            {
+                return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, batchError ?? "PDF 打印命令过长。");
+            }
+
+            var jobCount = paced ? totalCopies : batches.Count;
+            var submittedCopies = 0;
+            var submittedBatches = 0;
             var drainTimedOut = false;
             for (var s = 0; s < jobCount; s++)
             {
                 if (ct.IsCancellationRequested) break;
+                var batch = paced ? batches[0] : batches[s];
+                var copiesThisJob = paced ? 1 : batch.Copies;
                 var sent = false;
                 for (var attempt = 1; attempt <= 2 && !sent; attempt++)
                 {
                     if (ct.IsCancellationRequested) break;
                     progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed,
                         attempt == 1 ? "正在送印…" : "重试一次…"));
-                    var (ok, message, canceled) = RunPdfEditor(editor, pdfPath, opt, ranges, pages, copiesPerJob, ct, idleWatchdog);
+                    var (ok, message, canceled) = RunPdfEditor(editor, pdfPath, opt, ranges, pages, copiesThisJob, ct, idleWatchdog,
+                        batch.Arguments);
                     if (canceled) { error = "已取消"; break; }
-                    if (ok) sent = true;
+                    if (ok) { sent = true; error = null; }
                     else error = message;
                 }
                 if (!sent) break;
-                submitted++;
+                submittedCopies += copiesThisJob;
+                submittedBatches++;
 
                 if (paced)
                 {
@@ -864,19 +921,21 @@ public static class PrintEngine
                 }
             }
 
-            if (submitted == 0)
+            if (submittedCopies == 0)
                 return ct.IsCancellationRequested
                     ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
                     : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
 
             var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
-            if (submitted == jobCount)
+            if (submittedCopies == totalCopies)
                 return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
                     drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
 
+            var delivered = $"已送出 {submittedCopies}/{totalCopies} 份";
+            if (!paced) delivered += $"（{submittedBatches}/{batches.Count} 批）";
             var detail = ct.IsCancellationRequested
-                ? $"已送出 {submitted}/{jobCount} 份，后续已按「停止」取消（请手动补打剩余份数）"
-                : $"已送出 {submitted}/{jobCount} 份，后续未送";
+                ? delivered + "，后续已按「停止」取消（请手动补打剩余份数）"
+                : delivered + "，后续未送";
             if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
             if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
             detail += "（请检查打印机/队列后手动补打）";
@@ -889,11 +948,14 @@ public static class PrintEngine
     }
 
     private static (bool Ok, string? Error, bool Canceled) RunPdfEditor(string editorPath, string pdfPath, PrintOptions opt,
-        IReadOnlyList<PageRange> ranges, int pages, int copies, CancellationToken ct, HangWatchdog watchdog)
+        IReadOnlyList<PageRange> ranges, int pages, int copies, CancellationToken ct, HangWatchdog watchdog,
+        string? prebuiltArguments = null)
     {
         try
         {
-            var psi = PdfXChangeCli.BuildStartInfo(editorPath, pdfPath, opt.PrinterName, pages, ranges, copies);
+            var psi = prebuiltArguments is null
+                ? PdfXChangeCli.BuildStartInfo(editorPath, pdfPath, opt.PrinterName, pages, ranges, copies)
+                : PdfXChangeCli.BuildStartInfo(editorPath, prebuiltArguments);
             using var proc = new Process { StartInfo = psi };
             if (!proc.Start()) return (false, "无法启动 PDF-XChange Editor。", false);
             var timeoutMs = Math.Clamp(opt.TimeoutSec, 10, 60) * 1000;
@@ -938,6 +1000,7 @@ public static class PrintEngine
         dynamic? et = null;
         dynamic? wb = null;
         var owns = false;
+        string? originalActivePrinter = null;
         var sheetLabel = ExternalTools.SpreadsheetDisplayName(
             ExternalTools.ResolveSpreadsheetProgId(opt.SpreadsheetProgId));
         try
@@ -958,15 +1021,23 @@ public static class PrintEngine
             progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, TimeSpan.Zero, "正在送印…"));
             var before = SnapshotProcessPids(sheetProcess);
             et = Activator.CreateInstance(prog)!;
-            try { et.Visible = false; } catch { }
-            try { et.DisplayAlerts = false; } catch { }
-            try { et.ScreenUpdating = false; } catch { }
-            try { et.AutomationSecurity = 3; } catch { } // msoAutomationSecurityForceDisable
             var pids = SnapshotProcessPids(sheetProcess).Where(id => !before.Contains(id)).ToHashSet();
             int preExisting;
             try { preExisting = (int)et.Workbooks.Count; } catch { preExisting = 1; }
             owns = preExisting == 0 && pids.Count > 0;
-            wd.Arm(pids, canKill: pids.Count > 0);
+            if (owns)
+            {
+                try { et.Visible = false; } catch { }
+                try { et.DisplayAlerts = false; } catch { }
+                try { et.ScreenUpdating = false; } catch { }
+                try { et.AutomationSecurity = 3; } catch { } // msoAutomationSecurityForceDisable
+            }
+            else if (!TryGetActivePrinter(et, out originalActivePrinter))
+            {
+                return new TaskOutcome(JobState.Failed, 0, sw.Elapsed,
+                    $"无法读取现有 {sheetLabel} 实例的当前打印机，不能安全复用；请关闭 {sheetLabel} 后重试。");
+            }
+            wd.Arm(pids, canKill: owns && pids.Count > 0);
             wd.Beat();
 
             progress.Report(new JobUpdate(task.Index, JobState.Printing, 0, sw.Elapsed, "正在打开表格…"));
@@ -1084,6 +1155,12 @@ public static class PrintEngine
             wd.Disarm();
             try { if (wb is not null) wb.Close(false); } catch { }
             try { if (wb is not null) Marshal.FinalReleaseComObject((object)wb); } catch { }
+            try
+            {
+                if (et is not null && !owns && originalActivePrinter is not null)
+                    et.ActivePrinter = originalActivePrinter;
+            }
+            catch { }
             try { if (owns && et is not null) et.Quit(); } catch { }
             try { if (et is not null) Marshal.FinalReleaseComObject((object)et); } catch { }
         }
@@ -1149,18 +1226,28 @@ public static class PrintEngine
                    ?? throw new InvalidOperationException(
                        $"没有找到 {ExternalTools.WordDisplayName(progId)}（{progId}），无法打印 docx；请检查 设置 → 外部工具。");
 
-        dynamic app = Activator.CreateInstance(type)!;
+        // 只创建实例；是否隐藏/关闭告警取决于所有权，由调用方在确认自有后再设置。
+        return Activator.CreateInstance(type)!;
+    }
+
+    /// <summary>只对确认自有的 Word 实例隐藏窗口并关闭告警，避免改动用户已有实例。</summary>
+    private static void ConfigureOwnedWordApp(dynamic app)
+    {
+        app.Visible = false;
+        try { app.DisplayAlerts = 0; } catch { }
+    }
+
+    private static bool TryGetActivePrinter(dynamic app, out string? printer)
+    {
+        printer = null;
         try
         {
-            app.Visible = false;
-            try { app.DisplayAlerts = 0; } catch { }
-            return app;
+            string? current = app.ActivePrinter;
+            if (string.IsNullOrWhiteSpace(current)) return false;
+            printer = current;
+            return true;
         }
-        catch
-        {
-            try { Marshal.FinalReleaseComObject((object)app); } catch { }
-            throw;
-        }
+        catch { return false; }
     }
 
     private sealed record RestartResult(object? App, HashSet<int> Pids, string? Error);

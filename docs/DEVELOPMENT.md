@@ -2,6 +2,41 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 技术债、卡顿与跨环境适配治理（未发版，2026-12-31 补充）
+
+### 1. 卡顿定位与已落地优化
+
+- **工作台反复打盘**：`SetBatchPlanner.ValidateGroup` 原来每次调用都对每个勾选项做 `File.Exists`；一次勾选会经 `RefreshGroupList`（全组）+ `UpdateAttention`（当前组）+ `RefreshSummary`（全组）触发约 3 倍检查（17 组×51 项时约 150 次/点击）。新增可选 `fileExists` 探针参数（`ValidateGroup`/`ValidateDraft`/`BuildPlan`），`SetBatchForm.CachedFileExists` 在 `RebuildDraft`/`ImportPaths`/`ReapplyFolderGroupsCore` 时清缓存；界面刷新用缓存，最终确认仍调用默认 `BuildPlan`（实时 `File.Exists`），运行期文件被删会正常报错。
+- **界面重绘**：`BufferedDataGridView`（双缓冲）用于工作台和方案规则表；工作台文件表改为固定行高（`RowTemplate.Height`/现有行在 `OnHandleCreated`、`OnDpiChanged` 同步按字体高度计算，不再 `AutoSizeRowsMode.AllCells` 逐行量高）；`OnItemCellValueChanged` 中若 `NormalizeItemOrder` 后行序未变，`RefreshItemRowOrder` 原地更新顺序/样式，顺序变化才 `PopulateItems`；`RefreshItemRowOrder` 会比对全部行 `Tag`，不同则回退全量重填。套组列表悬停仅在路径变化时 `SetToolTip`；`_btnStart` 改为固定尺寸，避免每次更新“开始打印（N 次送印）”触发底部/整窗 AutoSize 重排。
+- **UI 线程 I/O**：新增 `LogFileWriter`（`BlockingCollection` 容量 2048、单一后台线程、每批最多 256 行、5ms 聚批、按日期文件追加、失败/队列满静默丢弃、进程退出尽力 flush），`MainForm.Log` 仍同步更新 RichTextBox，磁盘写入不再占 UI 线程。`MainForm.LoadPrinters` 改为 `LoadPrintersAsync`：`Spooler.ListPrinters` 在 `Task.Run`，结果回 UI 后再启动详情刷新；刷新期间重复点击直接忽略。`ShowPrintPreview` 改为 `async void`：`PrintPreviewBuilder.Build` 在后台读取 PDF/DOCX/XLSX，期间保持窗口可响应并禁用重复打开；若加载期间开始打印则放弃显示预览。启动/拖入目录的同步扫描仍在 UI 线程（见未尽项）。
+- **目录展开防环**：工作台 `AddFolderGroupsInternal` 增加 `depth`（最多 8 层）、同一根路径集合去重、跳过 `FileAttributes.ReparsePoint` 子目录（不跟随符号链接/目录联接），避免拖入父目录时环路/过深递归；根目录本身仍允许是联接/挂载点。
+- **实测（`out/CompatProbe`，本机 96 DPI、17 组真实目录、离屏窗体）**：首次创建带数据工作台含 JIT/控件构建约 1.38s（其中空窗体首次构造约 803ms，热身后同目录构造约 292ms）；后续切组/勾选循环从优化前约 230ms/轮降到约 140–160ms/轮；单次 `RefreshGroupList` 约 1ms、`RefreshSummary` <1ms、`PopulateItems` 约 15–20ms（3 行表），剩余耗时主要在 DataGridView 的布局/重绘和消息泵，非磁盘校验。该数字是本地离屏探针，不等于不同机器/网络盘上的绝对值。
+- **未尽的性能项**：工作台/主窗拖入文件夹时的目录枚举与 `SetBatchPlanner.Scan` 仍同步在 UI 线程，首次打开 17 组合计约 0.4–0.5s，网络盘/超多文件可能更久；下一步应把扫描改为可取消的 `Task.Run` 后再回 UI 填充。DataGridView 全量重建仍是勾选顺序变化/切组时的大头；WinForms 富文本日志逐行 `AppendText` 在大量日志时仍会占 UI。主列表/工作台的打印预览已后台化，但 PDF 页数读取本身仍全文读入（大 PDF/云占位文件可能慢）。
+
+### 2. WPS/Excel 自动化所有权与看门狗（子代理 com-pdf-debt 修改 + 主代理集成）
+
+- `PrintEngine` 的 `CreateApp` 现在只创建实例，不再先隐藏/关告警。`EnsureWordApp` 先按新 PID + `Documents.Count` 判定 `ownsInstance`，只对自有实例 `ConfigureOwnedWordApp`；复用时先 `TryGetActivePrinter`（失败则明确中止，避免污染无法恢复的打印机状态）并捕获原打印机，结束时恢复。最终 `finally` 仅 `ownsInstance` 时 `Quit`，不再用 `preExistingDocs == 0`（修复复用用户 0 文档实例被误退）。重启由 `AdoptRestartedWordApp` 统一处理：仅新 PID 视为自有，重设 watchdog canKill，不复用重启后的外部实例。看门狗只在 `ownsInstance` 时强杀；启动 `CreateApp/ActivePrinter/Quit` 等 COM 调用仍未纳入看门狗（现有结构限制，已注释）。
+- Excel 分支同样先判 `pids`/`Workbooks.Count` 再决定 owned，仅对自有实例设置可见性/DisplayAlerts/ScreenUpdating/AutomationSecurity；复用实例不改这些属性，捕获并恢复原 `ActivePrinter`；`wd.Arm(pids, owns && pids.Count > 0)`。
+- **PDF 分批**：`PdfXChangeCli.TryBuildArgumentBatches` 用 30000 字符安全上限计算批次（前缀+每份 `"path"`），单份超长返回明确中文错误；`RunNonWordTask` 在无间隔时逐批调用（任一批失败停后续批）、统计实际份数/批数；有间隔时仍每份单独调用。新增 `PdfCopyBatchTests` 4 个用例、`UiPerformanceTests` 1 个缓存探针用例、`ExternalToolsDetectionTests` 9 个默认关联映射用例（理论 6 + 负例 3）。
+- **实际打印回归**：`DocxPrint.exe --selftest out\print-regression priPrinter 1 ""`（一个 Word + 一个 xlsx + 一个 PDF 样本）成功 3/3，用时 41.5s；新启动的 WPS 进程在收尾后退出，用户已有的 13:45 WPS 进程未受影响（测试只清理了自己启动的 priPrinter）。复用已有 WPS 实例时的 `ActivePrinter` 恢复/异常分支未做真实交互回归。
+
+### 3. Windows 默认设置驱动的外部工具探测
+
+- **Word**：`ExternalTools.ResolveWordProgId(空)` 先读 `.docx` 的 `UserChoice`（HKCU 的 64/32 视图），再读 `HKCR/.docx` 与 `HKCU\Software\Classes\.docx` 默认 ProgID，沿 `shell\open\command` 取 exe，`MapDefaultHandler` 映射到 `KWPS.Application` 或 `Word.Application`，只有映射出的 COM 已注册才采用；判断不出时仍按 WPS→Word 回退。这样默认打开程序是 Word 的机器会自动用 Word，不再强制先试 WPS。
+- **表格**：为保持已验证路径，仍优先 WPS `KET.Application`（本机已注册时）；只有 WPS 表格未注册时，才按 `.xlsx` 默认关联匹配 `Excel.Application`（后端仍未回归），仍保留进程名推导。
+- **PDF**：`PdfXChangeCli.FindEditorPath` 在手动路径之后依次扫描：`.pdf` `UserChoice` → `.pdf` 类关联 → App Paths（HKLM/HKCU×64/32 视图）→ 卸载信息（`DisplayName`/`Publisher`/子键含 PDF-XChange/Tracker/PDFXEdit，读 `DisplayIcon`/`InstallLocation`/`UninstallString`）→ 环境变量下的常见安装目录（含 `bin` 子目录、D 盘常见位置）。只返回 `IsPdfXChangeEditor` 校验通过的 exe；不会把 Edge/Acrobat 等默认 PDF 程序误当 PDF-XChange，但会先读 Windows 默认 PDF 关联并在其就是 PDFXEdit 时直接采用。
+- **注册表视图**：`ExternalTools` 的 ProgID 进程推导、默认关联读取、`WpsSpreadsheetPrint.FindDeviceAlias` 的设备别名查找均扫描 64/32 视图。
+- **实测（CompatProbe）**：本机 `.docx` UserChoice=`WPS.Docx.6`、`.xlsx`=`ET.Xlsx.6`、`.pdf`=`Applications\PDFXEdit.exe`；全部留空自动探测得到 `KWPS.Application/wps`、`KET.Application/et`、`D:\Program Files\PDFEditor\PDFXEdit.exe`。外部工具设置页文案与提示同步更新（150% 截图核对无裁切）。
+- **验证边界**：映射纯函数已单测，真实“默认 Word / 32 位 PDF-XChange / 非系统盘/自定义目录安装”环境未在别的机器上实测；不同 WPS 版本的 ProgID（如带版本后缀）未纳入已知映射，映射不到时仍会走 WPS→Word 兜底。
+
+### 4. 跨环境适配、MainForm 与仍未还清的债
+
+- 新增 `docs/COMPATIBILITY.md`（用户/运维视角的环境矩阵与人工检查清单）；README 运行环境改为明确 Win10/Win11 x64、.NET 8 已结束支持、微软 Excel 后端未支持/未实测，并链接兼容性文档。`src/app.manifest` 增加 `longPathAware`（程序自身声明支持长路径；WPS/PDF 等外部工具是否支持仍取决于它们与 Windows 策略）。
+- 本地打包 `tools/build-single.ps1` 增加 `-SelfContained`：实测可生成单文件自包含包（`out/selfcontained/DocxPrint.exe` 146,782,699 bytes；由于内嵌完整 WindowsDesktop 运行时体积显著增大），`build-info.json` 正确记录 `selfContained=true`/`needsDesktopRuntime=无需（运行时已内嵌）`；使用 `-OutputDir` 定向输出时不会覆盖默认 `out/DocxPrint-current-single-win-x64.exe` 的说明文案已修正。正式 Release 流水线仍产出框架依赖包。
+- **MainForm 是否拆**：约 4100 行，UI 构建、打印编排、状态探测、更新、日志、设置全在一个类；维护上值得拆，但**本轮不进行大拆**（当前卡顿根因不是类大小，主窗也没有行为级自动化覆盖）。建议后续按“更新流程 → 打印机枚举/状态 → 成套批次编排 → UI 构建辅助”的边界分阶段抽取，每阶段保留 `MainForm` 作为外观/协调者并用 `WorkbenchFlowSmoke` + 单元测试兜底；不要先按行数硬切 partial class。
+- **仍受外部条件限制或未完成**：.NET 8/固定 SDK 9.0.321 已 EOL，升 .NET 10 LTS 需要安装对应 SDK、改 `global.json`/CI/锁文件并实测（本机只有 9.0.321）；exe 无 Authenticode 签名、更新清单无离线签名（需证书/密钥管理）；WPS 看门狗未覆盖启动/收尾 COM；中间 RCW 未逐层释放；Win11 真机高缩放/真实 Explorer 拖放/多屏混合 DPI、ARM64、UNC/OneDrive 占位文件、高对比度/深色主题未实机验证；自动更新和设置导入的企业权限场景未实测。
+- **回归证据**：`tools\check.ps1`：Release 0 警告、**425 项测试全部通过**、格式检查通过；`BatchSmoke`、`WorkbenchFlowSmoke` 均退出码 0（工作台 17 组/51 项/102 次；OLE 拖放回调返回 0–1ms、消息泵后打开 3 组 9 项）；`UiFormsProbe` 所有子窗体 150% 缩放与 150% 截图核对通过；Self-contained 打包与真实 3 格式打印见上。
+
 ## Win11 / 高 DPI、拖放与子窗口 UI 审计（未发版，2026-12-31 补充）
 
 > 本机验证环境是 **Windows 10 企业版 LTSC 19044（100% 缩放，2560×1440）**，不是 Win11；Win11 真机及真实 Explorer 鼠标拖放未人工复现，以下结论来自代码路径、WinForms 探针和 100%→150% 模拟。
