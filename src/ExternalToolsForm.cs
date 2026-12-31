@@ -149,6 +149,7 @@ public sealed class ExternalToolsForm : Form
         AcceptButton = ok;
         CancelButton = cancel;
         UpdateStatuses();
+        UiTheme.PolishDialogButtons(this);
     }
 
     public ExternalToolSettings Settings => new(

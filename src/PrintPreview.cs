@@ -59,7 +59,7 @@ public static class PrintPreviewBuilder
     {
         var infos = paths.Select(ReadFileInfo).ToList();
         var sb = new StringBuilder();
-        sb.AppendLine($"DocxPrint 打印规则预览 · {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        sb.AppendLine($"DocxPrint 本次打印核对（估算）· {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"模式：{ModeName(input.ModeIndex)}；列表：{paths.Count} 个文件");
         sb.AppendLine();
         sb.AppendLine("【文件页数估算】");

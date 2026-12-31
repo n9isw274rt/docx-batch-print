@@ -151,6 +151,7 @@
 - UI 的私有方法和真实按钮事件很难直接单测；`ShowDialog`/MessageBox 在离屏也不便自动化。
 - 2026-12-31 新增 `out/CompatProbe`（Windows 默认文件关联/PDF 探测、17 组工作台打开与勾选耗时、表操作分段计时）、`out/UiFormsProbe`（8 个子窗体 100%→150% 截图/尺寸）和 `out/print-regression`（`--selftest` 三格式真实打印样本目录）；这些仍是 `out/` 临时工程。受控测试已增补 `UiPerformanceTests`、`ExternalToolsDetectionTests`、`PdfCopyBatchTests`、`UiFormFitTests`，但默认程序探测与真实打印路径仍依赖机器环境。
 - 2026-12-31 第二轮新增 `out/UiTweakProbe`（主窗 100%/150% 最小布局、设置 3 页按钮/回调、更新弹窗打印结束恢复；全部 PASS）与 `QueueDrainTests`、PJL 耗材/故障用例、`AppSettingsTests` 并发写入用例；测试总数为 448。`MainForm`/`SettingsForm`/`UpdateForm` 的窗体行为仍主要靠临时探针与截图，真实拖放/升级/打印只靠人工。
+- 2026-12-31 第三轮新增 `out/HelpUiProbe`（说明窗口四模式切换、模板 6皮3内、空列表/成套占位、只读核对报告、150% 与最小尺寸），扩展现有 UiTweakProbe（说明按钮真实打开/关闭、Toast 边界、空状态 Panel）与 UiFormsProbe（Help 表单）；`ModeDemoTests` 40 例把总数推到 488。说明窗口和主窗视觉仍以 `out/` 探针+截图验证为主，手势/真实显示器/Win11 高 DPI 未自动化。
 
 **什么时候值得动**：某类冒烟第二次抓到回归，或换机器时发现证据无法复现。不要把所有临时探针都当产品代码入库。
 

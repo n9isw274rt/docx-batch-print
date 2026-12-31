@@ -68,7 +68,9 @@ public sealed class MainForm : Form
     private string _runSetLabel = string.Empty;
     private string _runSetNote = string.Empty;
     private ListView _list = null!;
-    private Label _lblEmpty = null!;
+    private Panel _lblEmpty = null!;
+    private readonly List<Control> _emptyStateSurfaces = new();
+    private readonly List<Control> _emptyMenuTargets = new();
     private TableLayoutPanel _splitGrid = null!;
     private Panel _splitBar = null!;
     private int _logHeight;              // 日志区当前高度（像素，始终夹在合法范围内）
@@ -79,7 +81,7 @@ public sealed class MainForm : Form
     private Button _btnStop = null!;
     private Button _btnAdd = null!;
     private Button _btnClear = null!;
-    private LinkLabel _lnkPreview = null!;
+    private Button _btnHelp = null!;
     private Button _btnPurge = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
@@ -117,9 +119,11 @@ public sealed class MainForm : Form
     private bool _allowClose;
     private bool _closeInProgress;
     private bool _loadingPrinters;
-    private bool _openingPreview;
+    private bool _openingInstructions;
     private bool _settingsImportedPendingRestart;
     private string? _lastConfigSaveError;
+    private Label? _toast;
+    private System.Windows.Forms.Timer? _toastTimer;
     private int _runTotal;
     private int _runDone;
     private int _runSucceeded;
@@ -168,7 +172,8 @@ public sealed class MainForm : Form
         Size = new Size(_cfg.Width, _cfg.Height);
         KeyPreview = true;
         AllowDrop = true;
-        BackColor = SystemColors.Control;
+        BackColor = UiTheme.Canvas;
+        ForeColor = UiTheme.TextPrimary;
 
         // ---------- 顶部：设备与主操作 / 固定高度的打印设置 ----------
         var top = new TableLayoutPanel
@@ -180,7 +185,7 @@ public sealed class MainForm : Form
             RowCount = 2,
             Padding = new Padding(8, 3, 8, 2),
             Margin = new Padding(0),
-            BackColor = SystemColors.Control,
+            BackColor = UiTheme.Canvas,
         };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -225,6 +230,7 @@ public sealed class MainForm : Form
         _btnRefresh.Anchor = AnchorStyles.Left;
         _btnRefresh.Margin = new Padding(0, 0, 0, 0);
         _btnRefresh.Click += (_, _) => { if (!_running) LoadPrinters(); };
+        UiTheme.StyleButton(_btnRefresh);
 
         // 状态区全部靠右（打印机下拉右侧、刷新按钮左侧），两行小字高度 34px：
         //   行1：[● 可打印]   设备：就绪   │   告警：纸盒4 缺纸
@@ -240,7 +246,7 @@ public sealed class MainForm : Form
             ColumnCount = 1,
             RowCount = 2,
             Margin = new Padding(0, 0, Sc(8), 0),
-            BackColor = SystemColors.Control,
+            BackColor = UiTheme.Canvas,
         };
         statusCluster.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         statusCluster.RowStyles.Add(new RowStyle(SizeType.Absolute, Sc(18)));
@@ -332,6 +338,8 @@ public sealed class MainForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             Padding = new Padding(8, 4, 8, 6),
             Margin = new Padding(0),
+            BackColor = UiTheme.Surface,
+            ForeColor = UiTheme.TextPrimary,
         };
         var settingsGrid = new TableLayoutPanel
         {
@@ -529,6 +537,7 @@ public sealed class MainForm : Form
         _btnSwapCover.AccessibleName = "互换封皮和内容";
         _btnSwapCover.Visible = false;
         _btnSwapCover.Click += (_, _) => SwapCoverRoles();
+        UiTheme.StyleButton(_btnSwapCover);
         _lblCoverCount = ParamLabel("封皮");
         _lblCoverUnit = UnitLabel("份");
         _lblContentCount = ParamLabel("内容");
@@ -646,25 +655,12 @@ public sealed class MainForm : Form
         };
         _lnkBatchSet.LinkClicked += (_, _) => OpenSetBatchWorkbench(preferFolder: true);
         _modeHintTip.SetToolTip(_lnkBatchSet, "直接打开成套工作台并切到“按文件夹生成”：选父文件夹自动生成清单，不需要先配置规则；可在清单里核对/勾选/改范围与套数，打印中查看整批进度。");
-        _lnkPreview = new LinkLabel
-        {
-            AutoSize = true,
-            Anchor = AnchorStyles.Right,
-            Margin = new Padding(8, 1, 0, 0),
-            Text = "说明",
-            Visible = true,
-            LinkBehavior = LinkBehavior.AlwaysUnderline,
-            LinkColor = Color.FromArgb(0, 84, 166),
-            ActiveLinkColor = Color.FromArgb(180, 30, 30),
-            VisitedLinkColor = Color.FromArgb(0, 84, 166),
-            AccessibleName = "规则与页数说明",
-        };
-        _lnkPreview.LinkClicked += (_, _) => ShowPrintPreview();
-        _modeHintTip.SetToolTip(_lnkPreview, "打开说明：查看当前打印方式的规则、文件配对/顺序与页数估算；只读，不启动 WPS/PDF、不打印、不改设置。");
+        UiTheme.StyleLink(_lnkCoverSequence);
+        UiTheme.StyleLink(_lnkBatchSet);
         var hintRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 4,
+            ColumnCount = 3,
             RowCount = 1,
             Margin = new Padding(0),
             Padding = new Padding(0),
@@ -673,12 +669,10 @@ public sealed class MainForm : Form
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         hintRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         hintRow.Controls.Add(_lblModeHint, 0, 0);
         hintRow.Controls.Add(_lnkCoverSequence, 1, 0);
         hintRow.Controls.Add(_lnkBatchSet, 2, 0);
-        hintRow.Controls.Add(_lnkPreview, 3, 0);
 
         settingsGrid.Controls.Add(lblMode, 0, 0);
         settingsGrid.Controls.Add(modeFlow, 1, 0);
@@ -728,19 +722,115 @@ public sealed class MainForm : Form
 
         // 空列表提示只盖住表头下方的内容区，表头（文件名/页数/状态/耗时）常驻；
         // 位置由 PositionEmptyHint() 按表头实际高度算，见 LayoutColumns()。
-        _lblEmpty = new Label
+        _lblEmpty = new Panel { BackColor = UiTheme.Surface, AllowDrop = true };
+        var emptyLayout = new TableLayoutPanel
         {
-            Text = "把 docx / xlsx / xls / pdf 文件或文件夹拖到窗口任意位置\r\n\r\n（也可以双击这里选择文件）",
-            TextAlign = ContentAlignment.MiddleCenter,
-            ForeColor = Color.Gray,
-            BackColor = Color.White,
-            AllowDrop = true,
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 3,
+            BackColor = UiTheme.Surface,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
         };
-        _lblEmpty.DoubleClick += (_, _) => AddFilesDialog();
+        emptyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+        var emptyContent = new TableLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = UiTheme.Surface,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0),
+            Padding = new Padding(0),
+        };
+        emptyContent.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        for (var i = 0; i < 4; i++) emptyContent.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var emptyPill = new Label
+        {
+            Text = "Word  ·  Excel  ·  PDF",
+            AutoSize = true,
+            BackColor = UiTheme.AccentSoft,
+            ForeColor = UiTheme.AccentPressed,
+            Font = new Font(Font.FontFamily, Font.SizeInPoints, FontStyle.Bold),
+            Padding = new Padding(10, 4, 10, 4),
+            Margin = new Padding(0, 0, 0, 10),
+            Anchor = AnchorStyles.None,
+        };
+        var emptyTitle = new Label
+        {
+            Text = "把文件或文件夹拖到这里",
+            AutoSize = true,
+            MaximumSize = new Size(600, 0),
+            Font = new Font(Font.FontFamily, Font.SizeInPoints + 3.5f, FontStyle.Bold),
+            ForeColor = UiTheme.TextPrimary,
+            BackColor = UiTheme.Surface,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 0, 0, 6),
+        };
+        var emptyHint = new Label
+        {
+            Text = "支持 Word、Excel、PDF。也可以直接选择文件，或把多个文件夹做成一套清单，按套打印。",
+            AutoSize = true,
+            MaximumSize = new Size(560, 0),
+            ForeColor = UiTheme.TextSecondary,
+            BackColor = UiTheme.Surface,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0),
+        };
+        Button EmptyButton(string text, bool primary)
+        {
+            var button = new Button
+            {
+                Text = text,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(16, 6, 16, 6),
+                Margin = new Padding(0),
+            };
+            UiTheme.StyleButton(button, primary ? UiButtonKind.Primary : UiButtonKind.Secondary);
+            return button;
+        }
+        var emptySelect = EmptyButton("选择文件…", true);
+        emptySelect.Click += (_, _) => AddFilesDialog();
+        var emptyFolder = EmptyButton("按文件夹成套…", false);
+        emptyFolder.Margin = new Padding(8, 0, 0, 0);
+        emptyFolder.Click += (_, _) => OpenSetBatchWorkbench(preferFolder: true);
+        var emptyActions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            BackColor = UiTheme.Surface,
+            Anchor = AnchorStyles.None,
+            Margin = new Padding(0, 14, 0, 0),
+        };
+        emptyActions.Controls.Add(emptySelect);
+        emptyActions.Controls.Add(emptyFolder);
+        emptyContent.Controls.Add(emptyPill, 0, 0);
+        emptyContent.Controls.Add(emptyTitle, 0, 1);
+        emptyContent.Controls.Add(emptyHint, 0, 2);
+        emptyContent.Controls.Add(emptyActions, 0, 3);
+        emptyLayout.Controls.Add(emptyContent, 0, 1);
+        _lblEmpty.Controls.Add(emptyLayout);
+        void EmptyDoubleClick(object? sender, EventArgs e) => AddFilesDialog();
+        foreach (var c in new Control[] { _lblEmpty, emptyLayout, emptyContent, emptyPill, emptyTitle, emptyHint })
+            c.DoubleClick += EmptyDoubleClick;
+        _emptyStateSurfaces.AddRange(new Control[] { _lblEmpty, emptyLayout, emptyContent, emptyTitle, emptyHint, emptyActions });
+        _emptyMenuTargets.AddRange(new Control[]
+        {
+            _lblEmpty, emptyLayout, emptyContent, emptyPill, emptyTitle, emptyHint, emptyActions, emptySelect, emptyFolder,
+        });
 
         // 文件区不再单独占一行工具条：添加靠拖放 / Ctrl+O / 双击空列表 / 右键；
         // 清空列表收进右键菜单，把纵向空间全部留给文件列表。
-        var listHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0), BackColor = SystemColors.Control };
+        var listHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0), BackColor = UiTheme.Canvas };
         listHost.Controls.Add(_list);
         listHost.Controls.Add(_lblEmpty);
         _lblEmpty.BringToFront();
@@ -778,13 +868,13 @@ public sealed class MainForm : Form
         var logPanel = new Panel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.White,
+            BackColor = UiTheme.Surface,
             BorderStyle = BorderStyle.FixedSingle,
         };
         logPanel.Controls.Add(_log);
         logPanel.Controls.Add(_logHeader);
 
-        var logHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0, 0, 0, 6), BackColor = SystemColors.Control };
+        var logHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0), Padding = new Padding(0, 0, 0, 6), BackColor = UiTheme.Canvas };
         logHost.Controls.Add(logPanel);
 
         // 列表 / 日志两行 + 一条可拖动的分隔条。不用 WinForms SplitContainer：
@@ -796,7 +886,7 @@ public sealed class MainForm : Form
             ColumnCount = 1,
             RowCount = 3,
             Padding = new Padding(0),
-            BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),   // 分隔条看得见，才知道能拖
+            BackColor = UiTheme.Divider,   // 分隔条看得见，才知道能拖
         };
         _splitGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         _splitGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));                 // 文件列表
@@ -806,7 +896,7 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             Margin = new Padding(0),
-            BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),
+            BackColor = UiTheme.Divider,
             Cursor = Cursors.SizeNS,
             TabStop = false,
             AccessibleName = "日志分隔条",
@@ -832,7 +922,7 @@ public sealed class MainForm : Form
 
         // ---------- 右侧操作栏：开始/停止 + 添加/清空 + 关于/设置/更多 ----------
         // 只占列表/日志右侧一列；顶部设备行和打印设置保持整宽，底部只留进度和更新状态。
-        Button RailButton(string text, bool primary = false)
+        Button RailButton(string text, bool primary = false, UiButtonKind kind = UiButtonKind.Secondary)
         {
             var b = NewButton(text);
             b.AutoSize = false;
@@ -842,6 +932,7 @@ public sealed class MainForm : Form
             b.TextAlign = ContentAlignment.MiddleCenter;
             b.Margin = new Padding(0, 0, 0, 2);
             if (primary) b.Font = new Font(b.Font, FontStyle.Bold);
+            UiTheme.StyleButton(b, primary ? UiButtonKind.Primary : kind);
             return b;
         }
 
@@ -850,7 +941,7 @@ public sealed class MainForm : Form
         _btnStart.Margin = new Padding(0, Sc(2), 0, 2);
         _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
 
-        _btnStop = RailButton("停止");
+        _btnStop = RailButton("停止", kind: UiButtonKind.Danger);
         _btnStop.Height = Sc(48);   // 与「开始打印」同尺寸
         _btnStop.Enabled = false;
         _btnStop.Margin = new Padding(0, 0, 0, 2);
@@ -880,10 +971,10 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 9,
+            RowCount = 10,
             Margin = new Padding(8, 0, 0, 0),
             Padding = new Padding(0, 0, 0, 6),
-            BackColor = SystemColors.Control,
+            BackColor = UiTheme.Canvas,
         };
         rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 开始打印
@@ -893,6 +984,7 @@ public sealed class MainForm : Form
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
         rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 说明
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 设置
 
@@ -900,9 +992,14 @@ public sealed class MainForm : Form
         {
             Height = 1,
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(0xD0, 0xD5, 0xDB),
-            Margin = new Padding(0, 1, 0, 1),
+            BackColor = UiTheme.Divider,
+            Margin = new Padding(0, 3, 0, 3),
         };
+
+        _btnHelp = RailButton("说明");
+        _btnHelp.Margin = new Padding(0, 0, 0, 1);
+        _btnHelp.Click += (_, _) => OpenInstructions();
+        _modeHintTip.SetToolTip(_btnHelp, "四种打印方式的模式演示、本次打印核对与常见问题；只读，不打印、不改设置。");
 
         var btnAbout = RailButton("关于");
         btnAbout.Margin = new Padding(0, 0, 0, 1);
@@ -923,8 +1020,9 @@ public sealed class MainForm : Form
         rail.Controls.Add(_btnClear, 0, 3);
         rail.Controls.Add(_btnPurge, 0, 4);
         rail.Controls.Add(railSep, 0, 6);
-        rail.Controls.Add(btnAbout, 0, 7);
-        rail.Controls.Add(btnSettings, 0, 8);
+        rail.Controls.Add(_btnHelp, 0, 7);
+        rail.Controls.Add(btnAbout, 0, 8);
+        rail.Controls.Add(btnSettings, 0, 9);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -1323,11 +1421,7 @@ public sealed class MainForm : Form
             _lnkBatchSet.Visible = setActive;
             _lnkBatchSet.Enabled = setActive && !_running && !_batchRunning;
         }
-        if (_lnkPreview is not null)
-        {
-            _lnkPreview.Visible = !setActive;
-            _lnkPreview.Enabled = !setActive && !_running && !_batchRunning && _list.Items.Count > 0;
-        }
+        if (_btnHelp is not null) _btnHelp.Enabled = !_running && !_batchRunning;
         if (_btnStart is not null)
         {
             _btnStart.Text = setActive ? "成套清单…" : "开始打印";
@@ -1671,7 +1765,7 @@ public sealed class MainForm : Form
         menu.Items.Add(new ToolStripSeparator());
         Add("添加文件(&A)…", AddFilesDialog);
         Add("清空列表(&C)", ClearList);
-        Add("说明（规则与页数）(&H)…", ShowPrintPreview);
+        Add("说明…(&H)", OpenInstructions);
         Add("成套清单(&L)…", () => OpenSetBatchWorkbench(preferFolder: false));
         menu.Opening += (_, _) =>
         {
@@ -1684,8 +1778,8 @@ public sealed class MainForm : Form
                 if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !busy;
                 else if (text.StartsWith("说明"))
                 {
-                    item.Visible = SelectedModeIndex != 3;
-                    item.Enabled = !busy && SelectedModeIndex != 3 && _list.Items.Count > 0;
+                    item.Visible = true;
+                    item.Enabled = !busy;
                 }
                 else if (text.StartsWith("成套清单"))
                 {
@@ -1697,7 +1791,7 @@ public sealed class MainForm : Form
         };
         _list.ContextMenuStrip = menu;
         // 空列表时提示层盖住列表；右键也要能「添加文件…」，不然删掉工具条后空状态只剩拖放/双击
-        _lblEmpty.ContextMenuStrip = menu;
+        foreach (var c in _emptyMenuTargets) c.ContextMenuStrip = menu;
     }
 
     private void OnShortcut(object? sender, KeyEventArgs e)
@@ -1982,13 +2076,18 @@ public sealed class MainForm : Form
 
         var highlight = Color.FromArgb(226, 240, 255);
         _list.BackColor = highlight;
-        if (_lblEmpty.Visible) _lblEmpty.BackColor = highlight;
+        if (_lblEmpty.Visible) SetEmptyStateBackColor(highlight);
     }
 
     private void ResetDropHighlight()
     {
         _list.BackColor = Color.White;
-        _lblEmpty.BackColor = Color.White;
+        SetEmptyStateBackColor(UiTheme.Surface);
+    }
+
+    private void SetEmptyStateBackColor(Color color)
+    {
+        foreach (var control in _emptyStateSurfaces) control.BackColor = color;
     }
 
     private void OnDragDrop(object? sender, DragEventArgs e)
@@ -2251,8 +2350,16 @@ public sealed class MainForm : Form
 
         UpdateCounters();
         if (_sortColumn == 0) SortByFileName(_sortAscending);
-        if (added > 0) Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非支持格式）" : string.Empty));
-        else if (skipped > 0) Log("[提示] 没找到支持的文件（docx/doc/xlsx/xls/pdf）。");
+        if (added > 0)
+        {
+            Log($"添加 {added} 个文件" + (skipped > 0 ? $"（跳过 {skipped} 个非支持格式）" : string.Empty));
+            ShowToast($"已添加 {added} 个文件" + (skipped > 0 ? $"，跳过 {skipped} 个不支持的文件" : string.Empty));
+        }
+        else if (skipped > 0)
+        {
+            Log("[提示] 没找到支持的文件（docx/doc/xlsx/xls/pdf）。");
+            ShowToast("没有找到支持的文件（docx / doc / xlsx / xls / pdf）");
+        }
     }
 
     private void RemoveSelected()
@@ -2281,6 +2388,7 @@ public sealed class MainForm : Form
         _setRanges.Clear();
         UpdateCounters();
         Log($"已清空列表（{count} 个文件）。");
+        ShowToast($"已清空列表（{count} 个文件）");
     }
 
     /// <summary>
@@ -2305,6 +2413,7 @@ public sealed class MainForm : Form
         _setRanges.Clear();
         UpdateCounters();
         Log($"全部打印完成，已自动清空列表（{count} 个文件）；各文件完成记录见上方日志。");
+        ShowToast($"全部完成，已自动清空列表（{count} 个文件）", success: true);
     }
 
     private void OpenLogDirectory()
@@ -2665,56 +2774,50 @@ public sealed class MainForm : Form
         }
     }
 
-    /// <summary>只读预览当前列表/模式/顺序模板下的计划与页数估算（Word 属性页数为估算）。</summary>
-    private async void ShowPrintPreview()
+    /// <summary>
+    /// 说明窗口：模式演示、按当前真实列表/设置的只读核对、常见问题。
+    /// 空列表和成套模式也允许打开；"本次核对"的文件读取在窗口页签内后台执行，不阻塞主界面。
+    /// </summary>
+    private void OpenInstructions()
     {
-        if (_running || _batchRunning || _openingPreview) return;
+        if (_running || _batchRunning || _openingInstructions) return;
         var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
-        if (paths.Count == 0)
+        PrintPreviewInput? input = null;
+        if (SelectedModeIndex != 3 && paths.Count > 0)
         {
-            MessageBox.Show(this, "列表是空的，先添加文件再看说明。", "说明", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            var template = SelectedModeIndex == 1 ? SelectedCoverTemplate : null;
+            var tuning = ResolvePrinterTuning(Selected?.Name ?? _cfg.Printer);
+            input = new PrintPreviewInput(
+                SelectedModeIndex,
+                CoverSourceIndex,
+                (int)_numCoverCopies.Value,
+                (int)_numContentCopies.Value,
+                template?.Name,
+                template?.Pattern,
+                (int)_numPageCoverPages.Value,
+                (int)_numPageCoverCopies.Value,
+                (int)_numPageContentCopies.Value,
+                (int)_numCopies.Value,
+                (_txtPages.Text ?? string.Empty).Trim(),
+                (int)_numInterval.Value,
+                tuning.CoverPairWaitDrainEachStep,
+                Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000),
+                _dualSwap,
+                null);
         }
-        var template = SelectedModeIndex == 1 ? SelectedCoverTemplate : null;
-        var tuning = ResolvePrinterTuning(Selected?.Name ?? _cfg.Printer);
-        var input = new PrintPreviewInput(
-            SelectedModeIndex,
-            CoverSourceIndex,
-            (int)_numCoverCopies.Value,
-            (int)_numContentCopies.Value,
-            template?.Name,
-            template?.Pattern,
-            (int)_numPageCoverPages.Value,
-            (int)_numPageCoverCopies.Value,
-            (int)_numPageContentCopies.Value,
-            (int)_numCopies.Value,
-            (_txtPages.Text ?? string.Empty).Trim(),
-            (int)_numInterval.Value,
-            tuning.CoverPairWaitDrainEachStep,
-            Math.Clamp(tuning.CoverPairStepIntervalMs, 0, 60000),
-            _dualSwap,
-            SelectedModeIndex == 3
-                ? _list.Items.Cast<ListViewItem>().Select(i => GetSetRange((string)i.Tag!)).ToList()
-                : null);
-        _openingPreview = true;
-        UseWaitCursor = true;
+        _openingInstructions = true;
         try
         {
-            // 读取 PDF/DOCX/XLSX 文件结构可能很慢（网络盘/大文件），放后台生成报告，不冻结主窗口。
-            var report = await Task.Run(() => PrintPreviewBuilder.Build(paths, input));
-            if (IsDisposed || _running || _batchRunning) return;
-            using var dlg = new PrintPreviewForm(report);
+            using var dlg = new InstructionForm(SelectedModeIndex, paths, input);
             dlg.ShowDialog(this);
         }
         catch (Exception ex)
         {
-            if (!IsDisposed)
-                MessageBox.Show(this, "生成说明失败：\r\n" + ex.Message, "说明", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "打开说明失败：\r\n" + ex.Message, "说明", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
-            _openingPreview = false;
-            if (!IsDisposed) UseWaitCursor = false;
+            _openingInstructions = false;
         }
     }
 
@@ -2846,7 +2949,6 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = SelectedModeIndex == 3 || hasItems;
             _btnClear.Enabled = hasItems;
-            _lnkPreview.Enabled = SelectedModeIndex != 3 && hasItems;
             _btnAdd.Enabled = true;
         }
         RefreshCoverFileUi();
@@ -2860,7 +2962,7 @@ public sealed class MainForm : Form
         _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision);
         _btnAdd.Enabled = !locked;
         _btnClear.Enabled = !locked;
-        _lnkPreview.Enabled = !locked && SelectedModeIndex != 3 && _list.Items.Count > 0;
+        _btnHelp.Enabled = !locked;
         _btnPurge.Enabled = !locked;
         _cboPrinter.Enabled = !locked;
         _numCopies.Enabled = !locked;
@@ -3380,6 +3482,7 @@ public sealed class MainForm : Form
         _setRanges.Clear();
         UpdateCounters();
         Log($"成套打印全部完成，已自动清空列表（{count} 个文件，{sets} 套，共 {_runTotal} 项）；逐项完成记录见上方日志。");
+        ShowToast($"成套打印完成，已自动清空列表（{count} 个文件，{sets} 套）", success: true);
     }
 
     private async Task StartPrintingAsync(IReadOnlyList<ListViewItem>? subset,
@@ -3704,7 +3807,7 @@ public sealed class MainForm : Form
             var locked = _running || _batchRunning;
             _btnStart.Enabled = (SelectedModeIndex == 3 || hasItems) && !locked;
             _btnClear.Enabled = hasItems && !locked;
-            _lnkPreview.Enabled = SelectedModeIndex != 3 && hasItems && !locked;
+            _btnHelp.Enabled = !locked;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -4092,10 +4195,60 @@ public sealed class MainForm : Form
         Log("[警告] 设置保存失败（目录只读或被占用？）：" + error);
     }
 
+    /// <summary>底部居中短暂提示（非模态、不抢焦点）；只用于已完成的反馈，不替代错误详情/日志。</summary>
+    private void ShowToast(string message, bool success = false)
+    {
+        if (!IsHandleCreated || IsDisposed) return;
+        if (_toast is null)
+        {
+            _toast = new Label
+            {
+                AutoSize = false,
+                Visible = false,
+                TextAlign = ContentAlignment.MiddleCenter,
+                UseMnemonic = false,
+                Font = new Font(Font.FontFamily, Font.SizeInPoints + 0.5f, FontStyle.Bold),
+            };
+            Controls.Add(_toast);
+        }
+        if (_toastTimer is null)
+        {
+            _toastTimer = new System.Windows.Forms.Timer { Interval = 2800 };
+            _toastTimer.Tick += (_, _) =>
+            {
+                _toastTimer?.Stop();
+                if (_toast is not null) _toast.Visible = false;
+            };
+        }
+        _toastTimer.Stop();
+        _toast.Text = message;
+        _toast.ForeColor = Color.White;
+        _toast.BackColor = success ? UiTheme.Success : Color.FromArgb(30, 41, 59);
+        var padX = Sc(16);
+        var padY = Sc(9);
+        var maxWidth = Math.Max(Sc(160), ClientSize.Width - Sc(80));
+        var textSize = TextRenderer.MeasureText(message, _toast.Font,
+            new Size(Math.Max(Sc(80), maxWidth - padX * 2), int.MaxValue),
+            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+        var width = Math.Min(maxWidth, textSize.Width + padX * 2);
+        var height = Math.Max(Sc(36), textSize.Height + padY * 2);
+        var x = Math.Max(Sc(8), (ClientSize.Width - width) / 2);
+        var y = Math.Max(Sc(8), ClientSize.Height - Sc(80) - height);
+        _toast.Bounds = new Rectangle(x, y, width, height);
+        _toast.Region?.Dispose();
+        _toast.Region = new Region(UiTheme.RoundRect(new Rectangle(0, 0, width, height), Sc(7)));
+        _toast.Visible = true;
+        _toast.BringToFront();
+        _toastTimer.Start();
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _toastTimer?.Stop();
+            _toastTimer?.Dispose();
+            _toastTimer = null;
             _cts?.Dispose();
             _cts = null;
             _updateTimer?.Stop();
