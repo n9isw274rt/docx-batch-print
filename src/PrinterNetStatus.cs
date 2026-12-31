@@ -725,7 +725,7 @@ public static class PrinterStatusComposer
 
         var supplies = BuildSupplies(snmp);
         var trays = BuildTrays(snmp);
-        var alerts = BuildAlerts(ipp, snmp);
+        var alerts = BuildAlerts(ipp, snmp, pjl);
         var critical = alerts.Issues.FirstOrDefault(i => i.Critical);
         var warnings = alerts.Issues.Where(i => !i.Critical).ToList();
         var ippState = ipp?.State ?? 0;
@@ -859,6 +859,8 @@ public static class PrinterStatusComposer
     /// 阻断项：离线、后台错误/暂停、严重硬件告警（卡纸/开门/出纸满等）、IPP 停止或不收新作业、
     /// 无 IPP 时 PJL 面板报错、所有主纸盒都空。耗材余量 0%/耗尽（含碳粉）只是提醒，不单独判不可打印：
     /// 实测 HP M128fn 碳粉 0%/toner-low-warning 仍能打印，兼容耗材或寿命计数也可能是误报。
+    /// 无 IPP 时 PJL 面板的纯耗材提示（ShortLabel 归为“缺粉”，如“墨粉不足/TONER LOW”）同样只作提醒，
+    /// 对应提醒由 BuildAlerts 写入 warnings 并保留到 ReadinessTip；离线/卡纸/门开/错误/纸路异常/缺纸仍阻断。
     /// </summary>
     private static (string Text, string Tip, int Level) ComputeReadiness(
         string backend, PjlStatus? pjl, IppStatusInfo? ipp, SnmpStatusInfo? snmp, Issue? critical, List<Issue> warnings, string shortText)
@@ -875,7 +877,7 @@ public static class PrinterStatusComposer
         {
             var panel = PjlStatusParser.ShortLabel(pjl);
             if (pjl.Online == false || panel is "离线") blockers.Add("离线");
-            else if (panel is not ("就绪" or "在线" or "正在打印" or "处理中" or "预热"))
+            else if (panel is not ("就绪" or "在线" or "正在打印" or "处理中" or "预热" or "缺粉"))
                 blockers.Add($"设备面板：{panel}");
         }
         if (blockers.Count > 0) return ("● 不可打印", "不可打印：" + string.Join("；", blockers) + "。", 2);
@@ -999,7 +1001,7 @@ public static class PrinterStatusComposer
 
     private sealed record Issue(string Short, string Text, string Description, bool Critical);
 
-    private static (string Text, string Tip, int Level, List<Issue> Issues) BuildAlerts(IppStatusInfo? ipp, SnmpStatusInfo? snmp)
+    private static (string Text, string Tip, int Level, List<Issue> Issues) BuildAlerts(IppStatusInfo? ipp, SnmpStatusInfo? snmp, PjlStatus? pjl)
     {
         var issues = new List<Issue>();
         if (snmp is not null)
@@ -1038,6 +1040,14 @@ public static class PrinterStatusComposer
                 var supplyText = display == "碳粉" ? "碳粉已用尽（仍可试打）" : $"{display}为 0%（仍可试打）";
                 issues.Add(new Issue(display == "碳粉" ? "缺粉" : "耗材尽", supplyText, emptySupply.Name, false));
             }
+        }
+        // 无 IPP 时，PJL 面板的纯耗材提示（“缺粉”，含“墨粉不足/TONER LOW”等）只作提醒，不阻断。
+        // 面板文字分不清“余量低/已用尽”，但按现行规则两者都只是提醒；若 SNMP 已给出耗材提醒则不重复。
+        if (ipp is null && pjl is not null && PjlStatusParser.ShortLabel(pjl) is "缺粉"
+            && !issues.Any(i => i.Text.Contains("碳粉", StringComparison.OrdinalIgnoreCase) || i.Text.Contains("耗材", StringComparison.OrdinalIgnoreCase)))
+        {
+            var panel = string.IsNullOrWhiteSpace(pjl.Display) ? "PJL 面板提示耗材不足" : pjl.Display;
+            issues.Add(new Issue("缺粉", "耗材不足（仍可试打）", panel, false));
         }
         if (issues.Count == 0)
         {

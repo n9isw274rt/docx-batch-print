@@ -37,8 +37,10 @@ public sealed record ExternalToolStatus(
 
 /// <summary>
 /// 外部程序/COM 后端的解析与自动检测。所有检测只读注册表/文件系统，不启动 WPS、Word 或其他程序。
-/// 自动策略：留空优先 WPS（KWPS.Application / KET.Application），未注册时回退 Microsoft Office
-/// （Word.Application / Excel.Application）。用户可在设置 → 外部工具中覆盖 ProgID / 进程名 / PDF 路径。
+/// 自动策略：Word 按 .docx 的 Windows 默认打开程序映射 WPS/Word，判断不出才 WPS→Word；
+/// 表格保留已验证的 WPS（KET.Application）优先，未注册才按 .xlsx 默认关联回退 Excel；
+/// PDF 依次从 .pdf 默认程序、类关联、App Paths、卸载信息与常见安装目录找 PDFXEdit.exe。
+/// 用户可在设置 → 外部工具中覆盖 ProgID / 进程名 / PDF 路径。
 /// </summary>
 public static class ExternalTools
 {

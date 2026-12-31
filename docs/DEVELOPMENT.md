@@ -2,6 +2,39 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 内部一致性修复与界面微调（未发版，2026-12-31 第二轮）
+
+### 1. 队列等待取消语义
+
+- 新增 `QueueDrain`（`src/QueueDrain.cs`）：返回 `Drained` / `TimedOut` / `Cancelled` 三态，代替原来“取消也返回 true”的布尔值。`PrintEngine.WaitDrain` 仅作为薄包装；双文件/模板路径、部分失败路径在判断是否追加“队列未清空”时只认 `TimedOut`。
+- 日常 Word、PDF、Excel 的全部份数已送出后，在最终等队列时点停止：以前 `WaitDrain` 立即返回 true，任务被记为无告警 `Done`，主窗口随后自动清空列表；现在取消返回 `Cancelled`，任务为 `Done` 带警告“已送出，但已按「停止」取消等待，未确认本机队列清空（请核对打印队列）”，不满足自动清空条件（`_runHadWarnings` 置位）。部分份数已送出的取消仍按失败并写已送份数。
+- `tests/DocxPrint.Tests/QueueDrainTests.cs` 覆盖：取消不查队列、看到作业后清空可早于宽限、空队列宽限为 0、无剩余时间超时、等待中被取消返回 `Cancelled`、最终警告文案区分取消/超时。
+
+### 2. PJL 无 IPP 时的耗材误阻断
+
+- `PrinterNetStatus.ComputeReadiness` 在没有 IPP 时不再把 PJL 面板的“缺粉”列为阻断项；`BuildAlerts` 在没有 IPP 且 PJL 标签为“缺粉”时补一条非阻断提醒“耗材不足（仍可试打）”，已有 SNMP 耗材提醒时不重复；`ShortText`/耗材显示等级不变。
+- 边界：PJL 仍阻断离线、卡纸、门盖、纸路异常、错误和缺纸（PJL 分不清单盒空还是主纸盒全空，保守保持阻断）；`ONLINE` 未确认时仍是“未知”；有 IPP 时规则不变；SNMP 卡纸/后台错误仍优先阻断。新增用例见 `PrinterNetStatusTests`（PJL 耗材可打印带提醒、未确认在线仍未知、面板故障仍阻断、离线/缺纸仍阻断、IPP 与 SNMP 组合）与 `PrinterStatusTests`。
+
+### 3. 更新与状态并发边界
+
+- `MainForm.CheckForUpdatesAsync` / `DownloadUpdateAsync` 去掉 `ConfigureAwait(false)`：所有 `_cfg`/`_pendingUpdate`/`_pendingZip` 修改和 `PersistConfig` 都回 UI 线程；更新检查/下载的等待仍在后台 I/O 完成，不会阻塞界面。
+- `AppSettings.Save` 改用“进程/调用唯一的同目录临时文件 + `File.Move(overwrite:true)` 原子替换 + 对短暂 IOException/UnauthorizedAccess 重试 3 次（40/80/120ms）”。不用 `File.Replace`（并发测试发现会残留 `~RF*.TMP`），不再共用固定 `.tmp`。失败写入 `AppSettings.LastSaveError`，`MainForm.PersistConfig` 首次/变化时在日志记 `[警告] 设置保存失败…`，同一错误不刷屏。`AppSettingsTests.WriteTextAtomic_ConcurrentWriters_LeaveCompleteJsonAndNoTempFiles` 用 32 个并发写入校验最终 JSON 完整且无临时残留（连续 8 次压力运行通过）。
+- `_statusTimer` 与 `RefreshSelectedStatusAsync` 的早退条件改为 `_running || _batchRunning`：成套批次项间、等待决定时都不探测；各批次终态清 `_batchRunning` 后刷新一次（含双文件多对批量之前在 finally 漏刷新的一处）。`UpdateForm` 新增可选 `printingNow` 回调与 400ms 计时器：打印中打开的弹窗在批次结束后自动启用安装按钮并恢复提示，无需关掉重开；不改变安装前复核和用户确认。
+
+### 4. 界面微调（保持最小 880×520 与 150% 可用）
+
+- 主窗口右栏：`清空列表` 与 `清空打印队列` 固定为 `Sc(36)` 高、等高相邻（清空队列位于清空列表正下方）；移除「规则预览…」「日志目录」「打印机详情」三个右栏按钮。右栏最终为：开始打印/停止 → 添加文件/清空列表/清空打印队列 → 弹性空白 → 关于/设置。
+- `规则预览…` 改为提示行右侧的 `LinkLabel`「说明」（`_lnkPreview`，第 4 列，始终靠右）：非成套模式显示，列表非空且未打印时可用；成套模式隐藏。右键菜单项改为「说明（规则与页数）(&H)…」，`ContextMenuStrip.Opening` 改为按 `"说明"` 前缀联动；空列表/失败提示标题同步为「说明」。
+- 设置：`SettingsForm` 构造新增可选回调 `openLogDirectory`、`openPrinterDetails`、`printerDetailsAvailable`（老的无参探测/测试兼容）。「打印与队列」第一个 Tab 的「工具」行并排「外部工具…」「打印机详情…」；「日志 · 更新 · 配置」Tab 增加「日志目录 → 打开日志目录…」；左下角链接改为「打开配置目录」。`MainForm.OpenSettings` 传入回调与当前快照可用性；`ShowDeviceDetails(Form? owner)` 以设置窗为 owner 打开详情，不再从主窗右栏直接开。
+- 顺带复核子窗口时发现「外部工具」窗口的 Word 提示因上一轮自动探测文案变长，在 100% 缩放下被裁掉底部；已把 Word/表格的提示压缩为 2–3 行并重新截图核对 100%/150%，不再截断。
+- 验证：`out/UiTweakProbe`（临时工程）在隔离构建的当前代码上全部 PASS：右栏按钮等高相邻、说明不在右栏且列表有文件时启用、主窗 100% 最小 880×520 与 150% 最小 1320×780 无重叠/溢出；设置 3 个 Tab 在 100%/150% 均可显示按钮并触发回调；更新弹窗打印结束自动启用与提示刷新。截图在 `out/ui-tweak/`；本轮同步更新 README/AGENTS/截图（设置页使用新截图）。
+
+### 5. 发布脚本收紧与测试
+
+- `mirror-gitee.ps1`：`Invoke-Gitee` 失败只报 curl 退出码，不再拼接含 token 的 URL；统一 `Protect-Secret` 与 trap 脱敏，输出经过脱敏；`release.ps1` 通过环境变量 `GITEE_TOKEN` 传给镜像脚本并在 finally 恢复，不再把 token 放子进程 argv（直接调用 `-Token` 仍兼容）。本机 curl 参数中仍可能短暂出现 token，属已知残留。
+- `release.ps1`：完整模式预检 `curl -I` 加 `-f`；`digest` 严格匹配 `sha256:<64 hex>`，完整模式为空/无效即失败；light 模式（含显式 `-Version`）只能递增第四位版本；完整模式升级验证结果写回前校验 `result.sha256` 与资产 digest 一致，文案改为“与 GitHub Release 资产 digest 一致”。`verify-upgrade.ps1`：上一版下载写 `.part`、加 `-f`、失败清理，`ExpectedSha256` 为空时明确提示跳过且不作一致性声明；上一版 exe 仍只校验存在/大小，未核哈希。
+- 当前验证：隔离副本执行 `tools\check.ps1` 通过（Release 0 警告、448 项测试通过、格式通过）；脚本 AST 解析和只读脱敏/版本守卫自测通过；`out/UiTweakProbe` 全部通过。默认路径的最终 `tools\check.ps1` 需等用户关闭正在运行的旧构建后再复跑，打包另记。
+
 ## 技术债、卡顿与跨环境适配治理（未发版，2026-12-31 补充）
 
 ### 1. 卡顿定位与已落地优化

@@ -65,6 +65,14 @@ public class PrinterStatusTests
         Assert.Equal("请更换硒鼓", PjlStatusParser.ShortLabel(new PjlStatus(true, "请更换硒鼓", "", null)));
     }
 
+    [Theory]
+    [InlineData("TONER LOW", "缺粉")]
+    [InlineData("碳粉不足 卡纸", "卡纸")]
+    public void PjlShortLabel_KeepsTonerClassificationAndFaultPrecedence(string display, string expected)
+    {
+        Assert.Equal(expected, PjlStatusParser.ShortLabel(new PjlStatus(true, display, "1", null)));
+    }
+
     [Fact]
     public void SpoolerStatusText_PrioritizesProblemFlags()
     {

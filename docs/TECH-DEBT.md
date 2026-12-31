@@ -78,6 +78,7 @@
 - 纯计划（`PrintPlanBuilder`/`CoverSequenceParser`/`PrintPlan`）有单测；但真实执行仍与 Windows/Office/打印机强耦合，测试项目没有假 COM/假队列的编排测试。
 - 不少行为是现场踩出来的：WPS `PrintOut` 的 `Pages` 参数无效、WPS 表格 `Copies=2` 只出一份、PDF 工具参数含空格会被二次转义、`WaitDrain` 在取消时返回 true 等。这些不是垃圾代码，是必要领域知识。
 - 2026-12-31：已收紧实例所有权（仅本次新建且无用户文档时才隐藏/关告警/强杀/Quit；复用实例保留可见性并恢复原 `ActivePrinter`；Excel 同样处理）、PDF 无间隔多份打印按 30000 字符分批。启动/收尾 COM 调用仍不在看门狗内，中间 RCW 仍未逐层释放，`dynamic` COM 结构未改；真实回归用一个 Word + 一个 xlsx + 一个 PDF 的 `--selftest` 到 priPrinter 3/3 通过，复用已有 WPS/Excel 实例的原打印机恢复与弹窗超时仍未做真实交互测试。
+- 2026-12-31 第二轮：新增 `QueueDrain` 三态并把全部 `WaitDrain` 调用方改为不把取消当清空；日常 Word/PDF/Excel 在全部份数送出后最终等队列时取消只报 `Done` 带警告，不再无告警成功/自动清空。仍缺执行层注入测试与假 Spooler；PDF 超时/非零退出与 Word/WPS 提交后异常仍会重试同一批，存在“可能已入队后再重打”的风险，待真实场景验证/确认策略。
 
 **什么时候值得动**：要改送印/队列/超时/取消/看门狗，或一次回归代价明显上升时。不要为了“单测覆盖率”把 COM 全 mock 一遍。
 
@@ -92,6 +93,7 @@
 - `MainForm.DownloadUpdateAsync` 负责后台下载、状态显示、落盘到 `_pendingZip`、校验、清理临时目录；`UpdateForm.InstallAsync` 在“稍后/首次安装”时还会再下载/校验/解压/启动更新器，并额外处理预下载包的同源复验。
 - 两处都手工拼 `UsedGitee → SHA256SUMS` 来源、取消/超时、失败提示和清理。无签名时代码依赖 `UpdateVerification` 的 `Ok/Status/Message` 失败关闭；预下载包安装前还会用同源清单再验一次。
 - 相关状态还横跨 `UpdateService`、`UpdateInstaller`、`MainForm`、`UpdateForm`，并且有“Gitee 校验失败不自动回退 GitHub”的已知边界。
+- 2026-12-31 第二轮：`MainForm` 的检查/下载续体已回 UI 线程，`UpdateForm` 新增打印结束后自动恢复可安装的计时器；下载/校验/安装前复验仍分散在两处，协调器抽取未做。
 
 **什么时候值得动**：改校验/签名/下载回退策略，或再遇到更新失败不可复现时。现在功能稳定，暂不必为了少几十行先动安全路径。
 
@@ -131,7 +133,7 @@
 
 **现状**：静态扫描约有 63 处空 `catch {}`、41 处宽泛 `catch (Exception)`（数字随重构会变）。很多是 COM 释放、临时文件清理的 best-effort，删掉反而会制造噪声/崩溃；但核心路径也有静默：
 
-- `AppSettings.Save()` 吞掉写入失败，界面不知道设置没保存；
+- `AppSettings.Save()` 原来吞掉写入失败；2026-12-31 第二轮已改为唯一临时文件 + 原子替换 + 重试，并把 `LastSaveError` 记入日志（不再无声），但仍是 best-effort 保存；
 - `AppSettings.ReadSnapshot()` 读损坏/无权限时等同默认值，诊断页看不出“读失败”；
 - `UpdateService` 的部分下载/检查只返回 `bool/null` 或简单消息，网络失败原因不细分。
 
@@ -148,6 +150,7 @@
 - 成套工作台沿用并扩展了临时冒烟：`out/BatchSmoke`（真实目录自动清单/同类范围/套数/方案往返/100% 与 150% 生产与进度看板截图）、`out/BatchFlowSmoke`（priPrinter 两组全成功 + 缺失组失败后看板续打未开始组）、`out/WorkbenchFlowSmoke`（真实主窗体→模态工作台取消/开始链路、模式3 主窗口拖入 3 文件夹）；同样只在 `out/`，未纳入受控测试。
 - UI 的私有方法和真实按钮事件很难直接单测；`ShowDialog`/MessageBox 在离屏也不便自动化。
 - 2026-12-31 新增 `out/CompatProbe`（Windows 默认文件关联/PDF 探测、17 组工作台打开与勾选耗时、表操作分段计时）、`out/UiFormsProbe`（8 个子窗体 100%→150% 截图/尺寸）和 `out/print-regression`（`--selftest` 三格式真实打印样本目录）；这些仍是 `out/` 临时工程。受控测试已增补 `UiPerformanceTests`、`ExternalToolsDetectionTests`、`PdfCopyBatchTests`、`UiFormFitTests`，但默认程序探测与真实打印路径仍依赖机器环境。
+- 2026-12-31 第二轮新增 `out/UiTweakProbe`（主窗 100%/150% 最小布局、设置 3 页按钮/回调、更新弹窗打印结束恢复；全部 PASS）与 `QueueDrainTests`、PJL 耗材/故障用例、`AppSettingsTests` 并发写入用例；测试总数为 448。`MainForm`/`SettingsForm`/`UpdateForm` 的窗体行为仍主要靠临时探针与截图，真实拖放/升级/打印只靠人工。
 
 **什么时候值得动**：某类冒烟第二次抓到回归，或换机器时发现证据无法复现。不要把所有临时探针都当产品代码入库。
 
@@ -164,6 +167,8 @@
 ## TD-10：发布信任根仍依赖同一渠道
 
 **现状**：exe 未做 Authenticode 签名；`SHA256SUMS.txt` 与安装包来自同一发布渠道，更新默认还走 Gitee 镜像。`VerifyAsync` 已失败关闭且预下载包安装前复验同源清单；攻击者若控制发布账号/镜像，仍可同时替换清单和包。Actions 已固定 commit SHA，CI/发布已跑同一检查，降低了流水线意外但不等于代码签名。
+
+2026-12-31 第二轮已收紧发布脚本：token 不再打印或经子 pwsh 参数传递、curl 预检/下载失败即失败、完整模式缺有效资产 digest 直接失败且结果哈希必须与 digest 一致；镜像脚本本机 curl 参数仍可能短暂含 token。这些是发布卫生，不改变上述信任根结论。上一版 exe 下载仍只核存在/大小，安装后新包自身立即退出不回滚，仍是未修项。
 
 **为什么先记着**：修复要证书/离线私钥/公钥固定与密钥轮换流程，属于外部依赖和发布制度，不是纯代码重构。当前用户量/分发范围下可接受风险，扩大分发前优先处理。
 

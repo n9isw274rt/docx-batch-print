@@ -20,6 +20,19 @@ if (-not $WorkDir) { $WorkDir = Join-Path $root "out\gitee-mirror\$Tag" }
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 if (-not $Token -and $TokenFile) { $Token = (Get-Content -LiteralPath $TokenFile -Raw -Encoding UTF8).Trim() }
 if (-not $Token) { throw '缺少 Gitee token：请设置 GITEE_TOKEN，或传 -TokenFile（不要把 token 提交到仓库）' }
+# 统一脱敏：任何向外抛出的异常消息都不保留 token（也不保留带 access_token 的 URL）。
+function Protect-Secret([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    $clean = $Text
+    foreach ($secret in @($script:Token, $script:ghToken)) {
+        if ($secret) { $clean = $clean.Replace([string]$secret, '***') }
+    }
+    return $clean
+}
+trap {
+    $safeMessage = Protect-Secret $_.Exception.Message
+    throw $safeMessage
+}
 if (-not $NotesFile) {
     $candidate = Join-Path $root "docs\release-notes\$Tag.md"
     if (Test-Path -LiteralPath $candidate) { $NotesFile = $candidate }
@@ -29,9 +42,13 @@ $utf8 = New-Object System.Text.UTF8Encoding($false)
 function Read-JsonFile([string]$path) { Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json }
 function Invoke-Gitee([string]$method, [string]$url, [string[]]$formArgs, [string]$outFile) {
     $curlArgs = @('-sS', '--max-time', '90', '-X', $method, $url) + $formArgs + @('-o', $outFile, '-w', '%{http_code}')
-    $code = & curl.exe @curlArgs
-    if ($LASTEXITCODE -ne 0) { throw "Gitee API 请求失败（curl $LASTEXITCODE）：$url" }
-    return [int]$code
+    # curl 的 stderr 可能回显 URL/参数（含 token），必须捕获后丢弃，只保留退出码与 HTTP 状态码。
+    $raw = @(& curl.exe @curlArgs 2>&1)
+    $curlExit = $LASTEXITCODE
+    if ($curlExit -ne 0) { throw "Gitee API 请求失败（curl 退出码 $curlExit）。" }
+    $httpText = if ($raw.Count -gt 0) { ([string]$raw[-1]).Trim() } else { '' }
+    if ($httpText -notmatch '^\d{3}$') { throw 'Gitee API 请求未返回有效 HTTP 状态码。' }
+    return [int]$httpText
 }
 
 # 1) 读取 GitHub Release，拿到资产清单（大小用于校验）
@@ -61,7 +78,7 @@ foreach ($a in $assets) {
     }
     if (-not $ghToken) { $ghToken = (& gh auth token).Trim(); if (-not $ghToken) { throw 'gh auth token 不可用' } }
     & curl.exe -sS -L --max-time 300 -H "Authorization: Bearer $ghToken" -H 'Accept: application/octet-stream' `
-        -o $dest "https://api.github.com/repos/$GitHubOwner/$GitHubRepo/releases/assets/$($a.id)"
+        -o $dest "https://api.github.com/repos/$GitHubOwner/$GitHubRepo/releases/assets/$($a.id)" 2>$null
     if ($LASTEXITCODE -ne 0) { throw "下载 GitHub 资产失败：$($a.name)" }
     if ((Get-Item -LiteralPath $dest).Length -ne [int64]$a.size) { throw "GitHub 资产大小不符：$($a.name)" }
 }
@@ -125,7 +142,7 @@ foreach ($a in $assets) {
         '-F', "access_token=$Token", '-F', "file=@$path"
     ) $upFile
     if ($code -ne 201 -and $code -ne 200) { throw "上传 Gitee 资产失败：$($a.name) HTTP $code" }
-    Write-Host "uploaded: $($a.name)"
+    Write-Host (Protect-Secret "uploaded: $($a.name)")
 }
 
 # 5) 回读 Gitee Release（列表接口；按 id 取单条在 Gitee 上不可用），逐个资产下载并核对 SHA256
@@ -145,5 +162,5 @@ foreach ($a in $assets) {
     if ($h -ne $local) { throw "Gitee 资产哈希不一致：$($a.name)" }
     Remove-Item -LiteralPath $tmp -Force
 }
-Write-Host "Gitee mirror ready: $($final.name) ($Tag)"
-Write-Host "  $((($final.assets) | Where-Object { $_.name -match '\.(exe|zip)$|SHA256SUMS' } | ForEach-Object { $_.browser_download_url }) -join "`n  ")"
+Write-Host (Protect-Secret "Gitee mirror ready: $($final.name) ($Tag)")
+Write-Host (Protect-Secret "  $((($final.assets) | Where-Object { $_.name -match '\.(exe|zip)$|SHA256SUMS' } | ForEach-Object { $_.browser_download_url }) -join "`n  ")")

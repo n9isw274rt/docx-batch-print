@@ -22,7 +22,8 @@ public sealed class SettingsForm : Form
     private readonly string _profilePrinter;
     private bool _syncingTuning;
 
-    public SettingsForm(AppSettings cfg, string? activePrinterName = null)
+    public SettingsForm(AppSettings cfg, string? activePrinterName = null,
+        Action? openLogDirectory = null, Action<Form>? openPrinterDetails = null, bool printerDetailsAvailable = false)
     {
         _sequenceTemplates = CloneTemplates(cfg.CoverSequenceTemplates);
         _externalTools = ExternalToolSettings.From(cfg);
@@ -110,6 +111,37 @@ public sealed class SettingsForm : Form
             AccessibleName = "配置外部工具",
         };
         externalToolsButton.Click += (_, _) => EditExternalTools();
+        var logDirButton = new Button
+        {
+            Text = "打开日志目录…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(0, 2, 0, 2),
+            Enabled = openLogDirectory is not null,
+            AccessibleName = "打开日志目录",
+        };
+        logDirButton.Click += (_, _) => openLogDirectory?.Invoke();
+        var canShowPrinterDetails = openPrinterDetails is not null && printerDetailsAvailable;
+        var printerDetailsButton = new Button
+        {
+            Text = "打印机详情…",
+            AutoSize = true,
+            Padding = new Padding(8, 2, 8, 2),
+            Margin = new Padding(8, 2, 0, 2),
+            Enabled = canShowPrinterDetails,
+            AccessibleName = "查看打印机详情",
+        };
+        printerDetailsButton.Click += (_, _) => openPrinterDetails?.Invoke(this);
+        var toolFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(0),
+        };
+        toolFlow.Controls.Add(externalToolsButton);
+        toolFlow.Controls.Add(printerDetailsButton);
         var exportSettingsButton = new Button
         {
             Text = "导出全部设置…",
@@ -178,14 +210,18 @@ public sealed class SettingsForm : Form
                 "默认开启：每步送印后先等本机队列清空，再叠加上面的间隔；关闭仅供调试（会连续送印，可能再次堆积真机队列）。同一文档与两个文件通用。"),
             ("顺序模板", sequenceButton,
                 "管理「封面/内容分打」的可选输出顺序（同一文档或两个文件通用）；例如 皮皮皮内皮皮内皮内 = 6 皮 3 内（3-2-1）。同一文档时皮=第 1 页、内=第 2 页起；两个文件时皮=封皮文件、内=内容文件。新建、编辑、删除、实时预览都在模板对话框里；不选模板时仍用默认规则。"),
-            ("外部工具", externalToolsButton,
-                "自动检测并覆盖 Word / 表格的 COM ProgID、进程名，以及 PDF-XChange Editor 路径；点按钮打开检测与编辑对话框，里面的修改需回本页点「确定」才保存。"),
+            ("工具", toolFlow,
+                canShowPrinterDetails
+                    ? "外部工具… 自动检测并覆盖 Word / 表格 COM 与 PDF-XChange 路径；打印机详情… 只读查看当前打印机的状态、耗材/纸盒、驱动/端口与网络诊断；都不打印、不清队列、不改设置。"
+                    : "外部工具… 自动检测并覆盖 Word / 表格 COM 与 PDF-XChange 路径；打印机详情… 当前没有打印机状态快照，请关闭设置、等状态刷新完成后再打开。"),
         });
 
         var logConfigGroup = Group("日志与配置", new (string Label, Control Control, string Hint)[]
         {
             ("日志保留（天）", _logDays,
                 "0 表示永不清理；启动和保存设置时会清理过期日志。默认 30 天。"),
+            ("日志目录", logDirButton,
+                "打开当前日志文件所在目录（%LOCALAPPDATA%\\DocxPrint\\logs）；不会清理或修改日志。"),
             ("配置导入导出", transferFlow,
                 "导出包含全部设置，并带上本页尚未保存的修改；导入会先校验 JSON、备份当前 settings.json，再原子替换为新设置，需重启程序后生效。"),
             ("", new Label
@@ -193,7 +229,7 @@ public sealed class SettingsForm : Form
                 AutoSize = true,
                 MaximumSize = new Size(480, 0),
                 ForeColor = SystemColors.GrayText,
-                Text = $"配置与日志保存在 {AppSettings.DataDir}；可用左下角链接打开。",
+                Text = $"数据目录：{AppSettings.DataDir}（可用左下角链接打开）",
                 Margin = new Padding(0, 0, 0, 6),
             }, ""),
         });
@@ -292,7 +328,7 @@ public sealed class SettingsForm : Form
 
         var dataLink = new LinkLabel
         {
-            Text = "打开配置与日志目录",
+            Text = "打开配置目录",
             AutoSize = true,
             Anchor = AnchorStyles.Left,
             Margin = new Padding(2, 8, 12, 0),

@@ -379,6 +379,113 @@ public class PrinterNetStatusTests
         Assert.Contains("卡纸", s.ReadinessTip);
     }
 
+    [Theory]
+    [InlineData("TONER LOW")]
+    [InlineData("墨粉不足")]
+    [InlineData("碳粉不足")]
+    public void Compose_PjlOnlyTonerPrompt_IsPrintableWithWarning(string display)
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(true, display, "10001", null), null, null);
+
+        Assert.Equal("缺粉", s.ShortText);
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("耗材不足（仍可试打）", s.AlertsText);
+        Assert.Equal(2, s.AlertLevel);
+        Assert.Contains("【提醒】耗材不足（仍可试打）", s.AlertsTip);
+        Assert.Contains(display, s.AlertsTip);
+        Assert.DoesNotContain("【严重】", s.AlertsTip);
+        Assert.Contains("当前可打印", s.ReadinessTip);
+        Assert.Contains("耗材不足（仍可试打）", s.ReadinessTip);
+        Assert.DoesNotContain("不可打印", s.ReadinessTip);
+        Assert.Contains("PJL：缺粉", s.Tooltip);
+    }
+
+    [Fact]
+    public void Compose_PjlTonerPromptWithoutConfirmedOnline_RemainsUnknown()
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(null, "TONER LOW", "", null), null, null);
+
+        Assert.Equal("● 未知", s.ReadinessText);
+        Assert.Equal(0, s.ReadinessLevel);
+        Assert.Contains("无法确认", s.ReadinessTip);
+        Assert.Equal("耗材不足（仍可试打）", s.AlertsText);
+        Assert.Equal(2, s.AlertLevel);
+    }
+
+    [Theory]
+    [InlineData("卡纸", "卡纸")]
+    [InlineData("Paper Jam", "卡纸")]
+    [InlineData("门盖打开", "门开")]
+    [InlineData("Door Open", "门开")]
+    [InlineData("错误", "错误")]
+    [InlineData("Paper Problem", "纸路异常")]
+    public void Compose_PjlOnlyPanelFault_RemainsCannotPrint(string display, string expectedShort)
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(true, display, "10001", null), null, null);
+
+        Assert.Equal(expectedShort, s.ShortText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Contains($"设备面板：{expectedShort}", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_PjlOffline_IsCannotPrint()
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(false, "就绪", "10002", null), null, null);
+
+        Assert.Equal("离线", s.ShortText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Contains("离线", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_PjlOnlyOutOfPaper_RemainsBlocker()
+    {
+        // 面板“缺纸”分不清单盒空还是主纸盒全空，保持既有阻断行为，不贸然放行。
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(true, "纸盒 1 缺纸", "10001", null), null, null);
+
+        Assert.Equal("缺纸", s.ShortText);
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Contains("设备面板：缺纸", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_IppPresentWithPjlTonerPrompt_DoesNotChangeIppRules()
+    {
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(true, "TONER LOW", "10001", null), Ipp(3), null);
+
+        Assert.Equal("● 可打印", s.ReadinessText);
+        Assert.Equal(1, s.ReadinessLevel);
+        Assert.Equal("无", s.AlertsText);
+        Assert.Equal(0, s.AlertLevel);
+        Assert.Equal("当前可打印。", s.ReadinessTip);
+    }
+
+    [Fact]
+    public void Compose_PjlTonerPromptWithSnmpJam_StillCannotPrint()
+    {
+        var jam = new SnmpAlert(3, 13, 1, 8, "Paper jam in the media path.");
+        var snmp = new SnmpStatusInfo(new[] { Toner }, new[] { Trays[0] }, new[] { jam }, "M", "", 10);
+        var s = PrinterStatusComposer.Compose("HP LaserJet", "就绪", false, false, true,
+            new PjlStatus(true, "TONER LOW", "10001", null), null, snmp);
+
+        Assert.Equal("● 不可打印", s.ReadinessText);
+        Assert.Equal(2, s.ReadinessLevel);
+        Assert.Contains("卡纸", s.ReadinessTip);
+        Assert.Equal("纸路卡纸；耗材不足（仍可试打）", s.AlertsText);
+        Assert.Equal(3, s.AlertLevel);
+    }
+
     [Fact]
     public void Compose_OnlySnmpWithoutIppOrPjl_RemainsUnknown()
     {

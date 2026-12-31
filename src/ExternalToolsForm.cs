@@ -168,7 +168,7 @@ public sealed class ExternalToolsForm : Form
         grid.Controls.Add(_wordProcess, 1, 1);
         grid.Controls.Add(_wordStatus, 0, 2);
         grid.SetColumnSpan(_wordStatus, 2);
-        grid.Controls.Add(FieldHint("留空=自动：按 .docx 的 Windows 默认打开程序匹配 KWPS.Application（WPS 文字）或 Word.Application（Microsoft Word），无法判断时优先 WPS。进程名自动为 wps / WINWORD。"), 0, 3);
+        grid.Controls.Add(FieldHint("留空=自动：按 .docx 默认打开程序匹配 WPS/Word（COM 需已注册），判断不出才 WPS→Word。"), 0, 3);
         grid.SetColumnSpan(grid.GetControlFromPosition(0, 3)!, 2);
         group.Controls.Add(grid);
         return group;
@@ -184,7 +184,7 @@ public sealed class ExternalToolsForm : Form
         grid.Controls.Add(_sheetProcess, 1, 1);
         grid.Controls.Add(_sheetStatus, 0, 2);
         grid.SetColumnSpan(_sheetStatus, 2);
-        grid.Controls.Add(FieldHint("留空=自动：优先 KET.Application（WPS 表格）；未注册时才按 .xlsx 默认关联/已注册项回退 Excel.Application（Microsoft Excel 后端未实测；别名按 on 处理）。"), 0, 3);
+        grid.Controls.Add(FieldHint("留空=自动：优先已注册的 WPS 表格；未注册时回退 Excel（后端未实测）。"), 0, 3);
         grid.SetColumnSpan(grid.GetControlFromPosition(0, 3)!, 2);
         group.Controls.Add(grid);
         return group;

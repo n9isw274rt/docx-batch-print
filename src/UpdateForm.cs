@@ -11,7 +11,8 @@ public sealed class UpdateForm : Form
     private readonly UpdateInfo _info;
     private string? _preDownloadedPath;
     private readonly bool _preDownloadedFromGitee;
-    private readonly bool _printing;
+    private bool _printing;
+    private System.Windows.Forms.Timer? _printWatch;
     private readonly Panel _barHost;
     private readonly ProgressBar _bar;
     private readonly Label _status;
@@ -28,7 +29,7 @@ public sealed class UpdateForm : Form
     public bool Applied => _applied;
 
     public UpdateForm(UpdateInfo info, string? preDownloadedPath = null, bool printing = false,
-        bool preDownloadedFromGitee = false)
+        bool preDownloadedFromGitee = false, Func<bool>? printingNow = null)
     {
         _info = info;
         _printing = printing;
@@ -206,17 +207,23 @@ public sealed class UpdateForm : Form
         AcceptButton = _btnInstall;
         CancelButton = _btnLater;
 
-        if (_info.AssetUrl is null)
-            SetStatus("该版本没有可自动安装的更新包，请打开「打开发布页」手动下载。", SystemColors.GrayText);
-        else if (_printing)
-            SetStatus(_hasPreDownloaded
-                ? "当前正在打印，本批结束后才能更新（安装包已下载并校验）。"
-                : "当前正在打印，本批结束后才能更新；可以先查看更新说明。", Color.FromArgb(180, 95, 0));
-        else if (_hasPreDownloaded)
-            SetStatus("更新包已下载并校验，点击「立即更新并重启」完成安装。", SystemColors.GrayText);
-        else
-            SetStatus("点击「立即更新并重启」开始下载" +
-                      (sizeText.Length > 0 ? $"（约 {sizeText}）" : string.Empty) + "。", SystemColors.GrayText);
+        ApplyIdleStatus(sizeText);
+
+        // 打印中打开时可以看说明；批次结束后无需关掉重开弹窗，按钮和提示自动恢复可安装。
+        if (_printing && printingNow is not null)
+        {
+            _printWatch = new System.Windows.Forms.Timer { Interval = 400 };
+            _printWatch.Tick += (_, _) =>
+            {
+                if (_installing || printingNow()) return;
+                _printWatch?.Stop();
+                _printing = false;
+                if (IsDisposed) return;
+                _btnInstall.Enabled = _info.AssetUrl is not null;
+                ApplyIdleStatus(sizeText);
+            };
+            _printWatch.Start();
+        }
 
         FormClosing += (_, _) =>
         {
@@ -232,6 +239,21 @@ public sealed class UpdateForm : Form
     {
         _status.ForeColor = color;
         _status.Text = text;
+    }
+
+    private void ApplyIdleStatus(string sizeText)
+    {
+        if (_info.AssetUrl is null)
+            SetStatus("该版本没有可自动安装的更新包，请打开「打开发布页」手动下载。", SystemColors.GrayText);
+        else if (_printing)
+            SetStatus(_hasPreDownloaded
+                ? "当前正在打印，本批结束后才能更新（安装包已下载并校验）。"
+                : "当前正在打印，本批结束后才能更新；可以先查看更新说明。", Color.FromArgb(180, 95, 0));
+        else if (_hasPreDownloaded)
+            SetStatus("更新包已下载并校验，点击「立即更新并重启」完成安装。", SystemColors.GrayText);
+        else
+            SetStatus("点击「立即更新并重启」开始下载" +
+                      (sizeText.Length > 0 ? $"（约 {sizeText}）" : string.Empty) + "。", SystemColors.GrayText);
     }
 
     private async Task InstallAsync()
@@ -398,6 +420,9 @@ public sealed class UpdateForm : Form
     {
         if (disposing)
         {
+            _printWatch?.Stop();
+            _printWatch?.Dispose();
+            _printWatch = null;
             try { _cts.Dispose(); } catch { }
         }
         base.Dispose(disposing);

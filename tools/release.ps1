@@ -79,6 +79,13 @@ try {
             'major' { [Version]::new($oldVer.Major + 1, 0, 0, 0) }
         }
     }
+    if ($Mode -eq 'light') {
+        $oldRevision = if ($oldVer.Revision -lt 0) { 0 } else { $oldVer.Revision }
+        $newRevision = if ($newVer.Revision -lt 0) { 0 } else { $newVer.Revision }
+        if ($newVer.Major -ne $oldVer.Major -or $newVer.Minor -ne $oldVer.Minor -or $newVer.Build -ne $oldVer.Build -or $newRevision -le $oldRevision) {
+            throw "轻量模式只升第四位版本（当前 $oldVerText，不能改为 $newVer）；新功能/界面变化请用 -Mode full。"
+        }
+    }
     if (-not (Test-VersionNewer $newVer $oldVer)) { throw "新版本 $newVer 必须高于当前 $oldVerText" }
     $newVerText = Format-VersionStr $newVer
     $tag = "v$newVerText"
@@ -163,7 +170,7 @@ $sectionBody
         if ($LASTEXITCODE -ne 0) { throw "gh 未登录：`n$($ghOk -join "`n")" }
         if ($Mode -eq 'full' -and -not $NoVerify) {
             $prevExeUrl = "$giteeReleases/download/$prevTag/DocxPrint-$prevTag-win-x64.exe"
-            & curl.exe -sS -I -L --max-time 20 -o NUL $prevExeUrl
+            & curl.exe -sS -f -I -L --max-time 20 -o NUL $prevExeUrl
             if ($LASTEXITCODE -ne 0) { throw "完整模式需要上一版（$prevTag）在 Gitee 镜像可下载以做实际升级验证；不可用则加 -NoVerify 或先用轻量模式。" }
         }
     }
@@ -217,15 +224,31 @@ $sectionBody
     if (-not $release) { throw "CI 成功但读取 GitHub Release $tag 失败。" }
     $exeAsset = @($release.assets | Where-Object { $_.name -match '\.exe$' } | Select-Object -First 1)[0]
     if (-not $exeAsset) { throw "Release $tag 里没有 exe 资产。" }
-    $sha256 = if ($exeAsset.digest) { ($exeAsset.digest -replace '^sha256:', '').ToUpperInvariant() } else { '' }
-    Write-Host "资产：$($exeAsset.name)  $($exeAsset.size) bytes  SHA256=$sha256" -ForegroundColor Green
+    $sha256 = ''
+    if ($exeAsset.digest) {
+        $digestMatch = [regex]::Match([string]$exeAsset.digest, '^(?i:sha256):([0-9A-Fa-f]{64})$')
+        if ($digestMatch.Success) { $sha256 = $digestMatch.Groups[1].Value.ToUpperInvariant() }
+    }
+    if ($Mode -eq 'full' -and -not $NoVerify -and -not $sha256) {
+        throw "GitHub Release 资产 $($exeAsset.name) 的 digest 为空或格式无效（应为 sha256:<64位十六进制>），完整模式不会跳过预期哈希校验；请重新获取/检查 GitHub Release 资产（gh release view $tag --repo $repo --json assets）后重跑。"
+    }
+    $shaDisplay = if ($sha256) { $sha256 } else { '未知（GitHub 资产未提供 digest）' }
+    Write-Host "资产：$($exeAsset.name)  $($exeAsset.size) bytes  SHA256=$shaDisplay" -ForegroundColor Green
 
     # ---------- Gitee 镜像 + GitHub Release 说明 ----------
     Write-Step '镜像到 Gitee（下载 + 校验 + 创建/更新 Release）'
+    $previousGiteeToken = $env:GITEE_TOKEN
     try {
-        & (Join-Path $PSScriptRoot 'mirror-gitee.ps1') -Tag $tag -Title $releaseTitle -Token $Token -NotesFile $notesPath
+        # token 只经环境变量传给 mirror-gitee.ps1，不进入命令行参数，避免子进程 argv 泄漏。
+        $env:GITEE_TOKEN = $Token
+        & (Join-Path $PSScriptRoot 'mirror-gitee.ps1') -Tag $tag -Title $releaseTitle -NotesFile $notesPath
     } catch {
-        throw "Gitee 镜像失败：$($_.Exception.Message)；GitHub Release 已存在，修好后可单独重跑 tools\mirror-gitee.ps1。"
+        $mirrorError = "$($_.Exception.Message)"
+        if ($Token) { $mirrorError = $mirrorError.Replace($Token, '***') }
+        throw "Gitee 镜像失败：$mirrorError；GitHub Release 已存在，修好后可单独重跑 tools\mirror-gitee.ps1。"
+    } finally {
+        if ([string]::IsNullOrEmpty($previousGiteeToken)) { Remove-Item Env:GITEE_TOKEN -ErrorAction SilentlyContinue }
+        else { $env:GITEE_TOKEN = $previousGiteeToken }
     }
     Write-Step '写 GitHub Release 说明并设为 Latest'
     Invoke-Native 'gh' @('release', 'edit', $tag, '--repo', $repo, '--notes-file', $notesPath, '--title', $releaseTitle, '--latest')
@@ -238,13 +261,16 @@ $sectionBody
         & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-upgrade.ps1') -FromTag $prevTag -ToTag $tag -ExpectedSha256 $sha256 -OutDir $verifyDir
         if ($LASTEXITCODE -ne 0) { throw "已发布 $tag，但实际升级验证失败；验证记录/截图未更新。修复后可单独重跑 tools\verify-upgrade.ps1 并补记录。" }
         $result = Read-Text (Join-Path $verifyDir 'result.json') | ConvertFrom-Json
+        if (-not $sha256 -or -not $result.sha256 -or $result.sha256 -ne $sha256) {
+            throw "已发布 $tag，但升级验证结果里的 SHA256 与 GitHub Release 资产 digest 不一致；验证记录/截图未追加。"
+        }
         $verified = $true
         Write-Step '追加自动验证记录到 docs/DEVELOPMENT.md，并更新 README 更新弹窗截图'
         $devPath = Join-Path $root 'docs\DEVELOPMENT.md'
         $dev = (Read-Text $devPath) -replace "`r`n", "`n"
         $startMark = '<!-- release-verification:start（由 tools/release.ps1 -Mode full 自动追加，勿手改） -->'
         $endMark = '<!-- release-verification:end -->'
-        $line = "- **$tag 发布验证（自动，$date）**：实际 $prevTag → $tag 升级通过；Gitee 默认下载到已就绪约 $($result.readySeconds) 秒；弹窗 $prevTag → $tag、约 $($result.dialogKb) KB、已下载并校验；点安装前 exe 仍为上一版；安装后 $($result.size) bytes、SHA256 ``$($result.sha256)``（与 GitHub CI 资产一致）；最小化/还原、最大化/还原、缩放到 700×400/200×100、拖动日志分隔条后正常关闭无错误框，LogHeight=$($result.logHeight)。"
+        $line = "- **$tag 发布验证（自动，$date）**：实际 $prevTag → $tag 升级通过；Gitee 默认下载到已就绪约 $($result.readySeconds) 秒；弹窗 $prevTag → $tag、约 $($result.dialogKb) KB、已下载并校验；点安装前 exe 仍为上一版；安装后 $($result.size) bytes、SHA256 ``$($result.sha256)``（与 GitHub Release 资产 digest 一致）；最小化/还原、最大化/还原、缩放到 700×400/200×100、拖动日志分隔条后正常关闭无错误框，LogHeight=$($result.logHeight)。"
         if ($dev.Contains($startMark)) {
             $dev = $dev.Replace($endMark, "$line`n$endMark")
         } else {
@@ -263,7 +289,7 @@ $sectionBody
     Write-Host "发布完成：$tag（$Mode）" -ForegroundColor Green
     Write-Host "  GitHub：https://github.com/$repo/releases/tag/$tag"
     Write-Host "  Gitee ：$giteeReleases"
-    Write-Host "  资产  ：$($exeAsset.name)  $($exeAsset.size) bytes  SHA256=$sha256"
+    Write-Host "  资产  ：$($exeAsset.name)  $($exeAsset.size) bytes  SHA256=$shaDisplay"
     if ($Mode -eq 'full' -and -not $NoVerify -and $verified) { Write-Host '  升级验证：通过（记录已自动写入 DEVELOPMENT，截图已更新）' }
     elseif ($Mode -eq 'full') { Write-Host '  升级验证：已跳过（-NoVerify）' -ForegroundColor Yellow }
     else { Write-Host '  升级验证：轻量模式未执行（需要时用 tools\verify-upgrade.ps1 单独跑）' -ForegroundColor Yellow }

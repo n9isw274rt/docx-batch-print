@@ -327,7 +327,7 @@ public static class PrintEngine
                         {
                             var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                             if (ct.IsCancellationRequested) { interrupted = "stop"; break; }
-                            if (!drainedThis) { interrupted = "drain"; break; }
+                            if (drainedThis != DrainOutcome.Drained) { interrupted = "drain"; break; }
                         }
                         if (opt.CoverPairStepIntervalMs > 0)
                         {
@@ -359,7 +359,7 @@ public static class PrintEngine
                         detail = $"双文件分套中断：已送封皮 {coverSent}/{coverPair.Plan.CoverCopies} 份、内容 {contentSent}/{coverPair.Plan.ContentCopies} 份";
                         if (!string.IsNullOrEmpty(pairError)) detail += "；错误：" + pairError;
                         var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
-                        if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                        if (drainedPartial == DrainOutcome.TimedOut) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                         detail += "（请检查打印机/队列后手动补打剩余份数）";
                     }
                     else if (interrupted == "drain")
@@ -383,7 +383,7 @@ public static class PrintEngine
                         "已请求停止：双文件分套的全部步骤已送出，但未确认本机队列清空（已送出作业仍会打印；请检查打印机/队列，未自动清空）。");
                     return new PrintSummary(ok, failed, skipped, total.Elapsed, partialCover, partialContent);
                 }
-                var warn = drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
+                var warn = QueueDrain.DescribeFinalWarning(drained, opt.TimeoutSec);
                 ok += 2;
                 progress.Report(new JobUpdate(coverPair.CoverIndex, JobState.Done, cover.Pages, sw.Elapsed, warn));
                 progress.Report(new JobUpdate(coverPair.ContentIndex, JobState.Done, content.Pages, sw.Elapsed, warn));
@@ -603,7 +603,7 @@ public static class PrintEngine
                             {
                                 var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
                                 if (ct.IsCancellationRequested) { seqInterrupted = "stop"; break; }
-                                if (!drainedThis) { seqInterrupted = "drain"; break; }
+                                if (drainedThis != DrainOutcome.Drained) { seqInterrupted = "drain"; break; }
                             }
                             if (opt.CoverPairStepIntervalMs > 0)
                             {
@@ -629,7 +629,7 @@ public static class PrintEngine
                             detail = $"同文档顺序模板中断：已送封皮 {seqCoverSent}/{coverPageSequence.CoverCopies} 份、内容 {seqContentSent}/{coverPageSequence.ContentCopies} 份";
                             if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
                             var drainedPartial = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
-                            if (!drainedPartial) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                            if (drainedPartial == DrainOutcome.TimedOut) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                             detail += "（请检查打印机/队列后手动补打剩余份数）";
                         }
                         else if (seqInterrupted == "drain")
@@ -661,7 +661,7 @@ public static class PrintEngine
                     }
                     ok++;
                     consecutiveFailures = 0;
-                    var sequenceWarn = seqDrained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）";
+                    var sequenceWarn = QueueDrain.DescribeFinalWarning(seqDrained, opt.TimeoutSec);
                     progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed, sequenceWarn));
                     continue;
                 }
@@ -691,6 +691,7 @@ public static class PrintEngine
                 //    日常且设置了间隔（PaceBetweenSegments）：每段是一份/一个作业，送印后先等队列，再等待指定秒数。
                 var submitted = 0;
                 var drainTimedOut = false;
+                var drainCancelled = false;
                 var paced = plan.PaceBetweenSegments;
                 for (var s = 0; s < plan.Segments.Count; s++)
                 {
@@ -738,7 +739,12 @@ public static class PrintEngine
                     if (paced)
                     {
                         var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
-                        if (!drainedThis)
+                        if (drainedThis == DrainOutcome.Cancelled)
+                        {
+                            drainCancelled = true;
+                            break;
+                        }
+                        if (drainedThis == DrainOutcome.TimedOut)
                         {
                             drainTimedOut = true;
                             if (s < plan.Segments.Count - 1) break;
@@ -762,14 +768,16 @@ public static class PrintEngine
                 }
 
                 // 已送出的段仍需等队列排空，保持与下一行串行；设了间隔时每段后面已经等过队列。
-                var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
+                var drained = paced
+                    ? (drainCancelled ? DrainOutcome.Cancelled : drainTimedOut ? DrainOutcome.TimedOut : DrainOutcome.Drained)
+                    : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, watchdog, opt.QueueGraceMs, opt.QueuePollMs);
 
                 if (submitted == plan.Segments.Count)
                 {
                     ok++;
                     consecutiveFailures = 0;
                     progress.Report(new JobUpdate(task.Index, JobState.Done, pages, sw.Elapsed,
-                        drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）"));
+                        QueueDrain.DescribeFinalWarning(drained, opt.TimeoutSec)));
                 }
                 else
                 {
@@ -786,7 +794,7 @@ public static class PrintEngine
                         detail = plan.Segments.Count == 2 && submitted == 1
                             ? (pageGrouped ? "封皮已送出，内容未送出" : "封面已送出，整份未送出")
                             : $"已送出 {submitted}/{plan.Segments.Count} 段，后续未送";
-                    if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+                    if (drained == DrainOutcome.TimedOut) detail += $"；队列 {opt.TimeoutSec}s 未清空";
                     if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
                     detail += "（请检查打印机/队列后手动补打）";
                     progress.Report(new JobUpdate(task.Index, JobState.Failed, pages, sw.Elapsed, detail));
@@ -883,6 +891,7 @@ public static class PrintEngine
             var submittedCopies = 0;
             var submittedBatches = 0;
             var drainTimedOut = false;
+            var drainCancelled = false;
             for (var s = 0; s < jobCount; s++)
             {
                 if (ct.IsCancellationRequested) break;
@@ -907,7 +916,12 @@ public static class PrintEngine
                 if (paced)
                 {
                     var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
-                    if (!drainedThis)
+                    if (drainedThis == DrainOutcome.Cancelled)
+                    {
+                        drainCancelled = true;
+                        break;
+                    }
+                    if (drainedThis == DrainOutcome.TimedOut)
                     {
                         drainTimedOut = true;
                         if (s < jobCount - 1) break;
@@ -926,17 +940,19 @@ public static class PrintEngine
                     ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
                     : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
 
-            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
+            var drained = paced
+                ? (drainCancelled ? DrainOutcome.Cancelled : drainTimedOut ? DrainOutcome.TimedOut : DrainOutcome.Drained)
+                : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, idleWatchdog, opt.QueueGraceMs, opt.QueuePollMs);
             if (submittedCopies == totalCopies)
                 return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
-                    drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
+                    QueueDrain.DescribeFinalWarning(drained, opt.TimeoutSec));
 
             var delivered = $"已送出 {submittedCopies}/{totalCopies} 份";
             if (!paced) delivered += $"（{submittedBatches}/{batches.Count} 批）";
             var detail = ct.IsCancellationRequested
                 ? delivered + "，后续已按「停止」取消（请手动补打剩余份数）"
                 : delivered + "，后续未送";
-            if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+            if (drained == DrainOutcome.TimedOut) detail += $"；队列 {opt.TimeoutSec}s 未清空";
             if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
             detail += "（请检查打印机/队列后手动补打）";
             return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, detail);
@@ -1064,6 +1080,7 @@ public static class PrintEngine
             progress.Report(new JobUpdate(task.Index, JobState.Printing, pages, sw.Elapsed, "正在送印…"));
             var submitted = 0;
             var drainTimedOut = false;
+            var drainCancelled = false;
             var paced = opt.IntervalSec > 0;
             for (var s = 0; s < worksheetJobs.Count; s++)
             {
@@ -1111,7 +1128,12 @@ public static class PrintEngine
                 if (paced)
                 {
                     var drainedThis = WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd, opt.QueueGraceMs, opt.QueuePollMs);
-                    if (!drainedThis)
+                    if (drainedThis == DrainOutcome.Cancelled)
+                    {
+                        drainCancelled = true;
+                        break;
+                    }
+                    if (drainedThis == DrainOutcome.TimedOut)
                     {
                         drainTimedOut = true;
                         if (s < worksheetJobs.Count - 1) break;
@@ -1130,15 +1152,17 @@ public static class PrintEngine
                     ? new TaskOutcome(JobState.Skipped, pages, sw.Elapsed, "已取消")
                     : new TaskOutcome(JobState.Failed, pages, sw.Elapsed, error ?? "未知错误");
 
-            var drained = paced ? !drainTimedOut : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd, opt.QueueGraceMs, opt.QueuePollMs);
+            var drained = paced
+                ? (drainCancelled ? DrainOutcome.Cancelled : drainTimedOut ? DrainOutcome.TimedOut : DrainOutcome.Drained)
+                : WaitDrain(opt.PrinterName, opt.TimeoutSec, ct, wd, opt.QueueGraceMs, opt.QueuePollMs);
             if (submitted == worksheetJobs.Count)
                 return new TaskOutcome(JobState.Done, pages, sw.Elapsed,
-                    drained ? null : $"已送出，但队列 {opt.TimeoutSec}s 未清空（打印机可能离线）");
+                    QueueDrain.DescribeFinalWarning(drained, opt.TimeoutSec));
 
             var detail = ct.IsCancellationRequested
                 ? $"已送出 {submitted}/{worksheetJobs.Count} 个工作表，后续已按「停止」取消（请手动补打剩余部分）"
                 : $"已送出 {submitted}/{worksheetJobs.Count} 个工作表，后续未送";
-            if (!drained) detail += $"；队列 {opt.TimeoutSec}s 未清空";
+            if (drained == DrainOutcome.TimedOut) detail += $"；队列 {opt.TimeoutSec}s 未清空";
             if (!string.IsNullOrEmpty(error)) detail += "；错误：" + error;
             detail += "（请检查打印机/队列后手动补打）";
             return new TaskOutcome(JobState.Failed, pages, sw.Elapsed, detail);
@@ -1288,37 +1312,12 @@ public static class PrintEngine
     }
 
     /// <summary>
-    /// 等队列排空。PrintOut 返回只代表"交给打印后台了"。刚送出时队列可能还没反映，
-    /// 所以给 2.5s 宽限；取消时立即返回，避免卡在离线打印机上退不出去。
-    /// 等待期间持续给看门狗心跳——等队列不是 COM 卡死，不能被误杀。
-    /// 注意：等的是本机整台打印机队列（含其他人的作业）；共享打印机/他机作业的边界见 README。
+    /// 等队列排空（实现见 <see cref="QueueDrain"/>）。注意等的是本机整台打印机队列（含其他人的作业）；
+    /// 取消返回 <see cref="DrainOutcome.Cancelled"/>，调用方不得把它当成已确认清空。
     /// </summary>
-    private static bool WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog,
-        int graceMs = 2500, int pollMs = 250)
-    {
-        var grace = Math.Clamp(graceMs, 0, 30000);
-        var poll = Math.Clamp(pollMs, 50, 5000);
-        var sw = Stopwatch.StartNew();
-        var sawJob = false;
-
-        while (sw.Elapsed.TotalSeconds < timeoutSec)
-        {
-            watchdog.Beat();
-            if (ct.IsCancellationRequested) return true;
-
-            var jobs = Spooler.GetJobs(printer);
-            if (jobs is not null && jobs.Count == 0)
-            {
-                if (sawJob || sw.ElapsedMilliseconds >= grace) return true;
-                Thread.Sleep(Math.Min(150, poll));
-                continue;
-            }
-
-            if (jobs is { Count: > 0 }) sawJob = true;
-            Thread.Sleep(poll);
-        }
-        return false;
-    }
+    private static DrainOutcome WaitDrain(string printer, int timeoutSec, CancellationToken ct, HangWatchdog watchdog,
+        int graceMs = 2500, int pollMs = 250) =>
+        QueueDrain.Wait(timeoutSec, ct, printer, Spooler.GetJobs, watchdog.Beat, graceMs, pollMs);
 
     /// <summary>
     /// 卡死看门狗。WPS 弹出模态对话框（密码、损坏文件、宏警告）时 COM 调用会永久阻塞，

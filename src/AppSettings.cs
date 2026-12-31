@@ -24,6 +24,10 @@ public sealed class AppSettings
     [System.Text.Json.Serialization.JsonIgnore]
     public static string? LastLoadNotice { get; private set; }
 
+    /// <summary>最近一次 Save 的失败原因（仅内存，不保存）；成功时为 null。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public static string? LastSaveError { get; private set; }
+
     public string Printer { get; set; } = string.Empty;
 
     /// <summary>上次选择的打印模式：0 日常 / 1 封面内容分打 / 2 封皮按页分打 / 3 成套打印；启动时恢复。</summary>
@@ -80,13 +84,13 @@ public sealed class AppSettings
     /// <summary>当前选中的自定义顺序模板 Id；空字符串 = 内置默认规则（先补 P−N 份封皮，再循环 N 次 封皮→内容）。</summary>
     public string CoverSequenceTemplateId { get; set; } = string.Empty;
 
-    /// <summary>外部 Word COM 后端 ProgID 覆盖；空=自动（优先 KWPS.Application，未注册时 Word.Application）。</summary>
+    /// <summary>外部 Word COM 后端 ProgID 覆盖；空=自动（按 .docx Windows 默认打开程序映射，判断不出才 WPS→Word）。</summary>
     public string ExternalWordProgId { get; set; } = string.Empty;
 
     /// <summary>Word 后端进程名（WPS=wps，Word=WINWORD）；空=按 ProgID 自动推导。</summary>
     public string ExternalWordProcessName { get; set; } = string.Empty;
 
-    /// <summary>外部表格 COM 后端 ProgID 覆盖；空=自动（优先 KET.Application，未注册时 Excel.Application）。</summary>
+    /// <summary>外部表格 COM 后端 ProgID 覆盖；空=自动（优先已验证的 KET.Application，未注册才按 .xlsx 默认关联回退 Excel）。</summary>
     public string ExternalSpreadsheetProgId { get; set; } = string.Empty;
 
     /// <summary>表格后端进程名（WPS=et，Excel=EXCEL）；空=按 ProgID 自动推导。</summary>
@@ -261,17 +265,47 @@ public sealed class AppSettings
 
     public void Save()
     {
-        // 先写临时文件再替换，避免写一半崩溃留下损坏的配置
+        // 先写进程/调用唯一的临时文件再原子替换，避免写一半崩溃留下损坏的配置；
+        // 多开时各窗口不再共用同一个 .tmp，后保存者生效（整文件替换，不会互相写花）。
+        LastSaveError = null;
         try
         {
             SchemaVersion = CurrentSchemaVersion;
             Directory.CreateDirectory(DataDir);
-            var tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
-
-            if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-            else File.Move(tmp, FilePath);
+            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            WriteTextAtomic(FilePath, json);
         }
-        catch { }
+        catch (Exception ex)
+        {
+            LastSaveError = ex.Message;
+        }
+    }
+
+    /// <summary>写同目录唯一临时文件后原子替换；被其他进程短暂占用时重试，失败抛出。</summary>
+    internal static void WriteTextAtomic(string path, string contents)
+    {
+        var tmp = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(tmp, contents);
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    // 同目录 rename 覆盖（MoveFileEx REPLACE_EXISTING）：原子替换，且不像 File.Replace
+                    // 那样在高并发下额外留下 ~RF*.TMP 临时文件。
+                    File.Move(tmp, path, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 3)
+                {
+                    Thread.Sleep(40 * (attempt + 1));
+                }
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+        }
     }
 }

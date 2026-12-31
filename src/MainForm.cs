@@ -79,7 +79,7 @@ public sealed class MainForm : Form
     private Button _btnStop = null!;
     private Button _btnAdd = null!;
     private Button _btnClear = null!;
-    private Button _btnPreview = null!;
+    private LinkLabel _lnkPreview = null!;
     private Button _btnPurge = null!;
     private ProgressBar _bar = null!;
     private Label _lblProgress = null!;
@@ -109,7 +109,6 @@ public sealed class MainForm : Form
     private Label _lblTrays = null!;
     private Label _lblAlerts = null!;
     private ToolTip? _deviceTip;
-    private Button _btnDetails = null!;
     private PrinterStatusSnapshot? _lastSnapshot;
     private string? _lastSnapshotPrinterName;
     private System.Windows.Forms.Timer _statusTimer = null!;
@@ -120,6 +119,7 @@ public sealed class MainForm : Form
     private bool _loadingPrinters;
     private bool _openingPreview;
     private bool _settingsImportedPendingRestart;
+    private string? _lastConfigSaveError;
     private int _runTotal;
     private int _runDone;
     private int _runSucceeded;
@@ -139,7 +139,7 @@ public sealed class MainForm : Form
         _updateTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.UpdateCheckIntervalMin, 5, 1440) * 60 * 1000 };
         _updateTimer.Tick += (_, _) => { if (!_running && !_batchRunning) _ = CheckForUpdatesAsync(); };
         _statusTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000 };
-        _statusTimer.Tick += (_, _) => { if (!_running) _ = RefreshSelectedStatusAsync(showProgress: false); };
+        _statusTimer.Tick += (_, _) => { if (!_running && !_batchRunning) _ = RefreshSelectedStatusAsync(showProgress: false); };
         Shown += (_, _) => BeginInvoke(new Action(ApplySavedLogHeight));
 
         Shown += (_, _) => BeginInvoke(new Action(() =>
@@ -217,7 +217,6 @@ public sealed class MainForm : Form
         {
             _lastSnapshot = null;
             _lastSnapshotPrinterName = null;
-            if (_btnDetails is not null) _btnDetails.Enabled = false;
             ShowPrinterHint();
             _ = RefreshSelectedStatusAsync();
         };
@@ -647,10 +646,25 @@ public sealed class MainForm : Form
         };
         _lnkBatchSet.LinkClicked += (_, _) => OpenSetBatchWorkbench(preferFolder: true);
         _modeHintTip.SetToolTip(_lnkBatchSet, "直接打开成套工作台并切到“按文件夹生成”：选父文件夹自动生成清单，不需要先配置规则；可在清单里核对/勾选/改范围与套数，打印中查看整批进度。");
+        _lnkPreview = new LinkLabel
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(8, 1, 0, 0),
+            Text = "说明",
+            Visible = true,
+            LinkBehavior = LinkBehavior.AlwaysUnderline,
+            LinkColor = Color.FromArgb(0, 84, 166),
+            ActiveLinkColor = Color.FromArgb(180, 30, 30),
+            VisitedLinkColor = Color.FromArgb(0, 84, 166),
+            AccessibleName = "规则与页数说明",
+        };
+        _lnkPreview.LinkClicked += (_, _) => ShowPrintPreview();
+        _modeHintTip.SetToolTip(_lnkPreview, "打开说明：查看当前打印方式的规则、文件配对/顺序与页数估算；只读，不启动 WPS/PDF、不打印、不改设置。");
         var hintRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            ColumnCount = 3,
+            ColumnCount = 4,
             RowCount = 1,
             Margin = new Padding(0),
             Padding = new Padding(0),
@@ -659,10 +673,12 @@ public sealed class MainForm : Form
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        hintRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         hintRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         hintRow.Controls.Add(_lblModeHint, 0, 0);
         hintRow.Controls.Add(_lnkCoverSequence, 1, 0);
         hintRow.Controls.Add(_lnkBatchSet, 2, 0);
+        hintRow.Controls.Add(_lnkPreview, 3, 0);
 
         settingsGrid.Controls.Add(lblMode, 0, 0);
         settingsGrid.Controls.Add(modeFlow, 1, 0);
@@ -851,19 +867,20 @@ public sealed class MainForm : Form
         _btnAdd.Click += (_, _) => AddFilesDialog();
 
         _btnClear = RailButton("清空列表");
+        _btnClear.Height = Sc(36);
         _btnClear.Margin = new Padding(0, 0, 0, 2);
         _btnClear.Click += (_, _) => ClearList();
 
-        _btnPreview = RailButton("规则预览…");
-        _btnPreview.Margin = new Padding(0, 0, 0, 2);
-        _btnPreview.Enabled = false;
-        _btnPreview.Click += (_, _) => ShowPrintPreview();
+        _btnPurge = RailButton("清空打印队列");
+        _btnPurge.Height = _btnClear.Height;
+        _btnPurge.Margin = new Padding(0, 0, 0, 2);
+        _btnPurge.Click += (_, _) => PurgeQueue();
 
         var rail = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 12,
+            RowCount = 9,
             Margin = new Padding(8, 0, 0, 0),
             Padding = new Padding(0, 0, 0, 6),
             BackColor = SystemColors.Control,
@@ -873,14 +890,11 @@ public sealed class MainForm : Form
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 停止
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 添加文件
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空列表
-        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 规则预览
+        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
         rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 设置
-        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 日志目录
-        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 打印机详情
-        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
 
         var railSep = new Panel
         {
@@ -903,32 +917,14 @@ public sealed class MainForm : Form
         btnSettings.Margin = new Padding(0, 0, 0, 1);
         btnSettings.Click += (_, _) => OpenSettings();
 
-        // 原先「更多」里的低频入口直接拆出来，右栏底部一排看得到
-        var btnLogDir = RailButton("日志目录");
-        btnLogDir.Margin = new Padding(0, 0, 0, 1);
-        btnLogDir.Click += (_, _) => OpenLogDirectory();
-
-        _btnDetails = RailButton("打印机详情");
-        _btnDetails.Enabled = false;
-        _btnDetails.Margin = new Padding(0, 0, 0, 1);
-        _btnDetails.Click += (_, _) => ShowDeviceDetails();
-        _deviceTip.SetToolTip(_btnDetails, "查看完整设备详情（含能力、驱动/端口、HP 网页用量等）");
-
-        _btnPurge = RailButton("清空打印队列");
-        _btnPurge.Margin = new Padding(0);
-        _btnPurge.Click += (_, _) => PurgeQueue();
-
         rail.Controls.Add(_btnStart, 0, 0);
         rail.Controls.Add(_btnStop, 0, 1);
         rail.Controls.Add(_btnAdd, 0, 2);
         rail.Controls.Add(_btnClear, 0, 3);
-        rail.Controls.Add(_btnPreview, 0, 4);
+        rail.Controls.Add(_btnPurge, 0, 4);
         rail.Controls.Add(railSep, 0, 6);
         rail.Controls.Add(btnAbout, 0, 7);
         rail.Controls.Add(btnSettings, 0, 8);
-        rail.Controls.Add(btnLogDir, 0, 9);
-        rail.Controls.Add(_btnDetails, 0, 10);
-        rail.Controls.Add(_btnPurge, 0, 11);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -1327,10 +1323,10 @@ public sealed class MainForm : Form
             _lnkBatchSet.Visible = setActive;
             _lnkBatchSet.Enabled = setActive && !_running && !_batchRunning;
         }
-        if (_btnPreview is not null)
+        if (_lnkPreview is not null)
         {
-            _btnPreview.Visible = !setActive;
-            _btnPreview.Enabled = !setActive && !_running && !_batchRunning && _list.Items.Count > 0;
+            _lnkPreview.Visible = !setActive;
+            _lnkPreview.Enabled = !setActive && !_running && !_batchRunning && _list.Items.Count > 0;
         }
         if (_btnStart is not null)
         {
@@ -1675,7 +1671,7 @@ public sealed class MainForm : Form
         menu.Items.Add(new ToolStripSeparator());
         Add("添加文件(&A)…", AddFilesDialog);
         Add("清空列表(&C)", ClearList);
-        Add("规则与页数预览(&V)…", ShowPrintPreview);
+        Add("说明（规则与页数）(&H)…", ShowPrintPreview);
         Add("成套清单(&L)…", () => OpenSetBatchWorkbench(preferFolder: false));
         menu.Opening += (_, _) =>
         {
@@ -1686,7 +1682,7 @@ public sealed class MainForm : Form
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
                 if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !busy;
-                else if (text.StartsWith("规则"))
+                else if (text.StartsWith("说明"))
                 {
                     item.Visible = SelectedModeIndex != 3;
                     item.Enabled = !busy && SelectedModeIndex != 3 && _list.Items.Count > 0;
@@ -1805,7 +1801,7 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_running)
+        if (_running || _batchRunning)
         {
             PostToUi(() =>
             {
@@ -1861,7 +1857,6 @@ public sealed class MainForm : Form
     {
         _lastSnapshot = snapshot;
         _lastSnapshotPrinterName = Selected?.Name;
-        if (_btnDetails is not null) _btnDetails.Enabled = true;
         SetDeviceStatus(snapshot.ShortText, StatusColor(snapshot.ShortText), snapshot.Tooltip);
         _lblReadiness.Text = snapshot.ReadinessText;
         _lblReadiness.ForeColor = ReadinessColor(snapshot.ReadinessLevel);
@@ -1881,7 +1876,6 @@ public sealed class MainForm : Form
 
     private void SetStatusPlaceholders(string tip)
     {
-        if (_btnDetails is not null) _btnDetails.Enabled = false;
         _lblReadiness.Text = "● —";
         _lblReadiness.ForeColor = SystemColors.GrayText;
         _lblReadiness.BackColor = Color.FromArgb(235, 237, 240);
@@ -1897,14 +1891,14 @@ public sealed class MainForm : Form
         _deviceTip?.SetToolTip(_lblReadiness, tip);
     }
 
-    private void ShowDeviceDetails()
+    private void ShowDeviceDetails(Form? owner = null)
     {
         var snapshot = _lastSnapshot;
         var printer = Selected;
         if (snapshot is null || printer is null ||
             !string.Equals(_lastSnapshotPrinterName, printer.Name, StringComparison.Ordinal)) return;
         using var form = new DeviceDetailsForm(printer.Name, snapshot, printer);
-        form.ShowDialog(this);
+        form.ShowDialog(owner ?? this);
     }
 
     private static Color SlotColor(int level) => level switch
@@ -2353,10 +2347,11 @@ public sealed class MainForm : Form
             }
 
             if (manual) PostToUi(() => SetUpdateStatus("正在检查更新…", SystemColors.GrayText));
-            else await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(true);
+            else await Task.Delay(TimeSpan.FromSeconds(3));
 
             _updateCheckFailed = false;
-            var result = await UpdateService.CheckAsync(CancellationToken.None).ConfigureAwait(false);
+            // 更新状态、_cfg 和窗口控件都只在 UI 线程读写；这里的 await 必须回到 UI 上下文，不要改回 ConfigureAwait(false)。
+            var result = await UpdateService.CheckAsync(CancellationToken.None);
 
             if (!result.Ok)
             {
@@ -2435,7 +2430,7 @@ public sealed class MainForm : Form
                 return;
             }
 
-            await DownloadUpdateAsync(info).ConfigureAwait(false);
+            await DownloadUpdateAsync(info);
         }
         catch
         {
@@ -2483,7 +2478,7 @@ public sealed class MainForm : Form
                 });
             });
 
-            var download = await UpdateService.DownloadUpdateAsync(info, file, progress, cts.Token).ConfigureAwait(false);
+            var download = await UpdateService.DownloadUpdateAsync(info, file, progress, cts.Token);
             if (!IsCurrentUpdate(info))
             {
                 // 下载期间用户已点“跳过此版本”
@@ -2501,8 +2496,7 @@ public sealed class MainForm : Form
 
             PostToUi(() => SetUpdateStatus($"正在校验 {info.Tag}…", SystemColors.GrayText));
             var sumsUrl = UpdateService.ChecksumUrlForSource(info, download.UsedGitee);
-            var verification = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token)
-                .ConfigureAwait(false);
+            var verification = await UpdateService.VerifyAsync(file, info.AssetName, sumsUrl, cts.Token);
             if (!IsCurrentUpdate(info))
             {
                 TryDeleteDir(tempRoot);
@@ -2628,7 +2622,8 @@ public sealed class MainForm : Form
         UpdateForm? dlg = null;
         try
         {
-            using (dlg = new UpdateForm(info, _pendingZip, _running || _batchRunning, _pendingZipFromGitee))
+            using (dlg = new UpdateForm(info, _pendingZip, _running || _batchRunning, _pendingZipFromGitee,
+                       () => _running || _batchRunning))
             {
                 dlg.ShowDialog(this);
 
@@ -2677,7 +2672,7 @@ public sealed class MainForm : Form
         var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
         if (paths.Count == 0)
         {
-            MessageBox.Show(this, "列表是空的，先添加文件再预览。", "规则预览", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "列表是空的，先添加文件再看说明。", "说明", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         var template = SelectedModeIndex == 1 ? SelectedCoverTemplate : null;
@@ -2714,7 +2709,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             if (!IsDisposed)
-                MessageBox.Show(this, "生成规则预览失败：\r\n" + ex.Message, "规则预览", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, "生成说明失败：\r\n" + ex.Message, "说明", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         finally
         {
@@ -2726,7 +2721,10 @@ public sealed class MainForm : Form
     private void OpenSettings()
     {
         if (_running || _batchRunning) return;
-        using var dlg = new SettingsForm(_cfg, Selected?.Name);
+        var detailsAvailable = Selected is not null && _lastSnapshot is not null &&
+            string.Equals(_lastSnapshotPrinterName, Selected.Name, StringComparison.Ordinal);
+        using var dlg = new SettingsForm(_cfg, Selected?.Name, OpenLogDirectory,
+            owner => ShowDeviceDetails(owner), detailsAvailable);
         var result = dlg.ShowDialog(this);
         if (dlg.SettingsImported)
         {
@@ -2848,7 +2846,7 @@ public sealed class MainForm : Form
         {
             _btnStart.Enabled = SelectedModeIndex == 3 || hasItems;
             _btnClear.Enabled = hasItems;
-            _btnPreview.Enabled = SelectedModeIndex != 3 && hasItems;
+            _lnkPreview.Enabled = SelectedModeIndex != 3 && hasItems;
             _btnAdd.Enabled = true;
         }
         RefreshCoverFileUi();
@@ -2862,7 +2860,7 @@ public sealed class MainForm : Form
         _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision);
         _btnAdd.Enabled = !locked;
         _btnClear.Enabled = !locked;
-        _btnPreview.Enabled = !locked && SelectedModeIndex != 3 && _list.Items.Count > 0;
+        _lnkPreview.Enabled = !locked && SelectedModeIndex != 3 && _list.Items.Count > 0;
         _btnPurge.Enabled = !locked;
         _cboPrinter.Enabled = !locked;
         _numCopies.Enabled = !locked;
@@ -3706,7 +3704,7 @@ public sealed class MainForm : Form
             var locked = _running || _batchRunning;
             _btnStart.Enabled = (SelectedModeIndex == 3 || hasItems) && !locked;
             _btnClear.Enabled = hasItems && !locked;
-            _btnPreview.Enabled = SelectedModeIndex != 3 && hasItems && !locked;
+            _lnkPreview.Enabled = SelectedModeIndex != 3 && hasItems && !locked;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -3780,6 +3778,7 @@ public sealed class MainForm : Form
         {
             _batchRunning = false;
             SetRunningUi(false);
+            _ = RefreshSelectedStatusAsync(showProgress: false);
         }
 
         if (failedAt >= 0)
@@ -4082,6 +4081,15 @@ public sealed class MainForm : Form
     {
         if (_settingsImportedPendingRestart) return;
         _cfg.Save();
+        var error = AppSettings.LastSaveError;
+        if (error is null)
+        {
+            _lastConfigSaveError = null;
+            return;
+        }
+        if (string.Equals(_lastConfigSaveError, error, StringComparison.Ordinal)) return;
+        _lastConfigSaveError = error;
+        Log("[警告] 设置保存失败（目录只读或被占用？）：" + error);
     }
 
     protected override void Dispose(bool disposing)

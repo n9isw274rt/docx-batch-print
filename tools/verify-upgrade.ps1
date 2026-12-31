@@ -61,14 +61,27 @@ $prevExe = Join-Path $OutDir "DocxPrint-$FromTag-win-x64.exe"
 try {
     # 1) 取上一正式版 exe（优先 Gitee 镜像，失败回退 GitHub API 资产端点）
     if (-not (Test-Path -LiteralPath $prevExe) -or (Get-Item -LiteralPath $prevExe).Length -lt 100000) {
-        & curl.exe -sS -L --max-time 60 -o $prevExe "https://gitee.com/$GiteeOwner/$GiteeRepo/releases/download/$FromTag/DocxPrint-$FromTag-win-x64.exe"
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $prevExe) -or (Get-Item -LiteralPath $prevExe).Length -lt 100000) {
+        $part = "$prevExe.part"
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+        $downloaded = $false
+        & curl.exe -sS -f -L --max-time 60 -o $part "https://gitee.com/$GiteeOwner/$GiteeRepo/releases/download/$FromTag/DocxPrint-$FromTag-win-x64.exe"
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $part) -and (Get-Item -LiteralPath $part).Length -ge 100000) {
+            Move-Item -LiteralPath $part -Destination $prevExe -Force
+            $downloaded = $true
+        } else {
+            if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+        }
+        if (-not $downloaded) {
             $rel = (& gh api "repos/$GitHubOwner/$GitHubRepo/releases/tags/$FromTag") | ConvertFrom-Json
             $asset = @($rel.assets | Where-Object { $_.name -match '\.exe$' } | Select-Object -First 1)[0]
             if (-not $asset) { throw "找不到 $FromTag 的 exe 资产" }
             $ghToken = (& gh auth token).Trim()
-            & curl.exe -sS -L --max-time 300 -H "Authorization: Bearer $ghToken" -H 'Accept: application/octet-stream' -o $prevExe "https://api.github.com/repos/$GitHubOwner/$GitHubRepo/releases/assets/$($asset.id)"
-            if ($LASTEXITCODE -ne 0) { throw "下载上一版 $FromTag 失败" }
+            & curl.exe -sS -f -L --max-time 300 -H "Authorization: Bearer $ghToken" -H 'Accept: application/octet-stream' -o $part "https://api.github.com/repos/$GitHubOwner/$GitHubRepo/releases/assets/$($asset.id)"
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $part) -or (Get-Item -LiteralPath $part).Length -lt 100000) {
+                if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+                throw "下载上一版 $FromTag 失败（Gitee/GitHub 均未取得有效文件）"
+            }
+            Move-Item -LiteralPath $part -Destination $prevExe -Force
         }
     }
     Write-Host "prev: $FromTag  $((Get-Item $prevExe).Length) bytes"
@@ -134,7 +147,11 @@ try {
     if (-not $upgraded) { throw "90 秒内没有升级到 $toVer（当前 $((Get-Item $dstExe).VersionInfo.FileVersion)）" }
     $fe = Get-Item -LiteralPath $dstExe
     $sha = (Get-FileHash -LiteralPath $dstExe -Algorithm SHA256).Hash.ToUpperInvariant()
-    if ($ExpectedSha256 -and $sha -ne $ExpectedSha256.ToUpperInvariant()) { throw "新 exe SHA256 不一致：实际 $sha，期望 $ExpectedSha256" }
+    if ($ExpectedSha256) {
+        if ($sha -ne $ExpectedSha256.ToUpperInvariant()) { throw "新 exe SHA256 不一致：实际 $sha，期望 $ExpectedSha256" }
+    } else {
+        Write-Host '未提供 ExpectedSha256：跳过新 exe 与 GitHub CI 资产的一致性校验，结果中不作此声明。' -ForegroundColor Yellow
+    }
     Write-Host "upgraded: $($fe.VersionInfo.FileVersion)  $($fe.Length) bytes  SHA256=$sha"
 
     # 6) 新版界面：关于/最新版本 + 分栏压力测试
