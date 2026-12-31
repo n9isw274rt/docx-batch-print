@@ -28,9 +28,7 @@ public sealed class SetSchemeForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(1040, 580);
-        MinimumSize = new Size(900, 480);
+        UiFormFit.Configure(this, new Size(1040, 580), new Size(900, 480));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         var intro = new Label

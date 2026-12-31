@@ -24,8 +24,7 @@ public sealed class CoverSequenceManagerForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(640, 470);
+        UiFormFit.Configure(this, new Size(640, 470));
 
         var intro = new Label
         {
@@ -154,19 +153,22 @@ public sealed class CoverSequenceManagerForm : Form
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
-            ColumnCount = 2,
-            RowCount = 1,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
             Margin = new Padding(0, 10, 0, 0),
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         var footerHint = new Label
         {
             AutoSize = true,
-            Anchor = AnchorStyles.Left,
+            MaximumSize = new Size(600, 0),
+            Dock = DockStyle.Fill,
             ForeColor = SystemColors.GrayText,
             Text = "未选择模板时用默认规则：同一文档第 1 页封皮、其余内容（P≥N）；两个文件先补 P−N 份封皮，再循环 N 次（封皮 → 内容）。",
-            Margin = new Padding(0, 8, 8, 0),
+            Margin = new Padding(0, 0, 0, 4),
         };
         var ok = SmallButton("确定");
         ok.Padding = new Padding(14, 2, 14, 2);
@@ -187,7 +189,7 @@ public sealed class CoverSequenceManagerForm : Form
         buttons.Controls.Add(ok);
         buttons.Controls.Add(cancel);
         footer.Controls.Add(footerHint, 0, 0);
-        footer.Controls.Add(buttons, 1, 0);
+        footer.Controls.Add(buttons, 0, 1);
 
         var root = new TableLayoutPanel
         {

@@ -5,6 +5,7 @@ namespace DocxPrint;
 public sealed class AboutForm : Form
 {
     private readonly Label _status;
+    private readonly ToolTip _tips = new();
 
     /// <summary>用户点了「检查更新」：关闭关于框后由主窗口走统一的手动检查/更新弹窗流程。</summary>
     public bool CheckUpdateRequested { get; private set; }
@@ -17,8 +18,7 @@ public sealed class AboutForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(580, 400);
+        UiFormFit.Configure(this, new Size(580, 400));
 
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
@@ -141,12 +141,11 @@ public sealed class AboutForm : Form
         envGrid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         for (var i = 0; i < 5; i++) envGrid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        var tips = new ToolTip();
-        AddEnvRow(envGrid, 0, "系统", AppDiagnostics.OsText(), tips);
-        AddEnvRow(envGrid, 1, "运行时", AppDiagnostics.RuntimeText(), tips);
-        AddEnvRow(envGrid, 2, "WPS", AppDiagnostics.WpsText(), tips);
-        AddEnvRow(envGrid, 3, "程序目录", AppDiagnostics.AppDirectory, tips, "打开程序目录", () => OpenDirectory(AppDiagnostics.AppDirectory));
-        AddEnvRow(envGrid, 4, "数据目录", AppDiagnostics.DataDirectory, tips, "打开数据目录", () => OpenDirectory(AppDiagnostics.DataDirectory));
+        AddEnvRow(envGrid, 0, "系统", AppDiagnostics.OsText(), _tips);
+        AddEnvRow(envGrid, 1, "运行时", AppDiagnostics.RuntimeText(), _tips);
+        AddEnvRow(envGrid, 2, "WPS", AppDiagnostics.WpsText(), _tips);
+        AddEnvRow(envGrid, 3, "程序目录", AppDiagnostics.AppDirectory, _tips, "打开程序目录", () => OpenDirectory(AppDiagnostics.AppDirectory));
+        AddEnvRow(envGrid, 4, "数据目录", AppDiagnostics.DataDirectory, _tips, "打开数据目录", () => OpenDirectory(AppDiagnostics.DataDirectory));
         env.Controls.Add(envGrid);
 
         // ---- 链接
@@ -249,6 +248,12 @@ public sealed class AboutForm : Form
 
         AcceptButton = btnClose;
         CancelButton = btnClose;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _tips.Dispose();
+        base.Dispose(disposing);
     }
 
     private static void AddEnvRow(TableLayoutPanel grid, int row, string key, string value,

@@ -16,9 +16,7 @@ public sealed class DeviceDetailsForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(700, 560);
-        MinimumSize = new Size(560, 400);
+        UiFormFit.Configure(this, new Size(700, 560), new Size(560, 400));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         var root = new TableLayoutPanel
@@ -50,17 +48,17 @@ public sealed class DeviceDetailsForm : Form
             BackColor = Color.White,
             Text = snapshot.Tooltip,
             AccessibleName = "打印机状态详情",
-            Font = new Font(DefaultFont.FontFamily, 9f),
             Margin = new Padding(0),
         };
 
-        var bottom = new FlowLayoutPanel
+        var buttonRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.RightToLeft,
             AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
-            Margin = new Padding(0, 8, 0, 0),
+            Margin = new Padding(0),
         };
         var close = new Button
         {
@@ -104,16 +102,32 @@ public sealed class DeviceDetailsForm : Form
         _hint = new Label
         {
             Text = "只读探测；关闭后点“刷新”可重新获取。",
-            AutoSize = true,
+            AutoSize = false,
+            AutoEllipsis = true,
+            Dock = DockStyle.Fill,
+            Height = 22,
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(0, 6, 0, 0),
         };
 
-        bottom.Controls.Add(close);
-        bottom.Controls.Add(openWeb);
-        bottom.Controls.Add(copy);
-        if (diagnostics is not null) bottom.Controls.Add(diagnostics);
-        bottom.Controls.Add(_hint);
+        buttonRow.Controls.Add(close);
+        buttonRow.Controls.Add(openWeb);
+        buttonRow.Controls.Add(copy);
+        if (diagnostics is not null) buttonRow.Controls.Add(diagnostics);
+        var bottom = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0, 8, 0, 0),
+        };
+        bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        bottom.Controls.Add(buttonRow, 0, 0);
+        bottom.Controls.Add(_hint, 0, 1);
         root.Controls.Add(header, 0, 0);
         root.Controls.Add(_text, 0, 1);
         root.Controls.Add(bottom, 0, 2);

@@ -62,12 +62,13 @@
 - 但 `MainForm` 仍有大量 `Sc(...)`：一部分是 96 DPI 基准尺寸，一部分是运行期动态布局（列宽、分隔条、行高）。`OnLoad/OnDpiChanged` 还要调 `NormalizeDpiMinimumSize()`，把 WinForms 自动缩放后略小的 `MinimumSize` 按真实 `DeviceDpi` 重设。
 - 右栏为了让 100%/150% 最小窗都放得下，已改成紧凑高度/边距（主按钮 48、次按钮 25、上下间距 1–2）；这属于为容纳布局做的专门调参，不是纯布局驱动。
 - `Width/Height/LogHeight` 现在按 96 DPI 逻辑值保存、恢复时乘 `Sc()`；旧版若在异常 DPI 状态下保存过物理尺寸，首次按新规则读取可能被当成逻辑值放大并夹到工作区，关闭保存一次后恢复正常。
+- 2026-12-31：11 个子窗体补上 `UiFormFit.Configure`（96×96 基准 + `AutoScaleMode.Dpi` + 最小尺寸/工作区夹取）。它们原来只设 `AutoScaleMode.Font`，首次在 150% 打开时不会放大，只有 100%→150% 的 `WM_DPICHANGED` 才会缩放；因此旧验证和测试会漏报。真实 Win11 首次即高缩放仍须人工目视（本机验证环境为 Win10 LTSC 100%）。
 
 **什么时候值得动**：下次再大改顶栏/主列表/底栏，或又要加一个内联控件时。现在布局稳定，不建议立刻全量重写。
 
 **建议方向**：逐步用 `Dock/Anchor + TableLayoutPanel/FlowLayoutPanel + AutoSize` 替换固定像素尺寸和手工列宽计算；`Sc()` 只留给文本测量/系统 API 像素等确实需要的地方。迁移后用 100% 最小窗、150% 默认/最小窗、运行中 100%↔150% 三类截图核对。
 
-**护栏**：不要改回 `AutoScaleMode=None/Inherit`，不要在 WinForms 自动缩放之外又手动 `Scale()`；`NormalizeDpiMinimumSize`、逻辑像素保存、`OnDpiChanged` 日志高度缩放三项缺一不可。详见 `docs/DEVELOPMENT.md` 顶部「高 DPI（150%）缩放修复」与 AGENTS 的“高 DPI 主窗体”条。
+**护栏**：不要改回 `AutoScaleMode=None/Inherit`，不要在 WinForms 自动缩放之外又手动 `Scale()`；`NormalizeDpiMinimumSize`、逻辑像素保存、`OnDpiChanged` 日志高度缩放三项缺一不可。子窗口必须走 `UiFormFit.Configure`，不要退回只有 `AutoScaleMode.Font`；`DpiChanged` 后的最小尺寸修正须延后到 `WM_DPICHANGED` 处理完。详见 `docs/DEVELOPMENT.md` 顶部「Win11 / 高 DPI、拖放与子窗口 UI 审计」和 AGENTS 的“高 DPI 主窗体 / 子窗口 DPI”条。
 
 ## TD-03：打印执行层直接连接 COM、Spooler 和外部工具
 

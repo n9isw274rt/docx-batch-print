@@ -80,7 +80,7 @@
 ## 增删、拖放与自由清单（2026-12-31 补充）
 
 - **来源 Custom**：通过主窗口/工作台拖入文件夹、或从空来源点“新建空组”后进入无来源模式（两个来源单选都不勾选）；顶部提示“直接添加的套组：可继续拖入文件夹或文件”。仍可点任一来源重新生成（会先确认丢弃当前修改）。
-- **拖入文件夹**：主窗口成套模式收到拖放目录（`AddPaths(fromDrop:true)`）时不向主列表散开，而是打开工作台并传入 `initialFolders`（以及同时拖入的散文件 `initialFiles`）。工作台 `DragAcceptFiles + WM_DROPFILES` 接收拖到任意位置的文件/目录，统一走 `ImportPaths`。
+- **拖入文件夹**：主窗口成套模式收到拖放目录（`AddPaths(fromDrop:true)`）时不向主列表散开，而是打开工作台并传入 `initialFolders`（以及同时拖入的散文件 `initialFiles`）。主窗拖放回调不能同步弹模态工作台：`OnDragDrop`/`WM_DROPFILES` 只取路径并 `QueueDropPaths`（`BeginInvoke`）到回调返回后再 `AddPaths`。工作台顶层用 `DragAcceptFiles + WM_DROPFILES` 接收拖入，统一走 `ImportPaths`；子控件（DataGridView/NumericUpDown 等独立 HWND）上的真实 Explorer 拖放覆盖尚未人工验证（见 DEVELOPMENT 的 Win11 UI 审计节）。
   - 文件夹顶层有支持的文档（docx/doc/xlsx/xls/pdf，忽略 `~$*`）→ 按当前方案（默认“华锦签证”：Word 排 J114、PDF 全部、Excel 表 1）用 `SingleFolder` 扫描成一个套组，套组名=文件夹名；被排除/未采用文件同样灰显在清单下方。
   - 文件夹顶层无支持的文档 → 按自然序展开其一级子文件夹，各自重复上述过程（拖入“刘浩宇”这样的父文件夹会自动展开 17 个套组）；无有效文档则不添加并提示。
   - 同一目录路径（忽略大小写）不会重复建组。
@@ -144,5 +144,5 @@
 - 不改打印引擎、串行队列语义、停止语义、成套装订方式；不合并跨文件作业，不自动补打剩余。
 - 不保存跨重启的批次进度；方案中没有路径与文件清单；单套与批量共用 1 份清单交互。
 - `SetRangesForm` 与成套模式旧只读预览入口退役；其他打印模式的现有设置/规则预览/封面逻辑不动。
-- 窗体使用 `AutoScaleMode.Font` + `Dock/Anchor/TableLayout`；工作台默认 1040×640（最小 900×560），进度看板 820×560（最小 720×480），100%/150% 与最小窗均纳入截图验证。
+- 子窗体统一通过 `UiFormFit.Configure` 使用 96-DPI 基准的 `AutoScaleMode.Dpi` + `Dock/Anchor/TableLayout`（不是 `AutoScaleMode.Font`）；工作台默认 1040×640（最小 900×560），进度看板 820×560（最小 720×480），100%/150% 与最小窗均纳入截图验证，真实 Win11 首次即高缩放仍需人工目视。被打开模态窗的菜单项延后到菜单关闭后执行。
 - 默认 Word 排除 `*j114*` 只是可编辑默认值；其他项目可在“保存/编辑高级规则”中改，或导入自己的方案。

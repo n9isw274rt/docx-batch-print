@@ -42,9 +42,7 @@ public sealed class UpdateForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(540, 450);
-        MinimumSize = new Size(540, 450);
+        UiFormFit.Configure(this, new Size(540, 450), new Size(540, 450));
 
         var root = new TableLayoutPanel
         {

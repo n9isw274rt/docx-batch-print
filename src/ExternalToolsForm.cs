@@ -20,8 +20,7 @@ public sealed class ExternalToolsForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(640, 500);
+        UiFormFit.Configure(this, new Size(640, 500));
 
         _wordProgId = Field(current.WordProgId, "Word ProgID（留空自动）");
         _wordProcess = Field(current.WordProcessName, "Word 进程名（留空自动）");

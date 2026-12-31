@@ -26,6 +26,7 @@ public sealed class SetBatchForm : Form
     private readonly IReadOnlyList<string> _initialFolders;
     private readonly IReadOnlyList<string> _initialFiles;
     private readonly ToolTip _tip = new();
+    private ContextMenuStrip? _schemeMenu;
 
     private readonly RadioButton _rbCurrentList;
     private readonly RadioButton _rbFolder;
@@ -104,9 +105,7 @@ public sealed class SetBatchForm : Form
         MinimizeBox = false;
         MaximizeBox = true;
         ShowInTaskbar = false;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(1040, 640);
-        MinimumSize = new Size(900, 560);
+        UiFormFit.Configure(this, new Size(1040, 640), new Size(900, 560));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         Button SmallButton(string text, int minWidth = 72) => new()
@@ -660,7 +659,10 @@ public sealed class SetBatchForm : Form
                 DragFinish(hDrop);
             }
             catch { }
-            if (paths.Count > 0) BeginInvoke(new Action(() => ImportPaths(paths, userInitiated: true)));
+            if (paths.Count > 0) BeginInvoke(new Action(() =>
+            {
+                if (!IsDisposed) ImportPaths(paths, userInitiated: true);
+            }));
             m.Result = IntPtr.Zero;
             return;
         }
@@ -691,7 +693,11 @@ public sealed class SetBatchForm : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _tip.Dispose();
+        if (disposing)
+        {
+            _tip.Dispose();
+            _schemeMenu?.Dispose();
+        }
         base.Dispose(disposing);
     }
 
@@ -717,13 +723,15 @@ public sealed class SetBatchForm : Form
 
     private void ShowSchemeMenu()
     {
+        _schemeMenu?.Dispose();
         var menu = new ContextMenuStrip { ShowItemToolTips = true };
+        _schemeMenu = menu;
         var auto = new ToolStripMenuItem($"{SetBatchPlanner.DefaultSchemeName}（默认规则：Word→PDF→Excel 表1；PDF全部）")
         {
             Checked = _activeSchemeName is null,
             ToolTipText = "内置默认规则：Word 排除 *j114*；PDF 全部文件全部页；Excel 只打第 1 张工作表。可在“保存当前为方案…”里另存并修改规则。",
         };
-        auto.Click += (_, _) => SelectScheme(null);
+        auto.Click += (_, _) => PostMenuAction(() => SelectScheme(null));
         menu.Items.Add(auto);
         if (_library.Count > 0)
         {
@@ -736,28 +744,35 @@ public sealed class SetBatchForm : Form
                     ToolTipText = $"{SetBatchDisplay.GroupingText(scheme.Grouping)} · 默认 {scheme.DefaultCopies} 套 · {scheme.Slots.Count} 个项位",
                 };
                 var picked = scheme;
-                item.Click += (_, _) => SelectScheme(picked);
+                item.Click += (_, _) => PostMenuAction(() => SelectScheme(picked));
                 menu.Items.Add(item);
             }
         }
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("保存当前为方案…（可编辑规则）", null, (_, _) => SaveAsNewScheme());
+        menu.Items.Add("保存当前为方案…（可编辑规则）", null, (_, _) => PostMenuAction(SaveAsNewScheme));
         var edit = new ToolStripMenuItem("编辑当前方案规则…") { Enabled = _activeSchemeName is not null };
-        edit.Click += (_, _) => EditActiveScheme();
+        edit.Click += (_, _) => PostMenuAction(EditActiveScheme);
         menu.Items.Add(edit);
         var reapply = new ToolStripMenuItem("按当前方案重新生成文件夹套组…")
         {
             Enabled = _draft is not null && _draft.Groups.Any(g => !string.IsNullOrEmpty(g.Directory)),
         };
-        reapply.Click += (_, _) => ReapplySchemeToFolderGroups();
+        reapply.Click += (_, _) => PostMenuAction(ReapplySchemeToFolderGroups);
         menu.Items.Add(reapply);
         var delete = new ToolStripMenuItem("删除当前方案…") { Enabled = _activeSchemeName is not null };
-        delete.Click += (_, _) => DeleteActiveScheme();
+        delete.Click += (_, _) => PostMenuAction(DeleteActiveScheme);
         menu.Items.Add(delete);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("导入方案文件…", null, (_, _) => ImportScheme());
-        menu.Items.Add("导出当前方案文件…", null, (_, _) => ExportCurrentScheme());
+        menu.Items.Add("导入方案文件…", null, (_, _) => PostMenuAction(ImportScheme));
+        menu.Items.Add("导出当前方案文件…", null, (_, _) => PostMenuAction(ExportCurrentScheme));
         menu.Show(_btnScheme, new Point(0, _btnScheme.Height));
+    }
+
+    /// <summary>菜单项 Click 返回、菜单关闭后再弹模态窗/MessageBox，避免嵌套菜单模态循环占用鼠标。</summary>
+    private void PostMenuAction(Action action)
+    {
+        try { BeginInvoke(action); }
+        catch (InvalidOperationException) { }
     }
 
     private void SelectScheme(SetScheme? scheme)
@@ -827,10 +842,11 @@ public sealed class SetBatchForm : Form
     private void EditActiveScheme()
     {
         if (_activeSchemeName is null) return;
+        var folderScanned = _source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot);
+        if (folderScanned && !ConfirmDiscardDraft("修改方案规则"))
+            return;
         using var dlg = new SetSchemeForm(_activeScheme with { DefaultCopies = (int)_numCopiesAll.Value });
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("修改方案规则"))
-            return;
         var original = _activeSchemeName;
         var saved = SaveSchemeEntry(dlg.Scheme, original);
         if (saved is null) return;
@@ -1586,8 +1602,9 @@ public sealed class SetBatchForm : Form
         var item = group.Items[row];
         group.Items.RemoveAt(row);
         SetBatchPlanner.NormalizeItemOrder(group);
+        var next = group.Items.Count > 0 ? group.Items[Math.Min(row, group.Items.Count - 1)] : null;
         _draftDirty = true;
-        PopulateItems(group);
+        PopulateItems(group, next);
         RefreshGroupList(_selectedGroupIndex);
         UpdateAttention(group);
         RefreshSummary();

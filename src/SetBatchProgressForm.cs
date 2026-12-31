@@ -30,6 +30,7 @@ public sealed class SetBatchProgressForm : Form
         public int ItemCount { get; }
         public RowState State { get; set; }
         public string Detail { get; set; }
+        public override string ToString() => $"{Name} · {Detail}";
     }
 
     private readonly List<BoardRow> _rows;
@@ -61,12 +62,10 @@ public sealed class SetBatchProgressForm : Form
         Text = "成套打印 · 进度";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.Sizable;
-        MinimizeBox = true;
+        MinimizeBox = false;
         MaximizeBox = false;
         ShowInTaskbar = false;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(820, 560);
-        MinimumSize = new Size(720, 480);
+        UiFormFit.Configure(this, new Size(820, 560), new Size(720, 480));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         _lblHeading = new Label
@@ -361,6 +360,7 @@ public sealed class SetBatchProgressForm : Form
         _btnFinish.Visible = true;
         _btnFinish.Text = "关闭";
         _btnFinish.Enabled = true;
+        ActiveControl = _btnFinish;
         RefreshRows();
     }
 
@@ -379,6 +379,7 @@ public sealed class SetBatchProgressForm : Form
         _btnFinish.Visible = true;
         _btnFinish.Enabled = true;
         _btnFinish.Text = _pending > 0 ? "结束并保留当前组" : "关闭";
+        ActiveControl = _pending > 0 ? _btnContinue : _btnFinish;
         _lblCurrent.Text = _pending > 0
             ? "未开始的组在你确认前不会送出；已成功/已失败的组不会重打。\r\n已送出的作业仍会打印。"
             : "失败或停止时的当前组列表保留在主窗口；详细记录见主窗口日志。";

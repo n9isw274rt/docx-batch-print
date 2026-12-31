@@ -14,9 +14,7 @@ public sealed class PrintPreviewForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(760, 600);
-        MinimumSize = new Size(600, 420);
+        UiFormFit.Configure(this, new Size(760, 600), new Size(600, 420));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         var root = new TableLayoutPanel
@@ -46,7 +44,6 @@ public sealed class PrintPreviewForm : Form
             ScrollBars = ScrollBars.Vertical,
             WordWrap = true,
             BackColor = Color.White,
-            Font = new Font(DefaultFont.FontFamily, 9f),
             Text = report,
             AccessibleName = "打印规则与页数预览",
             Margin = new Padding(0),

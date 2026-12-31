@@ -37,8 +37,7 @@ public sealed class SettingsForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(560, 700);
+        UiFormFit.Configure(this, new Size(560, 700));
 
         _timeout = Number(initialProfile?.TimeoutSec ?? cfg.TimeoutSec, 10, 3600, 10);
         _timeout.AccessibleName = "队列等待超时（秒）";

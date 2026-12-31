@@ -21,9 +21,7 @@ public sealed class PrintChainDiagnosticsForm : Form
         MinimizeBox = false;
         ShowInTaskbar = false;
         StartPosition = FormStartPosition.CenterParent;
-        AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(760, 600);
-        MinimumSize = new Size(600, 420);
+        UiFormFit.Configure(this, new Size(760, 600), new Size(600, 420));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
         var root = new TableLayoutPanel
@@ -53,7 +51,6 @@ public sealed class PrintChainDiagnosticsForm : Form
             ScrollBars = ScrollBars.Vertical,
             WordWrap = true,
             BackColor = Color.White,
-            Font = new Font(DefaultFont.FontFamily, 9f),
             AccessibleName = "打印链路诊断报告",
             Margin = new Padding(0),
         };
@@ -113,12 +110,14 @@ public sealed class PrintChainDiagnosticsForm : Form
         _status.Text = "正在检测（只读，不会打印）…";
         try
         {
-            _text.Text = await PrintChainDiagnostics.DiagnoseAsync(_printer, _snapshot, cts.Token);
+            var report = await PrintChainDiagnostics.DiagnoseAsync(_printer, _snapshot, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested) return;
+            _text.Text = report;
             _text.SelectionStart = 0;
             _status.Text = $"检测完成 {DateTime.Now:HH:mm:ss}（只读）";
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex)
+        catch (Exception ex) when (!IsDisposed && !cts.IsCancellationRequested)
         {
             _text.Text = "诊断失败：" + ex.Message;
             _status.Text = "检测失败";

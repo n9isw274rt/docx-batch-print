@@ -32,6 +32,7 @@ public sealed class MainForm : Form
     private LinkLabel _lnkCoverSequence = null!;
     private LinkLabel _lnkBatchSet = null!;
     private ContextMenuStrip _coverSeqMenu = null!;
+    private ContextMenuStrip? _contextMenu;
     private ToolTip? _modeHintTip;
     private ComboBox _cboCoverSource = null!;
     private Button _btnSwapCover = null!;
@@ -115,6 +116,7 @@ public sealed class MainForm : Form
     private CancellationTokenSource? _statusCts;
     private int _statusSeq;
     private bool _allowClose;
+    private bool _closeInProgress;
     private bool _settingsImportedPendingRestart;
     private int _runTotal;
     private int _runDone;
@@ -133,7 +135,7 @@ public sealed class MainForm : Form
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)!; } catch { }
 
         _updateTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.UpdateCheckIntervalMin, 5, 1440) * 60 * 1000 };
-        _updateTimer.Tick += (_, _) => { if (!_running) _ = CheckForUpdatesAsync(); };
+        _updateTimer.Tick += (_, _) => { if (!_running && !_batchRunning) _ = CheckForUpdatesAsync(); };
         _statusTimer = new System.Windows.Forms.Timer { Interval = Math.Clamp(_cfg.StatusRefreshSec, 3, 3600) * 1000 };
         _statusTimer.Tick += (_, _) => { if (!_running) _ = RefreshSelectedStatusAsync(showProgress: false); };
         Shown += (_, _) => BeginInvoke(new Action(ApplySavedLogHeight));
@@ -733,7 +735,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ReadOnly = true,
             BorderStyle = BorderStyle.None,
-            Font = new Font("Consolas", 9F),
+            Font = new Font("Consolas", DefaultFont.SizeInPoints),
             BackColor = Color.White,
             DetectUrls = false,
             WordWrap = false,
@@ -1210,7 +1212,7 @@ public sealed class MainForm : Form
                 ? "两个文件：先补 P−N 份封皮，再循环 N 次（封皮 → 内容）。"
                 : "同一文档：第 1 页按封皮，其余按内容；需 P≥N。",
         };
-        def.Click += (_, _) => SelectCoverSequence(string.Empty);
+        def.Click += (_, _) => PostToUi(() => SelectCoverSequence(string.Empty));
         _coverSeqMenu.Items.Add(def);
 
         if (_cfg.CoverSequenceTemplates.Count > 0) _coverSeqMenu.Items.Add(new ToolStripSeparator());
@@ -1227,12 +1229,12 @@ public sealed class MainForm : Form
                     : $"{template.Pattern}  →  {CoverSequenceParser.DescribeSteps(plan.Steps)}（封皮 {plan.CoverCopies} 份、内容 {plan.ContentCopies} 份）",
             };
             var id = template.Id;
-            item.Click += (_, _) => SelectCoverSequence(id);
+            item.Click += (_, _) => PostToUi(() => SelectCoverSequence(id));
             _coverSeqMenu.Items.Add(item);
         }
         _coverSeqMenu.Items.Add(new ToolStripSeparator());
         var manage = new ToolStripMenuItem("管理顺序模板…");
-        manage.Click += (_, _) => ManageCoverSequences();
+        manage.Click += (_, _) => PostToUi(ManageCoverSequences);
         _coverSeqMenu.Items.Add(manage);
     }
 
@@ -1662,15 +1664,17 @@ public sealed class MainForm : Form
     private void BuildContextMenu()
     {
         var menu = new ContextMenuStrip();
-        menu.Items.Add("打印选中(&P)", null, (_, _) => PrintSelectedOnly());
-        menu.Items.Add("移除选中(&R)", null, (_, _) => RemoveSelected());
-        menu.Items.Add("打开文档(&D)", null, (_, _) => OpenSelectedFile());
-        menu.Items.Add("打开所在文件夹(&O)", null, (_, _) => OpenContainingFolder());
+        _contextMenu = menu;
+        void Add(string text, Action action) => menu.Items.Add(text, null, (_, _) => PostToUi(action));
+        Add("打印选中(&P)", PrintSelectedOnly);
+        Add("移除选中(&R)", RemoveSelected);
+        Add("打开文档(&D)", OpenSelectedFile);
+        Add("打开所在文件夹(&O)", OpenContainingFolder);
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
-        menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
-        menu.Items.Add("规则与页数预览(&V)…", null, (_, _) => ShowPrintPreview());
-        menu.Items.Add("成套清单(&L)…", null, (_, _) => OpenSetBatchWorkbench(preferFolder: false));
+        Add("添加文件(&A)…", AddFilesDialog);
+        Add("清空列表(&C)", ClearList);
+        Add("规则与页数预览(&V)…", ShowPrintPreview);
+        Add("成套清单(&L)…", () => OpenSetBatchWorkbench(preferFolder: false));
         menu.Opening += (_, _) =>
         {
             var hasSelection = _list.SelectedItems.Count > 0;
@@ -1702,7 +1706,7 @@ public sealed class MainForm : Form
     {
         if (e.Control && e.KeyCode == Keys.O) { AddFilesDialog(); e.Handled = true; }
         else if (e.Control && e.KeyCode == Keys.Enter) { _btnStart.PerformClick(); e.Handled = true; }
-        else if (e.KeyCode == Keys.F5) { if (!_running) LoadPrinters(); e.Handled = true; }
+        else if (e.KeyCode == Keys.F5) { if (!_running && !_batchRunning) LoadPrinters(); e.Handled = true; }
     }
 
     // ------------------------------------------------------------------ 打印机
@@ -1981,9 +1985,8 @@ public sealed class MainForm : Form
             return;
         }
 
-        if (_running) { Log("打印中，先停止再添加文件。"); return; }
         if (e.Data?.GetData(DataFormats.FileDrop) is not string[] paths) return;
-        AddPaths(paths, fromDrop: true);
+        QueueDropPaths(paths);
     }
 
     private void OnItemDrag(object? sender, ItemDragEventArgs e)
@@ -2117,8 +2120,7 @@ public sealed class MainForm : Form
                 ResetDropHighlight();
                 if (paths.Count > 0)
                 {
-                    if (_running) Log("打印中，先停止再添加文件。");
-                    else AddPaths(paths, fromDrop: true);
+                    QueueDropPaths(paths);
                 }
             }
             catch { }
@@ -2126,6 +2128,29 @@ public sealed class MainForm : Form
             return;
         }
         base.WndProc(ref m);
+    }
+
+    /// <summary>
+    /// 拖放完成后再处理路径：不能在 OLE DragDrop / WM_DROPFILES 回调里同步弹模态窗口，
+    /// 否则 Explorer 的拖放循环和鼠标捕获会一直等到窗口关闭（表现为鼠标被勾住/卡住）。
+    /// </summary>
+    private void QueueDropPaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) return;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                if (_running || _batchRunning)
+                {
+                    Log("打印中，先停止再添加文件。");
+                    return;
+                }
+                AddPaths(paths, fromDrop: true);
+            }));
+        }
+        catch (InvalidOperationException) { }
     }
 
     private void AddFilesDialog()
@@ -2581,7 +2606,7 @@ public sealed class MainForm : Form
         UpdateForm? dlg = null;
         try
         {
-            using (dlg = new UpdateForm(info, _pendingZip, _running, _pendingZipFromGitee))
+            using (dlg = new UpdateForm(info, _pendingZip, _running || _batchRunning, _pendingZipFromGitee))
             {
                 dlg.ShowDialog(this);
 
@@ -2746,7 +2771,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             Log($"[错误] 打开文档失败：{ex.Message}");
-            MessageBox.Show("无法打开该文档：\r\n" + ex.Message, "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, "无法打开该文档：\r\n" + ex.Message, "打开失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -2980,7 +3005,7 @@ public sealed class MainForm : Form
         var printer = Selected;
         if (printer is null)
         {
-            MessageBox.Show("没有选中打印机。", "提示");
+            MessageBox.Show(this, "没有选中打印机。", "提示");
             board.Close();
             return;
         }
@@ -3081,6 +3106,9 @@ public sealed class MainForm : Form
         {
             _setStopRequested = false;
             SetRunningUi(false);
+            if (board.WindowState == FormWindowState.Minimized) board.WindowState = FormWindowState.Normal;
+            board.Activate();
+            board.BringToFront();
             var names = string.Join("、", continuation.Groups.Take(4).Select(g => g.Name));
             if (continuation.Groups.Count > 4) names += " 等";
             SetProgressText($"成套已停在当前组：成功 {_setBatchSucceeded}/{total} 组，失败/停止 {_setBatchFailed} 组，{continuation.Groups.Count} 组未开始（{names}）");
@@ -3333,10 +3361,10 @@ public sealed class MainForm : Form
         var items = subset is { Count: > 0 }
             ? subset.ToList()
             : _list.Items.Cast<ListViewItem>().ToList();
-        if (items.Count == 0) { MessageBox.Show("列表是空的，先把文件拖进来。", "提示"); return; }
+        if (items.Count == 0) { MessageBox.Show(this, "列表是空的，先把文件拖进来。", "提示"); return; }
 
         var printer = Selected;
-        if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+        if (printer is null) { MessageBox.Show(this, "没有选中打印机。", "提示"); return; }
         if (overrideFilePair is null && overridePairPlan is null && overrideSameDocPlan is null &&
             items.Count > 2 && SelectedModeIndex == 1 && CoverSourceIndex == 1)
         {
@@ -3358,13 +3386,13 @@ public sealed class MainForm : Form
         var allSpreadsheets = items.All(i => PrintFileKinds.TryGetKind((string)i.Tag!, out var kind) && kind == PrintFileKind.Spreadsheet);
         if (mode != 0 && items.Any(i => !PrintFileKinds.IsWord((string)i.Tag!)))
         {
-            MessageBox.Show("封面/内容分打和封皮按页分打目前只支持 docx 文档。\r\n表格（xlsx/xls）和 PDF 请切换到「日常打印」。",
+            MessageBox.Show(this, "封面/内容分打和封皮按页分打目前只支持 docx 文档。\r\n表格（xlsx/xls）和 PDF 请切换到「日常打印」。",
                 "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (mode == 0 && PrintPlanBuilder.ParsePageRanges(pagesText, 0, out var pageError, allSpreadsheets ? "工作表" : "页") is null)
         {
-            MessageBox.Show(pageError, "页范围", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, pageError, "页范围", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         if (mode == 1)
@@ -3374,7 +3402,7 @@ public sealed class MainForm : Form
             var sequenceTemplate = SelectedCoverTemplate;
             if (sequenceTemplate is null && cover < content)
             {
-                MessageBox.Show($"封皮份数（{cover}）不能小于内容份数（{content}）。", "打印方案",
+                MessageBox.Show(this, $"封皮份数（{cover}）不能小于内容份数（{content}）。", "打印方案",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -3382,7 +3410,7 @@ public sealed class MainForm : Form
             {
                 if (items.Count != 2)
                 {
-                    MessageBox.Show(
+                    MessageBox.Show(this,
                         $"「封面/内容分打」选择「两个文件」时，需要 1 对（2 个）或成对的多个 Word 文档（当前 {items.Count} 个，不能是奇数/单个）。\r\n多对会按文件名自动配对；请检查列表或分批打印。",
                         "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
@@ -3392,7 +3420,7 @@ public sealed class MainForm : Form
                 var pair = overrideFilePair ?? CoverFilePairer.Pair(firstPath, secondPath, _dualSwap);
                 if (pair is null)
                 {
-                    MessageBox.Show("无法把这两个文件配成「封皮 + 内容」，请使用两个不同的 Word 文档。",
+                    MessageBox.Show(this, "无法把这两个文件配成「封皮 + 内容」，请使用两个不同的 Word 文档。",
                         "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
@@ -3408,7 +3436,7 @@ public sealed class MainForm : Form
                     pairPlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out var patternError);
                     if (pairPlan is null)
                     {
-                        MessageBox.Show($"顺序模板「{CoverSequenceDisplayName(sequenceTemplate)}」无效：{patternError}",
+                        MessageBox.Show(this, $"顺序模板「{CoverSequenceDisplayName(sequenceTemplate)}」无效：{patternError}",
                             "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
@@ -3418,7 +3446,7 @@ public sealed class MainForm : Form
                     pairPlan = CoverPairPlanBuilder.Build(cover, content, out var pairPlanError);
                     if (pairPlan is null)
                     {
-                        MessageBox.Show(pairPlanError ?? "双文件分套参数无效。", "打印方案",
+                        MessageBox.Show(this, pairPlanError ?? "双文件分套参数无效。", "打印方案",
                             MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
@@ -3427,7 +3455,7 @@ public sealed class MainForm : Form
                 var contentItem = items.FirstOrDefault(i => string.Equals((string)i.Tag!, pair.ContentPath, StringComparison.OrdinalIgnoreCase));
                 if (coverItem is null || contentItem is null)
                 {
-                    MessageBox.Show("封皮/内容文件配对失败，请重新添加这两个文件。", "打印方案",
+                    MessageBox.Show(this, "封皮/内容文件配对失败，请重新添加这两个文件。", "打印方案",
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
@@ -3446,7 +3474,7 @@ public sealed class MainForm : Form
                     coverPageSequencePlan = CoverSequenceParser.Parse(sequenceTemplate.Pattern, out var sequenceError);
                     if (coverPageSequencePlan is null)
                     {
-                        MessageBox.Show($"顺序模板「{CoverSequenceDisplayName(sequenceTemplate)}」无效：{sequenceError}",
+                        MessageBox.Show(this, $"顺序模板「{CoverSequenceDisplayName(sequenceTemplate)}」无效：{sequenceError}",
                             "打印方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
@@ -3469,14 +3497,14 @@ public sealed class MainForm : Form
         var pdfEditorPath = PdfXChangeCli.FindEditorPath(_cfg.ExternalPdfEditorPath);
         if (hasPdf && pdfEditorPath is null)
         {
-            MessageBox.Show("没有找到 PDF-XChange Editor，无法打印 PDF。\r\n请在「设置 → 外部工具」中检查或填写 PDF-XChange 路径。",
+            MessageBox.Show(this, "没有找到 PDF-XChange Editor，无法打印 PDF。\r\n请在「设置 → 外部工具」中检查或填写 PDF-XChange 路径。",
                 "缺少 PDF 工具", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         var spreadsheetProgId = ExternalTools.ResolveSpreadsheetProgId(_cfg.ExternalSpreadsheetProgId);
         if (hasSpreadsheet && Type.GetTypeFromProgID(spreadsheetProgId) is null)
         {
-            MessageBox.Show($"没有找到 {ExternalTools.SpreadsheetDisplayName(spreadsheetProgId)}（{spreadsheetProgId}），无法打印 xlsx/xls 表格。\r\n请在「设置 → 外部工具」中检查。",
+            MessageBox.Show(this, $"没有找到 {ExternalTools.SpreadsheetDisplayName(spreadsheetProgId)}（{spreadsheetProgId}），无法打印 xlsx/xls 表格。\r\n请在「设置 → 外部工具」中检查。",
                 "缺少表格组件", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
@@ -3549,7 +3577,7 @@ public sealed class MainForm : Form
         SetRunningUi(true);
         // 去掉列表的选中态和虚线焦点框，并让焦点落到"停止"上，打印时界面更干净
         _list.SelectedItems.Clear();
-        _btnStop.Focus();
+        if (setContext is null) _btnStop.Focus();
         if (setContext is not null)
             Log($"{(setContext.GroupNumber > 0 ? $"第 {setContext.GroupNumber}/{setContext.GroupCount} 组「{setContext.GroupName}」· " : string.Empty)}" +
                 $"成套第 {setContext.SetNumber}/{setContext.SetCount} 套 · 第 {setContext.ItemNumber}/{setContext.ItemCount} 项：{Path.GetFileName(tasks[0].Path)}（{setContext.Scope}）→ {printer.Name}");
@@ -3624,7 +3652,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             Log("[错误] " + ex.Message);
-            if (setContext is null) MessageBox.Show(ex.Message, "打印失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (setContext is null) MessageBox.Show(this, ex.Message, "打印失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
@@ -3919,6 +3947,7 @@ public sealed class MainForm : Form
     private async void OnFormClosing(object? sender, FormClosingEventArgs e)
     {
         if (_allowClose) { SaveSettings(); return; }
+        if (_closeInProgress) { e.Cancel = true; return; }
 
         if (_batchRunning)
         {
@@ -3940,13 +3969,14 @@ public sealed class MainForm : Form
 
         if (_running)
         {
-            if (MessageBox.Show($"正在打印（{_runDone}/{_runTotal}）。退出会中断后面的文件，当前这份仍会送出。\r\n确定退出？",
+            if (MessageBox.Show(this, $"正在打印（{_runDone}/{_runTotal}）。退出会中断后面的文件，当前这份仍会送出。\r\n确定退出？",
                     "还在打印", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
                 e.Cancel = true;
                 return;
             }
 
+            _closeInProgress = true;
             e.Cancel = true;
             _cts?.Cancel();
             Log("正在收尾…");
@@ -4037,6 +4067,8 @@ public sealed class MainForm : Form
             _progressTip = null;
             _coverSeqMenu?.Dispose();
             _coverSeqMenu = null!;
+            _contextMenu?.Dispose();
+            _contextMenu = null;
         }
         base.Dispose(disposing);
     }
