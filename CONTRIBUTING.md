@@ -30,6 +30,12 @@
 - 符号：`src` 与测试项目的 **Debug 保留 PDB** 供本地排错，**Release 均不产出 PDB**（`DebugType` 按配置区分），不要改回全部无符号或 Release 带 PDB。
 - 换行与格式：`.gitattributes` 规定仓库文本统一以 **LF** 存储和检出，仅 Windows 的 `.cmd` / `.bat` 例外保留 **CRLF**；`.editorconfig` 同步（`end_of_line = lf`，`*.{cmd,bat}` 为 `crlf`）。`*.png/*.ico/*.docx/*.xls/*.xlsx/*.pdf` 为二进制不做换行转换。不要提交 CRLF 混用或其他不符合 `.editorconfig` 的改动。
 
+### 本地单文件打包
+
+- 开发者本地要一个包含当前源码（含未发版改动）的单文件 exe：`pwsh -NoProfile -File tools\build-single.ps1`。脚本默认先运行 `tools\check.ps1`，再以和 release workflow 相同的参数（`-c Release -r win-x64 --self-contained false -p:PublishSingleFile=true`）发布到 `out\single\DocxPrint.exe`，同时生成版本化副本（`DocxPrint-v<版本>-<短commit>[-dirty]-win-x64.exe`）、`SHA256SUMS.txt`、`build-info.json`（版本、commit、dirty、SDK、大小、SHA256、是否单文件等），并更新 `out\DocxPrint-current-single-win-x64.exe`。发布先写到 `out\.single-staging-*` 临时目录，完成后再复制，避免混杂 dll/json。
+- 这是**本地开发用**框架依赖单文件（只需一个 exe，目标机仍需 .NET 8 Desktop Runtime），不是正式 Release 资产；正式发版仍由 `tools\release.ps1` 触发 CI 构建并出 GitHub/Gitee 资产。版本默认取 `src\DocxPrint.csproj` 的 `<Version>`，可用 `-Version <版本>` 覆盖；`-OutputDir <目录>` 可改输出目录（默认 `out\single`）。
+- 正在运行旧 exe 锁住构建产物时统一检查会失败，脚本会提示；可先关闭程序，或加 `-SkipCheck` 仅打包当前源码（仍会构建 Release）。脚本按与 `check.ps1` 相同的顺序探测 `global.json` 所需 SDK。
+
 ### 本地 pre-push 钩子
 
 - `.githooks/pre-push`：推送到 `main` 前自动运行 `tools\check.ps1`（非 `main` 分支与纯 tag 推送不重复运行）；找不到 `pwsh` 或检查失败会拒绝推送。
@@ -105,6 +111,7 @@ pwsh tools\release.ps1 -Mode light -Bump revision -Note "修复了……" -Token
 - **手动只维护**：代码 + `CHANGELOG.md [Unreleased]`（用户可见变化）；只在确实变化时更新 `README.md`（用法/限制）、`AGENTS.md`（只留硬约束与入口索引）、`docs/DEVELOPMENT.md`（实现/手工验证）与截图。**不为每版写 releases notes，也不为每版改 AGENTS/DEVELOPMENT**。
 - **脚本自动生成/追加**：
   - `tools\check.ps1`：统一检查（锁定还原、Release 构建 `-warnaserror`、Release 测试、格式校验），由本地/钩子/CI/release 共用。
+  - `tools\build-single.ps1`：本地单文件打包（默认先跑 `tools\check.ps1` → 框架依赖单文件发布 → 校验/版本/提交信息、SHA256，产物在 `out\single`；不改版本号、不推送/不发布）。
   - `tools\release.ps1`：版本号（csproj）、CHANGELOG 收口、`docs/release-notes/vX.md` 生成、提交/tag/推送、CI 等待、Gitee 镜像、GitHub Release 说明；完整模式再追加 `docs/DEVELOPMENT.md` 自动验证记录并更新 `docs/screenshot-update.png`。
   - `tools\mirror-gitee.ps1`：Gitee 镜像与回读校验。
   - `tools\verify-upgrade.ps1`：上一版→新版本的实际升级验证（可单独重跑）。
@@ -118,6 +125,6 @@ pwsh tools\release.ps1 -Mode light -Bump revision -Note "修复了……" -Token
 ## 目录约定
 
 - `src/` 代码；`docs/` 文档（开发说明、每版 release notes、历史设计记录、截图）；`.github/` 工作流与 Issue 模板（不设 PR 模板）
-- `tools/` 仅放项目自身需要的脚本：`check.ps1`、`make-icon.ps1`、`mirror-gitee.ps1`、`release.ps1`、`verify-upgrade.ps1`
+- `tools/` 仅放项目自身需要的脚本：`build-single.ps1`、`check.ps1`、`make-icon.ps1`、`mirror-gitee.ps1`、`release.ps1`、`verify-upgrade.ps1`
 - `.githooks/pre-push`：本地推送前检查钩子（需 `git config core.hooksPath .githooks`）
 - 根目录工具链/格式/忽略文件：`global.json`、`.gitattributes`、`.editorconfig`、`.gitignore`、测试项目的 `tests/DocxPrint.Tests/packages.lock.json`；本地原型、设计稿等可能含内网环境信息，按 `.gitignore` 不入库

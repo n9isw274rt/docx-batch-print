@@ -2,6 +2,12 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 本地单文件打包自动化（未发版，2026-12-31 补充）
+
+- 新增 `tools/build-single.ps1`（参数 `-SkipCheck`、`-Version`、`-OutputDir`）：默认先调用 `tools/check.ps1`（统一还原/Release 构建 -warnaserror/Release 测试/格式），通过后按 release workflow 相同参数 `dotnet publish src/DocxPrint.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true [-p:Version=…] -o <staging>` 发布；写到 `out/.single-staging-<guid>`，成功后复制到输出目录（默认 `out/single`）——`DocxPrint.exe`、版本化副本 `DocxPrint-v<Version>-<shortsha>[-dirty]-win-x64.exe`、`SHA256SUMS.txt`、`build-info.json`，并更新 `out/DocxPrint-current-single-win-x64.exe`。输出目录中旧的本脚本产物会先清理；自定义 `-OutputDir` 时不会改默认区的 latest 副本。SDK 探测顺序与 `check.ps1` 一致；脚本检查 staging 是否只有单个 exe 并把结果写入 `singleFileOnly`。
+- 用法已写入 `CONTRIBUTING.md`（工具链/脚本清单/目录约定）、`AGENTS.md`（入口命令）和 `README.md`（开发者本地打包提示）。定位：**本地开发/测试包**，不改 csproj 版本/CHANGELOG、不推送、不发布；默认是框架依赖单文件（只需一个 exe，目标机仍需 .NET 8 Desktop Runtime；正式资产由 release CI 产出）。若运行中的旧 exe 锁住默认构建输出，检查会失败并提示关闭程序或 `-SkipCheck`。
+- 验证：实际运行 `pwsh -NoProfile -File tools\build-single.ps1` 通过统一检查（0 警告、406 项测试通过、格式通过）并完成单文件发布：`out/single/DocxPrint.exe` 731,324 bytes、文件版本 1.5.4.0、SHA256 `9DD90A3F9D96494FA9B1ACA3055F51939F74582EDF2B18DBBEC9B916810A9322`，发布 staging 仅含 1 个 exe（`singleFileOnly=true`），`SHA256SUMS.txt`/`build-info.json`/版本化副本与 `out/DocxPrint-current-single-win-x64.exe` 均生成；`-SkipCheck` 路径单独跑通（首次试跑发现 PowerShell 变量名大小写不敏感导致 `$Version` 被 SDK 查询结果覆盖，已改用 `$buildVersion`/`$sdkOutput` 修复并复测）。单文件宿主 `--selftest`（无参数说明用法）返回 2，可正常启动；未做代码签名。
+
 ## 华锦签证默认规则与方案入口恢复（未发版，2026-12-31 补充）
 
 - **默认规则改名/PDF 全部**：`SetBatchPlanner.DefaultSchemeName = "华锦签证"`，`CreateAutoScheme()` 名称改为该值；Word 仍排除 `*j114*`、Excel 仍默认范围 `1`；PDF 项位 `MultiMatch` 由 `Confirm` 改为 `All`（文件夹内全部 PDF 自动勾选、全部页，按文件名自然序），`CreateStarterScheme()` 的 PDF 也改为 `All`。内置默认不写入本机方案库；`SetBatchForm` 方案按钮/菜单/提示显示默认名，导出默认规则文件名用“华锦签证”。`SaveSchemeEntry` 保留内置名：另存默认建议“华锦签证 副本”，自定义保存/编辑拒绝“华锦签证”同名；导入同名自动加“ 导入”并去重。

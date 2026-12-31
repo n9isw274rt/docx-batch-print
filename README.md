@@ -341,6 +341,7 @@ attrib -R "C:\路径\DocxPrint.exe"
 
 - 隐私：程序不收集或上报使用数据，仅在检查更新时访问 GitHub Releases，下载更新包时访问 Gitee 镜像（Gitee 失败时回退 GitHub）；配置与日志只保存在本机。
 - 开发 / 贡献：见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)、[CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。
+- 开发者本地拿当前源码的单文件 exe：`pwsh -NoProfile -File tools\build-single.ps1`（先统一检查再发布到 `out\single\DocxPrint.exe`；这是本地开发包，不是正式 Release，目标机仍需 .NET 8 Desktop Runtime）。
 
 ## 许可证
 

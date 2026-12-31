@@ -8,6 +8,7 @@ WinForms/.NET 8: `.docx/.doc`、`.xlsx/.xls` 默认经 WPS COM 直接打印, `.p
 
 ```powershell
 pwsh -NoProfile -File tools\check.ps1   # 锁定还原 / Release 构建 -warnaserror / Release 测试 / 格式
+pwsh -NoProfile -File tools\build-single.ps1 [-SkipCheck]  # 当前源码→单文件 exe（out\single，非发版）
 DocxPrint.exe --selftest "D:\某文件夹" priPrinter 1
 ```
 
