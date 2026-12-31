@@ -33,7 +33,7 @@
 
 - `mirror-gitee.ps1`：`Invoke-Gitee` 失败只报 curl 退出码，不再拼接含 token 的 URL；统一 `Protect-Secret` 与 trap 脱敏，输出经过脱敏；`release.ps1` 通过环境变量 `GITEE_TOKEN` 传给镜像脚本并在 finally 恢复，不再把 token 放子进程 argv（直接调用 `-Token` 仍兼容）。本机 curl 参数中仍可能短暂出现 token，属已知残留。
 - `release.ps1`：完整模式预检 `curl -I` 加 `-f`；`digest` 严格匹配 `sha256:<64 hex>`，完整模式为空/无效即失败；light 模式（含显式 `-Version`）只能递增第四位版本；完整模式升级验证结果写回前校验 `result.sha256` 与资产 digest 一致，文案改为“与 GitHub Release 资产 digest 一致”。`verify-upgrade.ps1`：上一版下载写 `.part`、加 `-f`、失败清理，`ExpectedSha256` 为空时明确提示跳过且不作一致性声明；上一版 exe 仍只校验存在/大小，未核哈希。
-- 当前验证：隔离副本执行 `tools\check.ps1` 通过（Release 0 警告、448 项测试通过、格式通过）；脚本 AST 解析和只读脱敏/版本守卫自测通过；`out/UiTweakProbe` 全部通过。默认路径的最终 `tools\check.ps1` 需等用户关闭正在运行的旧构建后再复跑，打包另记。
+- 最终验证结果：旧实例关闭后，在仓库默认路径执行 `tools\check.ps1` 通过（Release 0 警告、448 项测试全部通过、格式通过）；真实三格式 `--selftest`（1 个 docx + 1 个 xlsx + 1 个 PDF → priPrinter 1 份）成功 3/3、用时 35.9s；`out/UiTweakProbe` 全部 PASS；`UiFormsProbe` 生成 100%/150% 子窗体截图并核对、`BatchSmoke` 退出码 0（17 组/51 项/102 次等既有场景通过）；`WorkbenchFlowSmoke` 本轮未重跑。脚本 AST 解析与只读脱敏/版本守卫自测通过。本地普通单文件 753,852 字节、自包含单文件 146,782,699 字节，校验值和构建信息见 `out/single`、`out/selfcontained` 的 `SHA256SUMS.txt`/`build-info.json`；未 push、未发版。
 
 ## 技术债、卡顿与跨环境适配治理（未发版，2026-12-31 补充）
 
