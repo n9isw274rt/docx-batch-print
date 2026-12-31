@@ -44,6 +44,8 @@ public sealed record SetScheme(
 /// <summary>预检草稿里的一套（一个子文件夹或整个文件夹）；可人工勾选、调序、改范围和套数。</summary>
 public sealed class SetBatchGroupDraft
 {
+    /// <summary>生成/重新生成该套组时使用的规则方案；为空时回退到草稿方案。自由清单里各套组可来自不同方案。</summary>
+    public SetScheme? Scheme { get; set; }
     public string Name { get; set; } = string.Empty;
     public string Directory { get; set; } = string.Empty;
     public int Copies { get; set; }

@@ -16,7 +16,6 @@ public enum SetBatchSource
 /// </summary>
 public sealed class SetBatchForm : Form
 {
-    private const string AutoSchemeLabel = "自动识别";
     private static readonly Color GreenText = Color.FromArgb(0, 110, 60);
     private static readonly Color AmberText = Color.FromArgb(146, 64, 14);
     private static readonly Color RedText = Color.Firebrick;
@@ -170,7 +169,7 @@ public sealed class SetBatchForm : Form
         _btnBrowse.Click += (_, _) => BrowseRoot();
         _btnScheme = new Button
         {
-            Text = "方案：自动识别 ▾",
+            Text = $"方案：{SetBatchPlanner.DefaultSchemeName} ▾",
             AutoSize = false,
             Width = 250,
             Height = 28,
@@ -709,17 +708,21 @@ public sealed class SetBatchForm : Form
 
     private void UpdateSchemeButton()
     {
-        var name = _activeSchemeName ?? AutoSchemeLabel;
+        var name = _activeSchemeName ?? SetBatchPlanner.DefaultSchemeName;
         _btnScheme.Text = $"方案：{name} ▾";
         _tip.SetToolTip(_btnScheme, _activeSchemeName is null
-            ? "当前使用自动识别规则（Word → PDF → Excel 工作表 1），无需先配置方案。\r\n点击可保存为可复用方案、编辑高级规则或导入/导出方案。"
-            : $"当前方案：{_activeSchemeName}\r\n{SetBatchDisplay.GroupingText(_activeScheme.Grouping)} · 默认 {_activeScheme.DefaultCopies} 套 · {_activeScheme.Slots.Count} 个项位。\r\n点击可切换方案、另存/编辑规则或导入/导出。");
+            ? "当前使用内置默认规则「华锦签证」：Word（默认排除 *j114*）→ PDF（全部文件、全部页）→ Excel（默认工作表 1）。\r\n点击可保存为可复用方案、编辑高级规则、重新生成文件夹套组或导入/导出方案。"
+            : $"当前方案：{_activeSchemeName}\r\n{SetBatchDisplay.GroupingText(_activeScheme.Grouping)} · 默认 {_activeScheme.DefaultCopies} 套 · {_activeScheme.Slots.Count} 个项位。\r\n点击可切换方案、另存/编辑规则、重新生成文件夹套组或导入/导出。");
     }
 
     private void ShowSchemeMenu()
     {
         var menu = new ContextMenuStrip { ShowItemToolTips = true };
-        var auto = new ToolStripMenuItem($"自动识别（Word → PDF → Excel 工作表 1）") { Checked = _activeSchemeName is null };
+        var auto = new ToolStripMenuItem($"{SetBatchPlanner.DefaultSchemeName}（默认规则：Word→PDF→Excel 表1；PDF全部）")
+        {
+            Checked = _activeSchemeName is null,
+            ToolTipText = "内置默认规则：Word 排除 *j114*；PDF 全部文件全部页；Excel 只打第 1 张工作表。可在“保存当前为方案…”里另存并修改规则。",
+        };
         auto.Click += (_, _) => SelectScheme(null);
         menu.Items.Add(auto);
         if (_library.Count > 0)
@@ -742,6 +745,12 @@ public sealed class SetBatchForm : Form
         var edit = new ToolStripMenuItem("编辑当前方案规则…") { Enabled = _activeSchemeName is not null };
         edit.Click += (_, _) => EditActiveScheme();
         menu.Items.Add(edit);
+        var reapply = new ToolStripMenuItem("按当前方案重新生成文件夹套组…")
+        {
+            Enabled = _draft is not null && _draft.Groups.Any(g => !string.IsNullOrEmpty(g.Directory)),
+        };
+        reapply.Click += (_, _) => ReapplySchemeToFolderGroups();
+        menu.Items.Add(reapply);
         var delete = new ToolStripMenuItem("删除当前方案…") { Enabled = _activeSchemeName is not null };
         delete.Click += (_, _) => DeleteActiveScheme();
         menu.Items.Add(delete);
@@ -755,7 +764,8 @@ public sealed class SetBatchForm : Form
     {
         if (scheme is null ? _activeSchemeName is null : string.Equals(scheme.Name, _activeSchemeName, StringComparison.OrdinalIgnoreCase))
             return;
-        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("切换方案"))
+        var folderScanned = _source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot);
+        if (folderScanned && !ConfirmDiscardDraft("切换方案"))
             return;
         if (scheme is null)
         {
@@ -766,20 +776,32 @@ public sealed class SetBatchForm : Form
         {
             _activeSchemeName = scheme.Name;
             _activeScheme = scheme;
-            _updatingCopies = true;
-            _numCopiesAll.Value = Math.Clamp(scheme.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
-            _updatingCopies = false;
+            if (_source == SetBatchSource.Folder)
+            {
+                _updatingCopies = true;
+                _numCopiesAll.Value = Math.Clamp(scheme.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
+                _updatingCopies = false;
+            }
         }
         UpdateSchemeButton();
-        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
+        if (folderScanned)
+        {
+            RebuildDraft();
+        }
+        else
+        {
+            _lblItemHint.Text = $"已切换方案为「{_activeSchemeName ?? SetBatchPlanner.DefaultSchemeName}」：现有清单不变；之后新增的文件夹/文件按新方案生成，需要重扫已有文件夹套组请点方案菜单里的“按当前方案重新生成文件夹套组…”。";
+            _lblItemHint.ForeColor = GreenText;
+        }
     }
 
     private void SaveAsNewScheme()
     {
         var suggested = _activeSchemeName is null
-            ? "我的成套方案"
+            ? SetBatchPlanner.DefaultSchemeName + " 副本"
             : _activeSchemeName + " 副本";
-        suggested = SetSchemeStore.MakeUniqueName(suggested, _library.Select(s => s.Name));
+        suggested = SetSchemeStore.MakeUniqueName(suggested,
+            _library.Select(s => s.Name).Append(SetBatchPlanner.DefaultSchemeName));
         var seed = _activeScheme with
         {
             Name = suggested,
@@ -795,6 +817,11 @@ public sealed class SetBatchForm : Form
         _numCopiesAll.Value = Math.Clamp(saved.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
         _updatingCopies = false;
         UpdateSchemeButton();
+        if (_source != SetBatchSource.Folder || string.IsNullOrEmpty(_folderRoot))
+        {
+            _lblItemHint.Text = $"已保存方案「{saved.Name}」。当前清单保持不变；需要按新方案重扫现有文件夹套组时，请用方案菜单里的“按当前方案重新生成文件夹套组…”。";
+            _lblItemHint.ForeColor = GreenText;
+        }
     }
 
     private void EditActiveScheme()
@@ -824,6 +851,13 @@ public sealed class SetBatchForm : Form
             return null;
         }
         edited = SetBatchPlanner.NormalizeScheme(edited);
+        if (string.Equals(edited.Name, SetBatchPlanner.DefaultSchemeName, StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,
+                $"「{SetBatchPlanner.DefaultSchemeName}」是内置默认规则名称，请换一个名称（例如“{SetBatchPlanner.DefaultSchemeName} 副本”）。",
+                "方案规则", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
+        }
         var existingIndex = _library.FindIndex(s => string.Equals(s.Name, edited.Name, StringComparison.OrdinalIgnoreCase));
         var originalIndex = originalName is null
             ? -1
@@ -907,6 +941,15 @@ public sealed class SetBatchForm : Form
         }
         if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot) && !ConfirmDiscardDraft("导入方案"))
             return;
+        if (string.Equals(imported.Name, SetBatchPlanner.DefaultSchemeName, StringComparison.OrdinalIgnoreCase))
+        {
+            imported = imported with
+            {
+                Name = SetSchemeStore.MakeUniqueName(
+                    imported.Name + " 导入",
+                    _library.Select(s => s.Name).Append(SetBatchPlanner.DefaultSchemeName)),
+            };
+        }
         var existing = _library.FindIndex(s => string.Equals(s.Name, imported.Name, StringComparison.OrdinalIgnoreCase));
         if (existing >= 0)
         {
@@ -996,7 +1039,7 @@ public sealed class SetBatchForm : Form
         _lblRoot.Visible = isFolder;
         _lblFolder.Visible = isFolder;
         _btnBrowse.Visible = isFolder;
-        _btnScheme.Visible = isFolder;
+        _btnScheme.Visible = true;
         _lblCopiesAll.Text = multiGroup ? "每组套数" : "套数";
         _lblGroupCopies.Visible = multiGroup;
         _numCopiesGroup.Visible = multiGroup;
@@ -1248,6 +1291,72 @@ public sealed class SetBatchForm : Form
         var count = 0;
         foreach (var sub in subdirs) count += AddFolderGroupsInternal(sub, addedNames);
         return count;
+    }
+
+    /// <summary>按当前方案重新扫描清单中所有来自文件夹的套组；手动新建/添加的套组和文件保持不变。</summary>
+    private void ReapplySchemeToFolderGroups()
+    {
+        var draft = _draft;
+        if (draft is null) return;
+        var folderGroups = draft.Groups.Where(g => !string.IsNullOrEmpty(g.Directory)).ToList();
+        if (folderGroups.Count == 0)
+        {
+            MessageBox.Show(this, "当前清单没有来自文件夹的套组；手动新建的套组和文件不受规则生成影响。",
+                "成套清单", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var schemeName = _activeSchemeName ?? SetBatchPlanner.DefaultSchemeName;
+        if (MessageBox.Show(this,
+                $"按当前方案「{schemeName}」重新生成当前清单中 {folderGroups.Count} 个来自文件夹的套组？\r\n\r\n" +
+                "这些套组里的手动增删文件、勾选、范围和套数修改会被覆盖；手动新建/添加的套组和文件不变。",
+                "按当前方案重新生成", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        ReapplyFolderGroupsCore();
+    }
+
+    private void ReapplyFolderGroupsCore()
+    {
+        var draft = _draft;
+        if (draft is null) return;
+        var folderGroups = draft.Groups.Where(g => !string.IsNullOrEmpty(g.Directory)).ToList();
+        if (folderGroups.Count == 0) return;
+        var schemeName = _activeSchemeName ?? SetBatchPlanner.DefaultSchemeName;
+        var scheme = _activeScheme with { Grouping = SetBatchGrouping.SingleFolder };
+        var changed = 0;
+        var skipped = 0;
+        foreach (var group in folderGroups)
+        {
+            var index = draft.Groups.IndexOf(group);
+            if (index < 0) continue;
+            if (!Directory.Exists(group.Directory)) { skipped++; continue; }
+            try
+            {
+                var scanned = SetBatchPlanner.Scan(group.Directory, scheme);
+                if (scanned.Groups.Count == 0) { skipped++; continue; }
+                var replacement = scanned.Groups[0];
+                replacement.Name = group.Name;
+                replacement.Copies = group.Copies;
+                AppendUnusedAsExcludedItems(replacement);
+                SetBatchPlanner.NormalizeItemOrder(replacement);
+                draft.Groups[index] = replacement;
+                changed++;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                skipped++;
+            }
+        }
+        _draftDirty = true;
+        _scanError = null;
+        if (_selectedGroupIndex >= draft.Groups.Count) _selectedGroupIndex = draft.Groups.Count - 1;
+        RefreshGroupList(_selectedGroupIndex);
+        if (_selectedGroupIndex >= 0) ShowSelectedGroup();
+        else ShowEmptyState();
+        RefreshSummary();
+        UpdateGroupButtons();
+        _lblItemHint.Text = $"已按方案「{schemeName}」重新生成 {changed} 个文件夹套组" +
+                            (skipped > 0 ? $"；{skipped} 个已跳过（文件夹不存在或无法读取）。" : "。");
+        _lblItemHint.ForeColor = GreenText;
     }
 
     private string UniqueGroupName(string baseName)

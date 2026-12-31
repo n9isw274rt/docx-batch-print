@@ -123,6 +123,48 @@ public class SetBatchPlannerTests : IDisposable
     }
 
     [Fact]
+    public void DefaultRule_IsNamedHuajin_AndIncludesAllPdfsInNaturalOrder()
+    {
+        Touch("032", "42718-X-STCC-QZSQ-DQ-025.docx");
+        Touch("032", "42718-2030-SSEC02SSEC-J114-032 跨接线事宜.PDF");
+        Touch("032", "42718-2030-SSEC02SSEC-J114-032 附件图纸.pdf");
+        Touch("032", "签证预算X-DQ-025.xlsx");
+
+        var auto = SetBatchPlanner.CreateAutoScheme();
+        Assert.Equal("华锦签证", auto.Name);
+        Assert.Equal("华锦签证", SetBatchPlanner.DefaultSchemeName);
+        Assert.Equal(SetSlotMultiMatch.All, auto.Slots[1].MultiMatch);
+        Assert.Equal("1", auto.Slots[2].Range);
+        Assert.Equal(SetSlotMultiMatch.All, SetBatchPlanner.CreateStarterScheme().Slots[1].MultiMatch);
+
+        var draft = SetBatchPlanner.Scan(_root, auto);
+        var group = Assert.Single(draft.Groups);
+        Assert.Equal("华锦签证", draft.Scheme.Name);
+        Assert.Same(draft.Scheme, group.Scheme);
+        Assert.NotNull(group.Scheme);
+        Assert.Equal(new[]
+        {
+            "42718-X-STCC-QZSQ-DQ-025.docx",
+            "42718-2030-SSEC02SSEC-J114-032 跨接线事宜.PDF",
+            "42718-2030-SSEC02SSEC-J114-032 附件图纸.pdf",
+            "签证预算X-DQ-025.xlsx",
+        }, group.Items.Select(i => i.FileName));
+        Assert.All(group.Items, i => Assert.True(i.Included));
+        Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 0), i => i.IsError);
+        var plan = SetBatchPlanner.BuildPlan(draft, out var error);
+        Assert.Null(error);
+        Assert.Equal(4, plan!.Groups[0].Plan.Items.Count);
+        Assert.Equal(new[]
+        {
+            "42718-X-STCC-QZSQ-DQ-025.docx",
+            "42718-2030-SSEC02SSEC-J114-032 跨接线事宜.PDF",
+            "42718-2030-SSEC02SSEC-J114-032 附件图纸.pdf",
+            "签证预算X-DQ-025.xlsx",
+        }, plan.Groups[0].Plan.Items.Select(i => Path.GetFileName(i.Path)));
+        Assert.Equal("工作表 1", plan.Groups[0].Plan.Items[3].Scope);
+    }
+
+    [Fact]
     public void Scan_ExtraWordDoesNotMatchPattern_ShowsAsUnusedAndDoesNotPrint()
     {
         Touch("071", "42718-E-STCC-QZSQ-DQ-024.docx");

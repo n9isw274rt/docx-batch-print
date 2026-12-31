@@ -6,6 +6,7 @@ namespace DocxPrint;
 /// </summary>
 public static class SetBatchPlanner
 {
+    public const string DefaultSchemeName = "华锦签证";
     public const int MaxSlots = 20;
     public const int MaxNameLength = 80;
     public const int MaxRoleLength = 40;
@@ -24,25 +25,25 @@ public static class SetBatchPlanner
             new[]
             {
                 new SetSlotRule("Word 文档", SetSlotKind.Word, "", "*j114*", SetSlotMultiMatch.Confirm, true, ""),
-                new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.Confirm, true, ""),
+                new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.All, true, ""),
                 new SetSlotRule("Excel 表格", SetSlotKind.Spreadsheet, "", "", SetSlotMultiMatch.Confirm, true, "1"),
             });
     }
 
     /// <summary>
-    /// 自动识别方案：选文件夹后直接生成清单用（Word → PDF → Excel，Excel 默认第 1 张工作表）。
+    /// 内置默认规则「华锦签证」：选文件夹后直接生成清单用（Word 排除 *j114* → PDF 全部文件全部页 → Excel 默认第 1 张工作表）。
     /// 每种类型只有一个文件时自动勾选；有多个候选时不猜，全部标为待选择；缺少某类型不报错。
     /// </summary>
     public static SetScheme CreateAutoScheme()
     {
         return new SetScheme(
-            "自动识别",
+            DefaultSchemeName,
             SetBatchGrouping.PerSubfolder,
             1,
             new[]
             {
                 new SetSlotRule("Word 文档", SetSlotKind.Word, "", "*j114*", SetSlotMultiMatch.Confirm, false, ""),
-                new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.Confirm, false, ""),
+                new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.All, false, ""),
                 new SetSlotRule("Excel 表格", SetSlotKind.Spreadsheet, "", "", SetSlotMultiMatch.Confirm, false, "1"),
             });
     }
@@ -73,6 +74,7 @@ public static class SetBatchPlanner
         };
         var group = new SetBatchGroupDraft
         {
+            Scheme = draft.Scheme,
             Name = "当前清单",
             Directory = string.Empty,
             Copies = copies,
@@ -358,6 +360,7 @@ public static class SetBatchPlanner
                 var info = new DirectoryInfo(root);
                 var groupName = string.IsNullOrWhiteSpace(info.Name) ? root : info.Name;
                 var group = new SetBatchGroupDraft { Name = groupName, Directory = root, Copies = normalized.DefaultCopies };
+                group.Scheme = normalized;
                 List<(string Path, PrintFileKind Kind)> files;
                 try { files = EnumerateSupported(root); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -386,6 +389,7 @@ public static class SetBatchPlanner
                 {
                     var group = new SetBatchGroupDraft
                     {
+                        Scheme = normalized,
                         Name = Path.GetFileName(dir),
                         Directory = dir,
                         Copies = normalized.DefaultCopies,
@@ -527,7 +531,7 @@ public static class SetBatchPlanner
         var issues = new List<SetBatchIssue>();
         if (groupIndex < 0 || groupIndex >= draft.Groups.Count) return issues;
         var group = draft.Groups[groupIndex];
-        var scheme = draft.Scheme;
+        var scheme = group.Scheme ?? draft.Scheme;
         foreach (var error in group.Errors)
             issues.Add(new SetBatchIssue(groupIndex, -1, true, error));
         if (group.Copies < 1 || group.Copies > SetPrintPlanBuilder.MaxCopies)

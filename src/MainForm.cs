@@ -1328,7 +1328,11 @@ public sealed class MainForm : Form
             _btnPreview.Visible = !setActive;
             _btnPreview.Enabled = !setActive && !_running && !_batchRunning && _list.Items.Count > 0;
         }
-        if (_btnStart is not null) _btnStart.Text = setActive ? "成套清单…" : "开始打印";
+        if (_btnStart is not null)
+        {
+            _btnStart.Text = setActive ? "成套清单…" : "开始打印";
+            if (!_running && !_batchRunning) _btnStart.Enabled = setActive || _list.Items.Count > 0;
+        }
         foreach (var control in _coverCountControls)
             control.Visible = !customActive;
         if (!dualActive || _list.Items.Count != 2) _dualSwap = false;

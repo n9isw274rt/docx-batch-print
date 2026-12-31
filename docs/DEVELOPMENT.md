@@ -2,6 +2,15 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
+## 华锦签证默认规则与方案入口恢复（未发版，2026-12-31 补充）
+
+- **默认规则改名/PDF 全部**：`SetBatchPlanner.DefaultSchemeName = "华锦签证"`，`CreateAutoScheme()` 名称改为该值；Word 仍排除 `*j114*`、Excel 仍默认范围 `1`；PDF 项位 `MultiMatch` 由 `Confirm` 改为 `All`（文件夹内全部 PDF 自动勾选、全部页，按文件名自然序），`CreateStarterScheme()` 的 PDF 也改为 `All`。内置默认不写入本机方案库；`SetBatchForm` 方案按钮/菜单/提示显示默认名，导出默认规则文件名用“华锦签证”。`SaveSchemeEntry` 保留内置名：另存默认建议“华锦签证 副本”，自定义保存/编辑拒绝“华锦签证”同名；导入同名自动加“ 导入”并去重。
+- **组级方案**：`SetBatchGroupDraft.Scheme` 记录生成该组的方案（`SetBatchPlanner.Scan`/`CreateManualDraft` 赋值），`ValidateGroup` 用 `group.Scheme ?? draft.Scheme`；`AddFolderGroupsInternal`/`ReapplyFolderGroupsCore` 用当前方案 SingleFolder 扫描新建/替换组，保留原组名、Copies、目录；手动组 `Scheme=null` 回退草稿方案。
+- **方案入口常显与切换语义**：`ApplySourceUi` 中 `_btnScheme.Visible = true`（三种来源都显示，Folder 时右侧另有文件夹与浏览按钮；CurrentList/Custom 时只显示方案按钮）。`SelectScheme`：Folder 且 `_folderRoot` 非空 → `ConfirmDiscardDraft("切换方案")` 后 `RebuildDraft`（选已保存方案时同步顶部套数为方案默认值）；其余情况只切 `_activeScheme/_activeSchemeName` 并更新按钮与提示，不改现有清单、不改现有组 Copies，后续新增文件夹/文件才用新方案与默认范围。`ShowSchemeMenu` 新增「按当前方案重新生成文件夹套组…」（有 Directory 非空组时启用）→ `ReapplySchemeToFolderGroups` 确认 → `ReapplyFolderGroupsCore` 仅替换文件夹来源组（保留名称/套数，覆盖这些组内手动增删/勾选/范围），手动组/文件保留；提示变更组数与跳过（目录不存在无法读取）数。
+- **主窗模式切换修复**：冒烟发现从其他模式切到「成套打印」且主列表为空时，`_btnStart`（「成套清单…」）可能仍禁用（`OnModeRadioChanged→ApplyModeUi→RefreshCoverFileUi` 未刷新 Enable）。`RefreshCoverFileUi` 在非打印/非批次时同步 `_btnStart.Enabled = setActive || _list.Items.Count > 0`，`BatchSmoke` 验证 `modeSet=True startText=成套清单… startEnabled=True`。
+- **验证**：`tools\check.ps1` 通过：Release 0 警告、**406 项测试全部通过**（新增 `DefaultRule_IsNamedHuajin_AndIncludesAllPdfsInNaturalOrder`：默认名/PDF All/两 PDF 按自然序全部勾选/J114 Word 仍排除）、格式检查通过。`out/BatchSmoke`（因用户正在运行程序占用 src\bin，使用 `-p:BaseOutputPath=out\smokebuild\` 隔离编译）：真实目录默认规则仍 17 组/51 项/102 次；`CUSTOM3 schemeVisible=True schemeText=方案：华锦签证 ▾`；在自由清单切到“华锦测试规则”后清单仍 3 组/7 项未变，提示说明只影响之后新增；调用 `ReapplyFolderGroupsCore` 后文件夹组变为 2 项（Word 被新规则排除），手动“新套组”仍 1 项，合计 5 项/10 次，组方案为 `[华锦测试规则|华锦测试规则|<default>]`，截图 `out/batch-smoke/workbench-100-reapplied.png`；100%/150% 最小窗与方案按钮仍在版内。实际 Explorer 鼠标拖放与方案高级编辑按钮仍以代码路径/单测+截图为主。
+- 说明：v1.5.4 已发布包不包含本轮及上一轮（增删/拖放、华锦签证默认规则、方案入口恢复）改动；当前 HEAD 本地提交/工作区改动待用户确认后再发下一版。
+
 ## 成套清单增删、拖放与自由清单（未发版，2026-12-31 补充）
 
 在 v1.5.4 之后补齐“把成套清单当成真正可编辑清单”的能力，详见 [设计文档的增删/拖放小节](design/set-batch-print.md#增删拖放与自由清单2026-12-31-补充)。
