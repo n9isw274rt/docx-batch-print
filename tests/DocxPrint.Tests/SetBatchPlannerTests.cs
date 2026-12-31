@@ -94,6 +94,35 @@ public class SetBatchPlannerTests : IDisposable
     }
 
     [Fact]
+    public void DefaultSchemes_ExcludeJ114Word_SoSetStaysThreeItems()
+    {
+        Touch("071", "42718-E-STCC-QZSQ-DQ-024.docx");
+        Touch("071", "42718-2030-SSEC02-DW14-j114-071现场变更拆除电伴热增补材料事宜.docx");
+        Touch("071", "071.PDF");
+        Touch("071", "签证预算E-DQ-024.xlsx");
+
+        foreach (var scheme in new[] { SetBatchPlanner.CreateAutoScheme(), SetBatchPlanner.CreateStarterScheme() })
+        {
+            var draft = SetBatchPlanner.Scan(_root, scheme);
+            var group = Assert.Single(draft.Groups);
+            Assert.Equal(3, group.Items.Count);
+            Assert.Equal(3, group.Items.Count(i => i.Included));
+            Assert.Equal(new[] { "42718-E-STCC-QZSQ-DQ-024.docx", "071.PDF", "签证预算E-DQ-024.xlsx" },
+                group.Items.Select(i => i.FileName));
+            var unused = Assert.Single(group.Unused);
+            Assert.Contains("j114", unused.FileName);
+            Assert.Contains("排除规则排除", unused.Reason);
+            Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 0), i => i.IsError);
+            var plan = SetBatchPlanner.BuildPlan(draft, out var error);
+            Assert.Null(error);
+            Assert.Equal(3, plan!.Groups[0].Plan.Items.Count);
+            Assert.Equal(new[] { "42718-E-STCC-QZSQ-DQ-024.docx", "071.PDF", "签证预算E-DQ-024.xlsx" },
+                plan.Groups[0].Plan.Items.Select(i => Path.GetFileName(i.Path)));
+        }
+        Assert.Equal("*j114*", SetBatchPlanner.CreateAutoScheme().Slots[0].ExcludePattern);
+    }
+
+    [Fact]
     public void Scan_ExtraWordDoesNotMatchPattern_ShowsAsUnusedAndDoesNotPrint()
     {
         Touch("071", "42718-E-STCC-QZSQ-DQ-024.docx");
@@ -139,7 +168,7 @@ public class SetBatchPlannerTests : IDisposable
         Assert.All(pdfs, p => { Assert.False(p.Included); Assert.True(p.PendingDecision); });
         Assert.Contains(group.Notices, n => n.Contains("有 2 个候选"));
         var issues = SetBatchPlanner.ValidateGroup(draft, 0);
-        Assert.Contains(issues, i => i.IsError && i.Message.Contains("必需项位「联络单」"));
+        Assert.Contains(issues, i => i.IsError && i.Message.Contains("「联络单」候选尚未选择"));
         Assert.Null(SetBatchPlanner.BuildPlan(draft, out var error));
         Assert.Contains("联络单", error);
 
@@ -153,7 +182,7 @@ public class SetBatchPlannerTests : IDisposable
     }
 
     [Fact]
-    public void Scan_OptionalMultiCandidate_UnselectedIsWarningNotError()
+    public void Scan_OptionalMultiCandidate_BlocksUntilCheckedOrExplicitlyIgnored()
     {
         Touch("组1", "主单.docx");
         Touch("组1", "附件A.PDF");
@@ -163,11 +192,89 @@ public class SetBatchPlannerTests : IDisposable
             Slot("联络单", SetSlotKind.Pdf, "*", required: false));
         var draft = SetBatchPlanner.Scan(_root, scheme);
         var issues = SetBatchPlanner.ValidateGroup(draft, 0);
+        Assert.Contains(issues, i => i.IsError && i.Message.Contains("「联络单」候选尚未选择"));
+        Assert.Null(SetBatchPlanner.BuildPlan(draft, out _));
+
+        var group = draft.Groups[0];
+        Assert.Equal(2, SetBatchPlanner.ResolveAllPendingAsExcluded(group));
+        Assert.All(group.Items.Where(i => i.Kind == PrintFileKind.Pdf), p => Assert.False(p.PendingDecision));
+        issues = SetBatchPlanner.ValidateGroup(draft, 0);
         Assert.DoesNotContain(issues, i => i.IsError);
-        Assert.Contains(issues, i => !i.IsError && i.Message.Contains("未选择（不打印）"));
         var plan = SetBatchPlanner.BuildPlan(draft, out var error);
         Assert.Null(error);
         Assert.Equal(new[] { "主单.docx" }, plan!.Groups[0].Plan.Items.Select(i => Path.GetFileName(i.Path)));
+    }
+
+    [Fact]
+    public void AutoScheme_ScansFolderWithoutSavedScheme_AndOnlyMultipleSameTypeNeedsChoice()
+    {
+        Touch("组1", "42718-DQ-001.docx");
+        Touch("组1", "001.PDF");
+        Touch("组1", "预算1.xlsx");
+        Touch("组2", "42718-DQ-002.docx");
+        Touch("组2", "现场变更002.docx");
+        Touch("组2", "002.PDF");
+        Touch("组2", "预算2.xlsx");
+        Touch("组3", "单PDF.pdf");
+        var draft = SetBatchPlanner.Scan(_root, SetBatchPlanner.CreateAutoScheme());
+
+        Assert.Equal(new[] { "组1", "组2", "组3" }, draft.Groups.Select(g => g.Name));
+        var g1 = draft.Groups[0];
+        Assert.Equal(new[] { "42718-DQ-001.docx", "001.PDF", "预算1.xlsx" }, g1.Items.Select(i => i.FileName));
+        Assert.All(g1.Items, i => Assert.True(i.Included));
+        Assert.Equal("1", g1.Items[2].Range);
+        Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 0), i => i.IsError);
+
+        var g2 = draft.Groups[1];
+        var words = g2.Items.Where(i => i.Kind == PrintFileKind.Word).ToList();
+        Assert.Equal(2, words.Count);
+        Assert.All(words, w => { Assert.False(w.Included); Assert.True(w.PendingDecision); });
+        Assert.Contains(SetBatchPlanner.ValidateGroup(draft, 1), i => i.IsError && i.Message.Contains("「Word 文档」候选尚未选择"));
+        Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 2), i => i.IsError);
+        Assert.Equal(new[] { "单PDF.pdf" }, draft.Groups[2].Items.Select(i => i.FileName));
+
+        Assert.Equal(2, SetBatchPlanner.ResolveSlotPending(g2, words[0].SlotIndex));
+        words[0].Included = true;
+        Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 1), i => i.IsError);
+        var plan = SetBatchPlanner.BuildPlan(draft, out var error);
+        Assert.Null(error);
+        Assert.Equal(3, plan!.TotalGroups);
+        Assert.Equal(new[] { "42718-DQ-002.docx", "002.PDF", "预算2.xlsx" },
+            plan.Groups[1].Plan.Items.Select(i => Path.GetFileName(i.Path)));
+    }
+
+    [Fact]
+    public void CreateManualDraft_OneGroup_AndBulkRangeAndNormalizeWork()
+    {
+        var a = Touch("手工", "a.docx");
+        var b = Touch("手工", "b.xlsx");
+        var c = Touch("手工", "c.pdf");
+        var draft = SetBatchPlanner.CreateManualDraft(new[] { a, b, c }, new[] { "", "1", "" }, 2, out var error);
+        Assert.Null(error);
+        Assert.NotNull(draft);
+        var group = Assert.Single(draft!.Groups);
+        Assert.Equal("当前清单", group.Name);
+        Assert.Equal(2, group.Copies);
+        Assert.Equal(new[] { a, b, c }, group.Items.Select(i => i.Path));
+        Assert.All(group.Items, i => Assert.True(i.Included));
+        Assert.Equal("1", group.Items[1].Range);
+        Assert.DoesNotContain(SetBatchPlanner.ValidateGroup(draft, 0), i => i.IsError);
+
+        // 加一个 Excel 文件并打乱顺序，Normalize 把打勾的放前面
+        var d = Touch("手工", "d.xlsx");
+        group.Items.Insert(0, new SetBatchItemDraft { Path = d, Kind = PrintFileKind.Spreadsheet, Included = false, Range = "1", Manual = true, SlotIndex = -1 });
+        SetBatchPlanner.NormalizeItemOrder(group);
+        Assert.Equal(new[] { a, b, c, d }, group.Items.Select(i => i.Path));
+        Assert.False(group.Items[^1].Included);
+
+        Assert.Equal(2, SetBatchPlanner.ApplyRangeToKind(draft, PrintFileKind.Spreadsheet, " 2,4 "));
+        Assert.All(group.Items.Where(i => i.Kind == PrintFileKind.Spreadsheet), i => Assert.Equal("2,4", i.Range));
+        Assert.Equal("", group.Items.Single(i => i.Kind == PrintFileKind.Word).Range);
+        Assert.Null(SetBatchPlanner.CreateManualDraft(Array.Empty<string>(), null, 1, out var emptyError));
+        Assert.NotNull(emptyError);
+        Assert.Null(SetBatchPlanner.CreateManualDraft(new[] { a }, null, 0, out _));
+        Assert.Null(SetBatchPlanner.CreateManualDraft(new[] { a, a }, null, 1, out _));
+        Assert.Null(SetBatchPlanner.CreateManualDraft(new[] { a }, new[] { "1-" }, 1, out _));
     }
 
     [Fact]
@@ -311,7 +418,7 @@ public class SetBatchPlannerTests : IDisposable
         group.Items[0].Included = false;
         group.Items[1].Included = false;
         var errorIssues = SetBatchPlanner.ValidateGroup(draft, 0).Where(i => i.IsError).ToList();
-        Assert.Contains(errorIssues, i => i.Message.Contains("必需项位「主单」"));
+        Assert.Contains(errorIssues, i => i.Message.Contains("必需项「主单」"));
         Assert.Contains(errorIssues, i => i.Message.Contains("没有要打印的文件"));
         group.Items[0].Included = true;
         group.Items[1].Included = true;

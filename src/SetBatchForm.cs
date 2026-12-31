@@ -2,182 +2,252 @@ using System.Text;
 
 namespace DocxPrint;
 
+public enum SetBatchSource
+{
+    CurrentList,
+    Folder,
+}
+
 /// <summary>
-/// 批量成套打印的预检/校对窗口：源文件夹 + 规则方案 → 可编辑草稿（勾选、调序、范围、套数）
-/// → 确认后返回冻结的 SetBatchPlan。这里不打印、不启动 WPS/PDF/COM。
+/// 成套打印工作台（清单与开始）：来源可以是主窗口“当前列表”（单套）或“按文件夹生成”（批量多组）。
+/// 流程是清单优先：若没有选过方案，选文件夹后直接按自动规则生成草稿，用户核对后再决定是否保存为方案。
+/// 一组只显示一张文件清单（打勾=打印，未勾选灰显排下方）；打印在 SetBatchProgressForm 进度看板中进行。
 /// </summary>
 public sealed class SetBatchForm : Form
 {
+    private const string AutoSchemeLabel = "自动识别";
+    private static readonly Color GreenText = Color.FromArgb(0, 110, 60);
+    private static readonly Color AmberText = Color.FromArgb(146, 64, 14);
+    private static readonly Color RedText = Color.Firebrick;
+
     private readonly SetSchemeStore _store;
-    private readonly TextBox _txtRoot;
-    private readonly ComboBox _cboScheme;
-    private readonly Label _lblSchemeInfo;
+    private readonly IReadOnlyList<string> _currentPaths;
+    private readonly IReadOnlyList<string> _currentRanges;
+    private readonly ToolTip _tip = new();
+
+    private readonly RadioButton _rbCurrentList;
+    private readonly RadioButton _rbFolder;
+    private readonly Label _lblFolder;
+    private readonly Label _lblRoot;
+    private readonly Button _btnBrowse;
+    private readonly Button _btnScheme;
+    private readonly Label _lblCopiesAll;
+    private readonly NumericUpDown _numCopiesAll;
+    private readonly Label _lblCopiesAllUnit;
+    private readonly Label _lblGroupCopies;
+    private readonly NumericUpDown _numCopiesGroup;
+    private readonly Label _lblSourceNotice;
     private readonly Label _lblGroupsHeader;
-    private readonly DataGridView _gridGroups;
-    private readonly Label _lblGroupHeader;
-    private readonly Button _btnGroupUp;
-    private readonly Button _btnGroupDown;
+    private readonly ListBox _groupList;
+    private readonly Label _lblGroupTitle;
+    private readonly Label _lblAttention;
     private readonly DataGridView _gridItems;
     private readonly Button _btnItemUp;
     private readonly Button _btnItemDown;
-    private readonly Label _lblUnused;
-    private readonly Button _btnAddUnused;
-    private readonly ListView _listUnused;
-    private readonly Label _lblGroupIssues;
+    private readonly Button _btnApplyRangeKind;
+    private readonly Button _btnIgnorePending;
+    private readonly Label _lblItemHint;
     private readonly Label _lblSummary;
     private readonly Button _btnStart;
-    private readonly ToolTip _tip = new();
 
     private List<SetScheme> _library = new();
-    private SetScheme _scheme;
+    private SetScheme _activeScheme = SetBatchPlanner.CreateAutoScheme();
+    private string? _activeSchemeName;
+    private string _folderRoot;
+    private SetBatchSource _source;
     private SetBatchDraft? _draft;
+    private string? _scanError;
     private string? _loadWarning;
-    private bool _updatingScheme;
+    private int _selectedGroupIndex = -1;
+    private bool _initializing = true;
     private bool _updatingGroups;
     private bool _updatingItems;
+    private bool _updatingCopies;
+    private bool _checkedChangePending;
 
     public SetBatchPlan? Plan { get; private set; }
+    public SetBatchSource Source => _source;
 
-    public SetBatchForm(string? initialFolder) : this(initialFolder, new SetSchemeStore()) { }
-
-    public SetBatchForm(string? initialFolder, SetSchemeStore store)
+    public SetBatchForm(
+        IReadOnlyList<string>? currentPaths = null,
+        IReadOnlyList<string>? currentRanges = null,
+        int currentCopies = 1,
+        string? initialFolder = null,
+        bool preferFolder = false,
+        SetSchemeStore? store = null)
     {
-        _store = store;
-        _scheme = SetBatchPlanner.CreateStarterScheme();
+        _store = store ?? new SetSchemeStore();
+        _currentPaths = currentPaths?.ToList() ?? new List<string>();
+        _currentRanges = currentRanges?.ToList() ?? new List<string>();
+        _folderRoot = initialFolder ?? string.Empty;
+        _source = preferFolder || _currentPaths.Count == 0 ? SetBatchSource.Folder : SetBatchSource.CurrentList;
 
-        Text = "批量成套打印";
+        Text = "成套打印 · 清单";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = false;
         MaximizeBox = true;
         ShowInTaskbar = false;
         AutoScaleMode = AutoScaleMode.Font;
-        ClientSize = new Size(1100, 700);
-        MinimumSize = new Size(960, 600);
+        ClientSize = new Size(1040, 640);
+        MinimumSize = new Size(900, 560);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        Button SmallButton(string text) => new()
+        Button SmallButton(string text, int minWidth = 72) => new()
         {
             Text = text,
             AutoSize = true,
-            MinimumSize = new Size(68, 0),
+            MinimumSize = new Size(minWidth, 0),
             Margin = new Padding(0, 0, 6, 0),
         };
-        Label AutoLabel(string text) => new()
-        {
-            Text = text,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 6, 0),
-        };
 
-        // ---------- 顶部：源文件夹 / 方案 ----------
-        _txtRoot = new TextBox
+        // ---------- 顶部：来源 / 文件夹 / 方案 / 套数 ----------
+        _rbCurrentList = new RadioButton
         {
-            Dock = DockStyle.Fill,
-            PlaceholderText = "选择父文件夹，或输入后按回车",
-            Margin = new Padding(0, 2, 8, 2),
-            AccessibleName = "源文件夹",
-        };
-        _txtRoot.KeyDown += (_, e) =>
-        {
-            if (e.KeyCode != Keys.Enter) return;
-            e.SuppressKeyPress = true;
-            Rescan();
-        };
-        var btnBrowse = SmallButton("浏览…");
-        btnBrowse.Margin = new Padding(0);
-        btnBrowse.Click += (_, _) => BrowseRoot();
-        var rootRow = new TableLayoutPanel
-        {
-            Dock = DockStyle.Fill,
+            Text = $"当前列表（{_currentPaths.Count}）",
             AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 3,
-            RowCount = 1,
-            Margin = new Padding(0, 0, 0, 4),
+            Margin = new Padding(0, 2, 12, 2),
         };
-        rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        rootRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        rootRow.Controls.Add(AutoLabel("源文件夹"), 0, 0);
-        rootRow.Controls.Add(_txtRoot, 1, 0);
-        rootRow.Controls.Add(btnBrowse, 2, 0);
-
-        _cboScheme = new ComboBox
+        _rbFolder = new RadioButton
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            Width = 220,
-            Margin = new Padding(0, 2, 8, 2),
-            AccessibleName = "成套方案",
+            Text = "按文件夹生成",
+            AutoSize = true,
+            Margin = new Padding(0, 2, 4, 2),
         };
-        _cboScheme.SelectedIndexChanged += (_, _) => OnSchemeSelectionChanged();
-        var btnNewScheme = SmallButton("新建…");
-        btnNewScheme.Click += (_, _) => NewScheme();
-        var btnEditScheme = SmallButton("编辑…");
-        btnEditScheme.Click += (_, _) => EditScheme();
-        var btnDeleteScheme = SmallButton("删除");
-        btnDeleteScheme.Click += (_, _) => DeleteScheme();
-        var btnImportScheme = SmallButton("导入方案…");
-        btnImportScheme.Click += (_, _) => ImportScheme();
-        var btnExportScheme = SmallButton("导出方案…");
-        btnExportScheme.Margin = new Padding(0);
-        btnExportScheme.Click += (_, _) => ExportScheme();
-        var schemeButtons = new FlowLayoutPanel
+        _rbCurrentList.Checked = _source == SetBatchSource.CurrentList;
+        _rbFolder.Checked = _source == SetBatchSource.Folder;
+        _rbCurrentList.CheckedChanged += (_, _) => OnSourceChanged();
+        _rbFolder.CheckedChanged += (_, _) => OnSourceChanged();
+        var sourceFlow = new FlowLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
-            Margin = new Padding(0),
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 0, 10, 0),
         };
-        schemeButtons.Controls.AddRange(new Control[]
+        sourceFlow.Controls.Add(_rbCurrentList);
+        sourceFlow.Controls.Add(_rbFolder);
+
+        _lblFolder = new Label
         {
-            btnNewScheme, btnEditScheme, btnDeleteScheme, btnImportScheme, btnExportScheme,
-        });
-        var schemeRow = new TableLayoutPanel
+            Text = "文件夹",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 6, 0),
+        };
+        _lblRoot = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Height = 24,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0, 1, 8, 1),
+            Text = "（未选择）",
+        };
+        _btnBrowse = SmallButton("选择文件夹…", 96);
+        _btnBrowse.Margin = new Padding(0, 0, 8, 0);
+        _btnBrowse.Click += (_, _) => BrowseRoot();
+        _btnScheme = new Button
+        {
+            Text = "方案：自动识别 ▾",
+            AutoSize = false,
+            Width = 250,
+            Height = 28,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Margin = new Padding(0),
+            AccessibleName = "成套规则方案菜单",
+        };
+        _btnScheme.Click += (_, _) => ShowSchemeMenu();
+        var sourceRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 3,
+            ColumnCount = 5,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 2),
+            Margin = new Padding(0, 0, 0, 4),
         };
-        schemeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        schemeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        schemeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        schemeRow.Controls.Add(AutoLabel("规则方案"), 0, 0);
-        schemeRow.Controls.Add(_cboScheme, 1, 0);
-        schemeRow.Controls.Add(schemeButtons, 2, 0);
+        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        sourceRow.Controls.Add(sourceFlow, 0, 0);
+        sourceRow.Controls.Add(_lblFolder, 1, 0);
+        sourceRow.Controls.Add(_lblRoot, 2, 0);
+        sourceRow.Controls.Add(_btnBrowse, 3, 0);
+        sourceRow.Controls.Add(_btnScheme, 4, 0);
 
-        _lblSchemeInfo = new Label
+        _lblCopiesAll = new Label
+        {
+            Text = "套数",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 4, 4, 0),
+        };
+        _numCopiesAll = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = SetPrintPlanBuilder.MaxCopies,
+            Value = Math.Clamp(currentCopies, 1, SetPrintPlanBuilder.MaxCopies),
+            Width = 62,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 3, 4, 0),
+            AccessibleName = "套数（应用到全部组）",
+        };
+        _numCopiesAll.ValueChanged += (_, _) => OnAllCopiesChanged();
+        _lblCopiesAllUnit = new Label { Text = "套", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 14, 0) };
+        _numCopiesGroup = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = SetPrintPlanBuilder.MaxCopies,
+            Value = 1,
+            Width = 62,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 3, 4, 0),
+            AccessibleName = "当前组套数",
+        };
+        _numCopiesGroup.ValueChanged += (_, _) => OnGroupCopiesChanged();
+        _lblSourceNotice = new Label
+        {
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            ForeColor = AmberText,
+            Margin = new Padding(0, 4, 0, 0),
+            Visible = false,
+        };
+        var copiesRow = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
-            AutoSize = false,
-            Height = 20,
-            AutoEllipsis = true,
-            TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 0, 0, 6),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Margin = new Padding(0, 0, 0, 4),
         };
+        copiesRow.Controls.Add(_lblCopiesAll);
+        copiesRow.Controls.Add(_numCopiesAll);
+        copiesRow.Controls.Add(_lblCopiesAllUnit);
+        copiesRow.Controls.Add(_lblSourceNotice);
+
         var top = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 3,
-            Margin = new Padding(0),
+            RowCount = 2,
+            Margin = new Padding(0, 0, 0, 6),
         };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        top.Controls.Add(rootRow, 0, 0);
-        top.Controls.Add(schemeRow, 0, 1);
-        top.Controls.Add(_lblSchemeInfo, 0, 2);
+        top.Controls.Add(sourceRow, 0, 0);
+        top.Controls.Add(copiesRow, 0, 1);
 
-        // ---------- 左侧：套组列表 ----------
+        // ---------- 左侧：套组列表（两行卡片：名称 + 状态摘要） ----------
         _lblGroupsHeader = new Label
         {
             Dock = DockStyle.Fill,
@@ -187,61 +257,25 @@ public sealed class SetBatchForm : Form
             Text = "套组（0）",
             Margin = new Padding(0, 0, 0, 3),
         };
-        _gridGroups = new DataGridView
+        _groupList = new ListBox
         {
             Dock = DockStyle.Fill,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false,
-            RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2,
-            BackgroundColor = Color.White,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 48,
+            IntegralHeight = false,
             BorderStyle = BorderStyle.FixedSingle,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.False },
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
+            BackColor = Color.White,
             Margin = new Padding(0),
             AccessibleName = "套组列表",
         };
-        _gridGroups.Columns.Add(new DataGridViewTextBoxColumn
+        _groupList.DrawItem += DrawGroupRow;
+        _groupList.SelectedIndexChanged += (_, _) => OnGroupSelectionChanged();
+        _groupList.MouseMove += (_, e) =>
         {
-            Name = "group",
-            HeaderText = "套组（来源文件夹）",
-            ReadOnly = true,
-            FillWeight = 44,
-            MinimumWidth = 100,
-        });
-        _gridGroups.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "copies",
-            HeaderText = "套数",
-            FillWeight = 14,
-            MinimumWidth = 50,
-            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
-        });
-        _gridGroups.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "count",
-            HeaderText = "项数",
-            ReadOnly = true,
-            FillWeight = 14,
-            MinimumWidth = 50,
-            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
-        });
-        _gridGroups.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "status",
-            HeaderText = "状态",
-            ReadOnly = true,
-            FillWeight = 28,
-            MinimumWidth = 68,
-        });
-        _gridGroups.SelectionChanged += (_, _) => { if (!_updatingGroups) ShowSelectedGroup(); };
-        _gridGroups.CellEndEdit += (_, e) => OnGroupCellEndEdit(e.RowIndex, e.ColumnIndex);
-        _gridGroups.DataError += (_, e) => e.ThrowException = false;
+            var index = _groupList.IndexFromPoint(e.Location);
+            if (index >= 0 && index < _groupList.Items.Count && _groupList.Items[index] is GroupRow row)
+                _tip.SetToolTip(_groupList, row.Directory);
+        };
         var left = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -253,25 +287,26 @@ public sealed class SetBatchForm : Form
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         left.Controls.Add(_lblGroupsHeader, 0, 0);
-        left.Controls.Add(_gridGroups, 0, 1);
+        left.Controls.Add(_groupList, 0, 1);
 
-        // ---------- 右侧：当前组的项、未采用文件、提示 ----------
-        _lblGroupHeader = new Label
+        // ---------- 右侧：当前组的唯一一张文件清单 ----------
+        _lblGroupTitle = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 22,
+            Height = 28,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "未选择套组",
-            Margin = new Padding(0, 0, 6, 0),
+            Text = "还没有清单",
+            Margin = new Padding(0, 0, 8, 0),
         };
-        _btnGroupUp = SmallButton("组上移");
-        _btnGroupUp.Margin = new Padding(0, 0, 4, 0);
-        _btnGroupUp.Click += (_, _) => MoveGroup(-1);
-        _btnGroupDown = SmallButton("组下移");
-        _btnGroupDown.Margin = new Padding(0);
-        _btnGroupDown.Click += (_, _) => MoveGroup(1);
+        _lblGroupCopies = new Label
+        {
+            Text = "本组套数",
+            AutoSize = true,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 5, 4, 0),
+        };
         var groupHeader = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -279,14 +314,27 @@ public sealed class SetBatchForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 3,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 3),
+            Margin = new Padding(0, 0, 0, 4),
         };
         groupHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         groupHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         groupHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        groupHeader.Controls.Add(_lblGroupHeader, 0, 0);
-        groupHeader.Controls.Add(_btnGroupUp, 1, 0);
-        groupHeader.Controls.Add(_btnGroupDown, 2, 0);
+        groupHeader.Controls.Add(_lblGroupTitle, 0, 0);
+        groupHeader.Controls.Add(_lblGroupCopies, 1, 0);
+        groupHeader.Controls.Add(_numCopiesGroup, 2, 0);
+
+        _lblAttention = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Height = 58,
+            TextAlign = ContentAlignment.MiddleLeft,
+            BackColor = Color.FromArgb(253, 236, 236),
+            ForeColor = RedText,
+            Padding = new Padding(8, 4, 8, 4),
+            Margin = new Padding(0, 0, 0, 6),
+            Visible = false,
+        };
 
         _gridItems = new DataGridView
         {
@@ -303,194 +351,137 @@ public sealed class SetBatchForm : Form
             BorderStyle = BorderStyle.FixedSingle,
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
             ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.False },
-            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
+            AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells,
+            RowTemplate = { MinimumHeight = 26 },
             Margin = new Padding(0),
-            AccessibleName = "当前套组的打印项",
+            AccessibleName = "当前组的全部文件",
         };
         _gridItems.Columns.Add(new DataGridViewCheckBoxColumn
         {
             Name = "include",
             HeaderText = "打印",
-            FillWeight = 6,
-            MinimumWidth = 64,
+            FillWeight = 8,
+            MinimumWidth = 56,
         });
         _gridItems.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "order",
             HeaderText = "顺序",
             ReadOnly = true,
-            FillWeight = 6,
-            MinimumWidth = 64,
+            FillWeight = 8,
+            MinimumWidth = 56,
             DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
         });
         _gridItems.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "file",
-            HeaderText = "文件（悬停看完整路径）",
+            HeaderText = "文件（打勾的按顺序打印）",
             ReadOnly = true,
-            FillWeight = 38,
-            MinimumWidth = 150,
+            FillWeight = 56,
+            MinimumWidth = 220,
+            DefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.True },
         });
         _gridItems.Columns.Add(new DataGridViewTextBoxColumn
         {
             Name = "kind",
             HeaderText = "类型",
             ReadOnly = true,
-            FillWeight = 8,
-            MinimumWidth = 50,
+            FillWeight = 10,
+            MinimumWidth = 56,
         });
-        _gridItems.Columns.Add(new DataGridViewTextBoxColumn
+        var rangeColumn = new DataGridViewTextBoxColumn
         {
             Name = "range",
-            HeaderText = "范围",
-            FillWeight = 14,
-            MinimumWidth = 96,
-        });
-        _gridItems.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = "note",
-            HeaderText = "说明",
-            ReadOnly = true,
-            FillWeight = 28,
-            MinimumWidth = 110,
-        });
+            HeaderText = "范围（点击修改）",
+            FillWeight = 22,
+            MinimumWidth = 120,
+        };
+        rangeColumn.ToolTipText = "Word/PDF：打印页，如 1,3,5-7；留空=全部页。\r\nExcel：工作表序号，如 1=只打第 1 张表；留空=全部工作表。\r\n留空或填“全部”均可表示全部。";
+        _gridItems.Columns.Add(rangeColumn);
         _gridItems.CurrentCellDirtyStateChanged += (_, _) =>
         {
             if (_gridItems.IsCurrentCellDirty) _gridItems.CommitEdit(DataGridViewDataErrorContexts.Commit);
         };
         _gridItems.CellValueChanged += (_, e) => OnItemCellValueChanged(e.RowIndex, e.ColumnIndex);
         _gridItems.CellEndEdit += (_, e) => OnItemCellEndEdit(e.RowIndex, e.ColumnIndex);
+        _gridItems.CellFormatting += OnItemCellFormatting;
         _gridItems.SelectionChanged += (_, _) => UpdateItemButtons();
         _gridItems.DataError += (_, e) => e.ThrowException = false;
 
-        _btnItemUp = SmallButton("项上移");
+        _btnItemUp = SmallButton("上移");
         _btnItemUp.Click += (_, _) => MoveItem(-1);
-        _btnItemDown = SmallButton("项下移");
+        _btnItemDown = SmallButton("下移");
         _btnItemDown.Click += (_, _) => MoveItem(1);
-        var itemHint = new Label
-        {
-            AutoSize = true,
-            Text = "勾选=打印；可改范围；未勾选/未采用的不打印。",
-            ForeColor = SystemColors.GrayText,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(6, 4, 0, 0),
-            AutoEllipsis = true,
-        };
+        _btnApplyRangeKind = SmallButton("将本项范围应用到全部同类", 170);
+        _btnApplyRangeKind.Click += (_, _) => ApplySelectedRangeToKind();
+        _btnIgnorePending = SmallButton("全部不打印待选择项", 150);
+        _btnIgnorePending.Click += (_, _) => IgnorePendingCandidates();
+        _btnIgnorePending.Visible = false;
         var itemButtons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
-            Margin = new Padding(0, 4, 0, 4),
+            Margin = new Padding(0, 6, 0, 2),
         };
         itemButtons.Controls.Add(_btnItemUp);
         itemButtons.Controls.Add(_btnItemDown);
-        itemButtons.Controls.Add(itemHint);
+        itemButtons.Controls.Add(_btnApplyRangeKind);
+        itemButtons.Controls.Add(_btnIgnorePending);
 
-        _lblUnused = new Label
-        {
-            AutoSize = true,
-            Text = "未采用文件（0）",
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 8, 0),
-        };
-        _btnAddUnused = SmallButton("加入所选到本组末尾");
-        _btnAddUnused.Margin = new Padding(0);
-        _btnAddUnused.Enabled = false;
-        _btnAddUnused.Click += (_, _) => AddSelectedUnused();
-        var unusedHeader = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Fill,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = new Padding(0),
-        };
-        unusedHeader.Controls.Add(_lblUnused);
-        unusedHeader.Controls.Add(_btnAddUnused);
-
-        _listUnused = new ListView
-        {
-            Dock = DockStyle.Fill,
-            View = View.Details,
-            FullRowSelect = true,
-            MultiSelect = true,
-            HideSelection = false,
-            BorderStyle = BorderStyle.FixedSingle,
-            ShowItemToolTips = true,
-            Margin = new Padding(0),
-            AccessibleName = "未采用文件列表",
-        };
-        _listUnused.Columns.Add("文件名", 340);
-        _listUnused.Columns.Add("未采用原因", 360);
-        _listUnused.Resize += (_, _) =>
-        {
-            LayoutUnusedColumns();
-            if (_listUnused.IsHandleCreated)
-            {
-                try { BeginInvoke(new Action(() => { if (!_listUnused.IsDisposed) LayoutUnusedColumns(); })); }
-                catch (InvalidOperationException) { }
-            }
-        };
-        _listUnused.SelectedIndexChanged += (_, _) => UpdateUnusedButton();
-        _listUnused.ItemActivate += (_, _) => AddSelectedUnused();
-
-        _lblGroupIssues = new Label
+        _lblItemHint = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 34,
+            Height = 22,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.GrayText,
-            Margin = new Padding(0, 4, 0, 0),
-            Text = "选择套组后显示校验结果。",
+            Text = "打勾=打印；排在下方且灰显的文件不会打印。同组内打勾的文件按“顺序”依次送印。",
+            Margin = new Padding(0, 0, 0, 0),
         };
 
         var right = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 6,
+            RowCount = 5,
             Margin = new Padding(0),
         };
         right.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        right.RowStyles.Add(new RowStyle(SizeType.Percent, 58f));
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        right.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        right.RowStyles.Add(new RowStyle(SizeType.Percent, 42f));
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         right.Controls.Add(groupHeader, 0, 0);
-        right.Controls.Add(_gridItems, 0, 1);
-        right.Controls.Add(itemButtons, 0, 2);
-        right.Controls.Add(unusedHeader, 0, 3);
-        right.Controls.Add(_listUnused, 0, 4);
-        right.Controls.Add(_lblGroupIssues, 0, 5);
+        right.Controls.Add(_lblAttention, 0, 1);
+        right.Controls.Add(_gridItems, 0, 2);
+        right.Controls.Add(itemButtons, 0, 3);
+        right.Controls.Add(_lblItemHint, 0, 4);
 
         var main = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0, 6, 0, 6),
+            Margin = new Padding(0, 0, 0, 6),
         };
-        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 37f));
-        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 63f));
+        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
+        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64f));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         main.Controls.Add(left, 0, 0);
         main.Controls.Add(right, 1, 0);
 
-        // ---------- 底部：汇总 + 取消/开始 ----------
+        // ---------- 底部：汇总 + 取消 / 开始 ----------
         _lblSummary = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 38,
-            AutoEllipsis = true,
+            Height = 42,
             TextAlign = ContentAlignment.MiddleLeft,
-            Text = "请选择源文件夹。",
+            Text = "选择文件夹后自动生成清单。",
             Margin = new Padding(0, 0, 8, 0),
         };
         var btnCancel = new Button
@@ -505,7 +496,7 @@ public sealed class SetBatchForm : Form
         {
             Text = "开始打印",
             AutoSize = true,
-            MinimumSize = new Size(100, 0),
+            MinimumSize = new Size(160, 0),
             Enabled = false,
             Margin = new Padding(0),
         };
@@ -553,15 +544,32 @@ public sealed class SetBatchForm : Form
         CancelButton = btnCancel;
 
         LoadLibrary();
-        if (!string.IsNullOrWhiteSpace(initialFolder) && Directory.Exists(initialFolder))
-            _txtRoot.Text = initialFolder;
-        Rescan();
+        _initializing = false;
+        ApplySourceUi();
+        RebuildDraft();
         Shown += (_, _) =>
         {
             if (!string.IsNullOrEmpty(_loadWarning))
                 MessageBox.Show(this, _loadWarning, "方案库提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            if (!string.IsNullOrEmpty(_txtRoot.Text) && _draft is null) _txtRoot.Focus();
         };
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        UpdateGroupItemHeight();
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        UpdateGroupItemHeight();
+    }
+
+    private void UpdateGroupItemHeight()
+    {
+        var h = Math.Max(48, (int)Math.Ceiling(Font.GetHeight() * 2.6));
+        if (_groupList.ItemHeight != h) _groupList.ItemHeight = h;
     }
 
     protected override void Dispose(bool disposing)
@@ -570,565 +578,137 @@ public sealed class SetBatchForm : Form
         base.Dispose(disposing);
     }
 
+    // ------------------------------------------------------------------ 方案库
+
     private void LoadLibrary()
     {
         var loaded = _store.LoadLibrary();
         _library = loaded.Schemes.ToList();
         _loadWarning = loaded.Warning;
-        _updatingScheme = true;
-        _cboScheme.Items.Clear();
-        if (_library.Count == 0)
+        _activeScheme = SetBatchPlanner.CreateAutoScheme();
+        _activeSchemeName = null;
+    }
+
+    private void UpdateSchemeButton()
+    {
+        var name = _activeSchemeName ?? AutoSchemeLabel;
+        _btnScheme.Text = $"方案：{name} ▾";
+        _tip.SetToolTip(_btnScheme, _activeSchemeName is null
+            ? "当前使用自动识别规则（Word → PDF → Excel 工作表 1），无需先配置方案。\r\n点击可保存为可复用方案、编辑高级规则或导入/导出方案。"
+            : $"当前方案：{_activeSchemeName}\r\n{SetBatchDisplay.GroupingText(_activeScheme.Grouping)} · 默认 {_activeScheme.DefaultCopies} 套 · {_activeScheme.Slots.Count} 个项位。\r\n点击可切换方案、另存/编辑规则或导入/导出。");
+    }
+
+    private void ShowSchemeMenu()
+    {
+        var menu = new ContextMenuStrip { ShowItemToolTips = true };
+        var auto = new ToolStripMenuItem($"自动识别（Word → PDF → Excel 工作表 1）") { Checked = _activeSchemeName is null };
+        auto.Click += (_, _) => SelectScheme(null);
+        menu.Items.Add(auto);
+        if (_library.Count > 0)
         {
-            _scheme = SetBatchPlanner.CreateStarterScheme();
-            _cboScheme.Items.Add(_scheme.Name + "（未保存）");
-            _cboScheme.SelectedIndex = 0;
+            menu.Items.Add(new ToolStripSeparator());
+            foreach (var scheme in _library)
+            {
+                var item = new ToolStripMenuItem(scheme.Name)
+                {
+                    Checked = string.Equals(scheme.Name, _activeSchemeName, StringComparison.OrdinalIgnoreCase),
+                    ToolTipText = $"{SetBatchDisplay.GroupingText(scheme.Grouping)} · 默认 {scheme.DefaultCopies} 套 · {scheme.Slots.Count} 个项位",
+                };
+                var picked = scheme;
+                item.Click += (_, _) => SelectScheme(picked);
+                menu.Items.Add(item);
+            }
+        }
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("保存当前为方案…（可编辑规则）", null, (_, _) => SaveAsNewScheme());
+        var edit = new ToolStripMenuItem("编辑当前方案规则…") { Enabled = _activeSchemeName is not null };
+        edit.Click += (_, _) => EditActiveScheme();
+        menu.Items.Add(edit);
+        var delete = new ToolStripMenuItem("删除当前方案…") { Enabled = _activeSchemeName is not null };
+        delete.Click += (_, _) => DeleteActiveScheme();
+        menu.Items.Add(delete);
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("导入方案文件…", null, (_, _) => ImportScheme());
+        menu.Items.Add("导出当前方案文件…", null, (_, _) => ExportCurrentScheme());
+        menu.Show(_btnScheme, new Point(0, _btnScheme.Height));
+    }
+
+    private void SelectScheme(SetScheme? scheme)
+    {
+        if (scheme is null)
+        {
+            _activeSchemeName = null;
+            _activeScheme = SetBatchPlanner.CreateAutoScheme();
         }
         else
         {
-            foreach (var scheme in _library) _cboScheme.Items.Add(scheme.Name);
-            _cboScheme.SelectedIndex = 0;
-            _scheme = _library[0];
+            _activeSchemeName = scheme.Name;
+            _activeScheme = scheme;
+            _updatingCopies = true;
+            _numCopiesAll.Value = Math.Clamp(scheme.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
+            _updatingCopies = false;
         }
-        _updatingScheme = false;
-        RefreshSchemeInfo();
+        UpdateSchemeButton();
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
     }
 
-    private void RefreshSchemeInfo()
+    private void SaveAsNewScheme()
     {
-        var unsaved = _library.Count == 0 || !_library.Any(s => string.Equals(s.Name, _scheme.Name, StringComparison.OrdinalIgnoreCase));
-        var text = $"{SetBatchDisplay.GroupingText(_scheme.Grouping)} · 默认 {_scheme.DefaultCopies} 套 · {_scheme.Slots.Count} 个项位" +
-                   (unsaved ? " · 当前方案尚未保存到方案库" : string.Empty);
-        _lblSchemeInfo.Text = text;
-        _tip.SetToolTip(_lblSchemeInfo, "规则方案只保存分组、项位和默认范围/套数，不保存源文件夹路径。点“编辑…”修改规则；套数可在左侧每组单独改。");
-    }
-
-    private void OnSchemeSelectionChanged()
-    {
-        if (_updatingScheme || _library.Count == 0) return;
-        var index = _cboScheme.SelectedIndex;
-        if (index < 0 || index >= _library.Count) return;
-        _scheme = _library[index];
-        RefreshSchemeInfo();
-        Rescan();
-    }
-
-    private void SelectSchemeInCombo(string name)
-    {
-        _updatingScheme = true;
-        _cboScheme.Items.Clear();
-        foreach (var scheme in _library) _cboScheme.Items.Add(scheme.Name);
-        var index = _library.FindIndex(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
-        _cboScheme.SelectedIndex = index >= 0 ? index : (_library.Count > 0 ? 0 : -1);
-        _updatingScheme = false;
-        if (_library.Count > 0) _scheme = _library[Math.Max(0, index)];
-        RefreshSchemeInfo();
-    }
-
-    private void BrowseRoot()
-    {
-        using var dlg = new FolderBrowserDialog
+        var suggested = _activeSchemeName is null
+            ? "我的成套方案"
+            : _activeSchemeName + " 副本";
+        suggested = SetSchemeStore.MakeUniqueName(suggested, _library.Select(s => s.Name));
+        var seed = _activeScheme with
         {
-            Description = "选择包含若干委托单子文件夹的父文件夹（每个子文件夹各成一套）",
-            ShowNewFolderButton = false,
-            SelectedPath = Directory.Exists(_txtRoot.Text.Trim()) ? _txtRoot.Text.Trim() : string.Empty,
+            Name = suggested,
+            DefaultCopies = (int)_numCopiesAll.Value,
         };
+        using var dlg = new SetSchemeForm(seed);
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        _txtRoot.Text = dlg.SelectedPath;
-        Rescan();
+        var saved = SaveSchemeEntry(dlg.Scheme, originalName: null);
+        if (saved is null) return;
+        _activeSchemeName = saved.Name;
+        _activeScheme = saved;
+        _updatingCopies = true;
+        _numCopiesAll.Value = Math.Clamp(saved.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
+        _updatingCopies = false;
+        UpdateSchemeButton();
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
     }
 
-    private void Rescan()
+    private void EditActiveScheme()
     {
-        var root = _txtRoot.Text.Trim();
-        _draft = null;
-        if (root.Length == 0)
-        {
-            RebuildGroupGrid();
-            SetScanSummary("请选择源文件夹。", isError: false);
-            return;
-        }
-        try
-        {
-            _draft = SetBatchPlanner.Scan(root, _scheme);
-        }
-        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
-        {
-            RebuildGroupGrid();
-            SetScanSummary("扫描失败：" + ex.Message, isError: true);
-            return;
-        }
-        RebuildGroupGrid();
-    }
-
-    private void SetScanSummary(string text, bool isError)
-    {
-        _lblSummary.Text = text;
-        _lblSummary.ForeColor = isError ? Color.Firebrick : SystemColors.GrayText;
-        _tip.SetToolTip(_lblSummary, text);
-        _btnStart.Enabled = false;
-    }
-
-    private void RebuildGroupGrid()
-    {
-        _updatingGroups = true;
-        _gridGroups.Rows.Clear();
-        if (_draft is not null)
-        {
-            foreach (var group in _draft.Groups)
-            {
-                var rowIndex = _gridGroups.Rows.Add(group.Name, group.Copies.ToString(), string.Empty, string.Empty);
-                _gridGroups.Rows[rowIndex].Cells[0].ToolTipText = group.Directory;
-            }
-        }
-        _updatingGroups = false;
-        _lblGroupsHeader.Text = $"套组（{_draft?.Groups.Count ?? 0}）";
-        if (_draft is not null && _draft.Groups.Count > 0) SelectGroup(0);
-        else
-        {
-            ShowSelectedGroup();
-        }
-        RefreshAllGroupStatuses();
-        RefreshGroupIssueLabel();
-        RefreshSummary();
-    }
-
-    private int SelectedGroupIndex => _gridGroups.SelectedRows.Count > 0 ? _gridGroups.SelectedRows[0].Index : -1;
-
-    private void SelectGroup(int index)
-    {
-        if (_gridGroups.Rows.Count == 0) return;
-        var clamped = Math.Clamp(index, 0, _gridGroups.Rows.Count - 1);
-        _updatingGroups = true;
-        _gridGroups.ClearSelection();
-        _gridGroups.CurrentCell = _gridGroups.Rows[clamped].Cells[0];
-        _gridGroups.Rows[clamped].Selected = true;
-        _updatingGroups = false;
-        ShowSelectedGroup();
-    }
-
-    private SetBatchGroupDraft? SelectedGroup
-    {
-        get
-        {
-            var index = SelectedGroupIndex;
-            return _draft is not null && index >= 0 && index < _draft.Groups.Count ? _draft.Groups[index] : null;
-        }
-    }
-
-    private void ShowSelectedGroup()
-    {
-        var group = SelectedGroup;
-        if (_draft is null || group is null)
-        {
-            _lblGroupHeader.Text = "未选择套组";
-            _tip.SetToolTip(_lblGroupHeader, null);
-            _btnGroupUp.Enabled = false;
-            _btnGroupDown.Enabled = false;
-            _updatingItems = true;
-            _gridItems.Rows.Clear();
-            _updatingItems = false;
-            _listUnused.Items.Clear();
-            _lblUnused.Text = "未采用文件（0）";
-            _btnAddUnused.Enabled = false;
-            _lblGroupIssues.Text = "选择套组后显示校验结果。";
-            _lblGroupIssues.ForeColor = SystemColors.GrayText;
-            _tip.SetToolTip(_lblGroupIssues, _lblGroupIssues.Text);
-            UpdateItemButtons();
-            if (_draft is not null) RefreshSummary();
-            return;
-        }
-        var index = SelectedGroupIndex;
-        _lblGroupHeader.Text = $"第 {index + 1}/{_draft.Groups.Count} 组：{group.Name}（{group.Copies} 套）";
-        _tip.SetToolTip(_lblGroupHeader, group.Directory);
-        _btnGroupUp.Enabled = index > 0;
-        _btnGroupDown.Enabled = index < _draft.Groups.Count - 1;
-        PopulateItems(group);
-        PopulateUnused(group);
-        RefreshGroupIssueLabel();
-    }
-
-    private void PopulateItems(SetBatchGroupDraft group)
-    {
-        _updatingItems = true;
-        _gridItems.Rows.Clear();
-        var order = 0;
-        foreach (var item in group.Items)
-        {
-            var orderText = item.Included ? (++order).ToString() : "—";
-            var rowIndex = _gridItems.Rows.Add(item.Included, orderText, item.FileName,
-                SetBatchDisplay.KindText(item.Kind), item.Range, ItemNote(item));
-            var row = _gridItems.Rows[rowIndex];
-            row.Tag = item;
-            row.Cells[2].ToolTipText = item.Path;
-            row.Cells[5].ToolTipText = ItemNote(item);
-            ApplyItemStyle(row, item);
-        }
-        _updatingItems = false;
-        if (_gridItems.Rows.Count > 0) _gridItems.ClearSelection();
-        UpdateItemButtons();
-    }
-
-    private void RefreshItemRows(SetBatchGroupDraft group)
-    {
-        if (_gridItems.Rows.Count != group.Items.Count) return;
-        _updatingItems = true;
-        var order = 0;
-        for (var i = 0; i < group.Items.Count; i++)
-        {
-            var item = group.Items[i];
-            var row = _gridItems.Rows[i];
-            var orderText = item.Included ? (++order).ToString() : "—";
-            row.Cells[1].Value = orderText;
-            row.Cells[4].Value = item.Range;
-            row.Cells[5].Value = ItemNote(item);
-            row.Cells[5].ToolTipText = ItemNote(item);
-            ApplyItemStyle(row, item);
-        }
-        _updatingItems = false;
-    }
-
-    private void ApplyItemStyle(DataGridViewRow row, SetBatchItemDraft item)
-    {
-        row.DefaultCellStyle.ForeColor = !item.Included
-            ? SystemColors.GrayText
-            : item.PendingDecision ? Color.FromArgb(146, 64, 14) : SystemColors.ControlText;
-    }
-
-    private static string ItemNote(SetBatchItemDraft item)
-    {
-        if (item.Manual) return "手动加入";
-        if (item.PendingDecision)
-            return $"项位「{item.SlotRole}」有多个候选：勾选=打印，不勾=不打印";
-        return $"项位「{item.SlotRole}」{(item.Required ? " · 必需" : " · 可选")}";
-    }
-
-    private void PopulateUnused(SetBatchGroupDraft group)
-    {
-        _listUnused.BeginUpdate();
-        _listUnused.Items.Clear();
-        foreach (var unused in group.Unused)
-        {
-            var item = new ListViewItem(unused.FileName) { Tag = unused, ToolTipText = unused.Path + "\r\n" + unused.Reason };
-            item.SubItems.Add(unused.Reason);
-            _listUnused.Items.Add(item);
-        }
-        _listUnused.EndUpdate();
-        _lblUnused.Text = $"未采用文件（{group.Unused.Count}）";
-        _btnAddUnused.Enabled = false;
-        LayoutUnusedColumns();
-        _tip.SetToolTip(_lblUnused, "规则未选用的文件不会打印；可在这里选中后手动加入本组末尾，或回到方案规则调整包含/排除条件。");
-    }
-
-    private void LayoutUnusedColumns()
-    {
-        if (_listUnused.Columns.Count < 2) return;
-        var width = Math.Max(200, _listUnused.ClientSize.Width - 40);
-        var first = Math.Max(130, (int)(width * 0.54));
-        _listUnused.Columns[0].Width = first;
-        _listUnused.Columns[1].Width = Math.Max(120, width - first);
-    }
-
-    private void UpdateUnusedButton()
-    {
-        _btnAddUnused.Enabled = _listUnused.SelectedItems.Count > 0;
-    }
-
-    private void UpdateItemButtons()
-    {
-        var group = SelectedGroup;
-        var hasSelection = _gridItems.SelectedRows.Count > 0 && group is not null;
-        var index = _gridItems.SelectedRows.Count > 0 ? _gridItems.SelectedRows[0].Index : -1;
-        _btnItemUp.Enabled = hasSelection && index > 0;
-        _btnItemDown.Enabled = hasSelection && group is not null && index >= 0 && index < group.Items.Count - 1;
-    }
-
-    private void OnItemCellValueChanged(int rowIndex, int columnIndex)
-    {
-        if (_updatingItems || columnIndex != 0 || _draft is null) return;
-        var group = SelectedGroup;
-        if (group is null || rowIndex < 0 || rowIndex >= group.Items.Count || rowIndex >= _gridItems.Rows.Count) return;
-        var item = group.Items[rowIndex];
-        item.Included = Convert.ToBoolean(_gridItems.Rows[rowIndex].Cells[0].Value ?? false);
-        if (item.Included) item.PendingDecision = false;
-        RefreshItemRows(group);
-        RefreshAfterGroupEdit();
-    }
-
-    private void OnItemCellEndEdit(int rowIndex, int columnIndex)
-    {
-        if (_updatingItems || columnIndex != 4 || _draft is null) return;
-        var group = SelectedGroup;
-        if (group is null || rowIndex < 0 || rowIndex >= group.Items.Count || rowIndex >= _gridItems.Rows.Count) return;
-        var cell = _gridItems.Rows[rowIndex].Cells[4];
-        var value = SetPrintPlanBuilder.NormalizeRange(cell.Value?.ToString());
-        group.Items[rowIndex].Range = value;
-        if (!Equals(cell.Value?.ToString(), value))
-        {
-            _updatingItems = true;
-            cell.Value = value;
-            _updatingItems = false;
-        }
-        RefreshAfterGroupEdit();
-    }
-
-    private void OnGroupCellEndEdit(int rowIndex, int columnIndex)
-    {
-        if (_updatingGroups || columnIndex != 1 || _draft is null || rowIndex < 0 || rowIndex >= _draft.Groups.Count) return;
-        var group = _draft.Groups[rowIndex];
-        var cell = _gridGroups.Rows[rowIndex].Cells[1];
-        if (!int.TryParse(cell.Value?.ToString()?.Trim(), out var copies) || copies < 1 || copies > SetPrintPlanBuilder.MaxCopies)
-        {
-            MessageBox.Show(this, $"套数必须在 1–{SetPrintPlanBuilder.MaxCopies} 之间。", "套数", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            copies = group.Copies;
-        }
-        group.Copies = copies;
-        _updatingGroups = true;
-        cell.Value = copies.ToString();
-        _updatingGroups = false;
-        RefreshAfterGroupEdit();
-    }
-
-    private void RefreshAfterGroupEdit()
-    {
-        var group = SelectedGroup;
-        var index = SelectedGroupIndex;
-        if (group is not null && _draft is not null)
-        {
-            _lblGroupHeader.Text = $"第 {index + 1}/{_draft.Groups.Count} 组：{group.Name}（{group.Copies} 套）";
-            if (index >= 0 && index < _gridGroups.Rows.Count)
-            {
-                var row = _gridGroups.Rows[index];
-                _updatingGroups = true;
-                row.Cells[1].Value = group.Copies.ToString();
-                _updatingGroups = false;
-            }
-        }
-        RefreshAllGroupStatuses();
-        RefreshGroupIssueLabel();
-        RefreshSummary();
-        UpdateItemButtons();
-    }
-
-    private void RefreshAllGroupStatuses()
-    {
-        if (_draft is null) return;
-        _updatingGroups = true;
-        for (var i = 0; i < _draft.Groups.Count && i < _gridGroups.Rows.Count; i++)
-        {
-            var issues = SetBatchPlanner.ValidateGroup(_draft, i);
-            var errorCount = issues.Count(issue => issue.IsError);
-            var warningCount = issues.Count - errorCount;
-            var row = _gridGroups.Rows[i];
-            var group = _draft.Groups[i];
-            row.Cells[0].Value = group.Name;
-            row.Cells[1].Value = group.Copies.ToString();
-            row.Cells[2].Value = group.Items.Count(item => item.Included).ToString();
-            row.Cells[3].Value = errorCount > 0 ? $"{errorCount} 个错误" : warningCount > 0 ? $"{warningCount} 条提示" : "就绪";
-            row.Cells[3].Style.ForeColor = errorCount > 0
-                ? Color.Firebrick
-                : warningCount > 0 ? Color.FromArgb(146, 64, 14) : Color.FromArgb(0, 110, 60);
-        }
-        _updatingGroups = false;
-    }
-
-    private void RefreshGroupIssueLabel()
-    {
-        var group = SelectedGroup;
-        var index = SelectedGroupIndex;
-        if (_draft is null || group is null || index < 0)
-        {
-            _lblGroupIssues.Text = "选择套组后显示校验结果。";
-            _lblGroupIssues.ForeColor = SystemColors.GrayText;
-            _tip.SetToolTip(_lblGroupIssues, null);
-            return;
-        }
-        var issues = SetBatchPlanner.ValidateGroup(_draft, index);
-        var errors = issues.Where(i => i.IsError).Select(i => i.Message).Distinct().ToList();
-        var warnings = issues.Where(i => !i.IsError).Select(i => i.Message).Distinct().ToList();
-        if (errors.Count == 0 && warnings.Count == 0)
-        {
-            _lblGroupIssues.Text = "本组校验通过。";
-            _lblGroupIssues.ForeColor = Color.FromArgb(0, 110, 60);
-            _tip.SetToolTip(_lblGroupIssues, _lblGroupIssues.Text);
-            return;
-        }
-        var parts = new List<string>();
-        if (errors.Count > 0) parts.Add("错误：" + string.Join("；", errors));
-        if (warnings.Count > 0) parts.Add("提示：" + string.Join("；", warnings));
-        var full = string.Join(Environment.NewLine, parts);
-        _lblGroupIssues.Text = full.Replace(Environment.NewLine, "  ");
-        _lblGroupIssues.ForeColor = errors.Count > 0 ? Color.Firebrick : Color.FromArgb(146, 64, 14);
-        _tip.SetToolTip(_lblGroupIssues, full);
-    }
-
-    private void RefreshSummary()
-    {
-        if (_draft is null)
-        {
-            _btnStart.Enabled = false;
-            return;
-        }
-        var includedTotal = 0;
-        long occurrences = 0;
-        var errorCount = 0;
-        var warningCount = 0;
-        var issueTexts = new List<string>();
-        for (var i = 0; i < _draft.Groups.Count; i++)
-        {
-            var group = _draft.Groups[i];
-            var issues = SetBatchPlanner.ValidateGroup(_draft, i);
-            foreach (var issue in issues)
-            {
-                if (issue.IsError) errorCount++;
-                else warningCount++;
-                if (issueTexts.Count < 12)
-                    issueTexts.Add($"第 {i + 1} 组「{group.Name}」：{issue.Message}");
-            }
-            var included = group.Items.Count(item => item.Included);
-            includedTotal += included;
-            occurrences += (long)included * Math.Clamp(group.Copies, 0, SetPrintPlanBuilder.MaxCopies);
-        }
-
-        var sb = new StringBuilder();
-        if (_draft.Groups.Count == 0)
-        {
-            sb.Append(_draft.Notices.FirstOrDefault() ?? "没有可打印的套组。");
-        }
-        else
-        {
-            sb.Append($"共 {_draft.Groups.Count} 组 · {includedTotal} 项 · 预计 {occurrences} 次送印");
-            if (errorCount > 0) sb.Append($" · {errorCount} 个错误待处理（见左侧红色套组）");
-            else if (warningCount > 0) sb.Append($" · {warningCount} 条提示");
-            else sb.Append(" · 校验通过");
-        }
-        _lblSummary.Text = sb.ToString();
-        _lblSummary.ForeColor = errorCount > 0 || _draft.Groups.Count == 0 ? Color.Firebrick : Color.FromArgb(0, 90, 50);
-        _btnStart.Enabled = _draft.Groups.Count > 0 && errorCount == 0;
-
-        var tip = new StringBuilder(sb.ToString());
-        foreach (var notice in _draft.Notices) tip.Append(Environment.NewLine).Append("提示：").Append(notice);
-        foreach (var message in issueTexts) tip.Append(Environment.NewLine).Append(message);
-        if (errorCount + warningCount > issueTexts.Count)
-            tip.Append(Environment.NewLine).Append($"……另有 {errorCount + warningCount - issueTexts.Count} 条校验提示");
-        if (_draft.RootUnused.Count > 0)
-        {
-            tip.Append(Environment.NewLine).Append("根目录未参与打印的文件：");
-            foreach (var file in _draft.RootUnused.Take(8)) tip.Append(Environment.NewLine).Append("  ").Append(file.FileName);
-        }
-        _tip.SetToolTip(_lblSummary, tip.ToString());
-    }
-
-    private void MoveGroup(int delta)
-    {
-        if (_draft is null) return;
-        var index = SelectedGroupIndex;
-        var target = index + delta;
-        if (index < 0 || target < 0 || target >= _draft.Groups.Count) return;
-        (_draft.Groups[index], _draft.Groups[target]) = (_draft.Groups[target], _draft.Groups[index]);
-        RebuildGroupGrid();
-        SelectGroup(target);
-        RefreshSummary();
-    }
-
-    private void MoveItem(int delta)
-    {
-        var group = SelectedGroup;
-        if (group is null || _gridItems.SelectedRows.Count == 0) return;
-        var from = _gridItems.SelectedRows[0].Index;
-        var to = from + delta;
-        if (from < 0 || to < 0 || to >= group.Items.Count) return;
-        (group.Items[from], group.Items[to]) = (group.Items[to], group.Items[from]);
-        PopulateItems(group);
-        if (to >= 0 && to < _gridItems.Rows.Count)
-        {
-            _updatingItems = true;
-            _gridItems.ClearSelection();
-            _gridItems.CurrentCell = _gridItems.Rows[to].Cells[2];
-            _gridItems.Rows[to].Selected = true;
-            _updatingItems = false;
-        }
-        UpdateItemButtons();
-        RefreshAfterGroupEdit();
-    }
-
-    private void AddSelectedUnused()
-    {
-        var group = SelectedGroup;
-        if (group is null || _listUnused.SelectedItems.Count == 0) return;
-        var selected = _listUnused.SelectedItems.Cast<ListViewItem>()
-            .Select(listItem => listItem.Tag as SetBatchUnusedFile)
-            .Where(unused => unused is not null)
-            .Select(unused => unused!)
-            .ToList();
-        var added = 0;
-        foreach (var unused in selected)
-        {
-            if (group.Items.Any(item => string.Equals(item.Path, unused.Path, StringComparison.OrdinalIgnoreCase))) continue;
-            group.Items.Add(new SetBatchItemDraft
-            {
-                Path = unused.Path,
-                Kind = unused.Kind,
-                Included = true,
-                Range = string.Empty,
-                Manual = true,
-                SlotIndex = -1,
-            });
-            group.Unused.Remove(unused);
-            added++;
-        }
-        if (added == 0) return;
-        PopulateItems(group);
-        if (_gridItems.Rows.Count > 0)
-        {
-            var last = _gridItems.Rows.Count - 1;
-            _updatingItems = true;
-            _gridItems.ClearSelection();
-            _gridItems.CurrentCell = _gridItems.Rows[last].Cells[2];
-            _gridItems.Rows[last].Selected = true;
-            _updatingItems = false;
-        }
-        PopulateUnused(group);
-        UpdateItemButtons();
-        RefreshAfterGroupEdit();
-    }
-
-    private void NewScheme()
-    {
-        var starter = SetBatchPlanner.CreateStarterScheme();
-        starter = starter with { Name = SetSchemeStore.MakeUniqueName("新方案", _library.Select(s => s.Name)) };
-        using var dlg = new SetSchemeForm(starter);
+        if (_activeSchemeName is null) return;
+        using var dlg = new SetSchemeForm(_activeScheme with { DefaultCopies = (int)_numCopiesAll.Value });
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        CommitScheme(dlg.Scheme, originalName: null);
+        var original = _activeSchemeName;
+        var saved = SaveSchemeEntry(dlg.Scheme, original);
+        if (saved is null) return;
+        _activeSchemeName = saved.Name;
+        _activeScheme = saved;
+        _updatingCopies = true;
+        _numCopiesAll.Value = Math.Clamp(saved.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
+        _updatingCopies = false;
+        UpdateSchemeButton();
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
     }
 
-    private void EditScheme()
-    {
-        using var dlg = new SetSchemeForm(_scheme);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        var originalName = _library.Any(s => string.Equals(s.Name, _scheme.Name, StringComparison.OrdinalIgnoreCase))
-            ? _scheme.Name
-            : null;
-        CommitScheme(dlg.Scheme, originalName);
-    }
-
-    private void CommitScheme(SetScheme edited, string? originalName)
+    private SetScheme? SaveSchemeEntry(SetScheme edited, string? originalName)
     {
         if (!SetBatchPlanner.ValidateScheme(edited, out var error))
         {
             MessageBox.Show(this, error ?? "方案无效。", "方案规则", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            return null;
         }
         edited = SetBatchPlanner.NormalizeScheme(edited);
         var existingIndex = _library.FindIndex(s => string.Equals(s.Name, edited.Name, StringComparison.OrdinalIgnoreCase));
         var originalIndex = originalName is null
             ? -1
             : _library.FindIndex(s => string.Equals(s.Name, originalName, StringComparison.OrdinalIgnoreCase));
-        if (existingIndex >= 0 && existingIndex != originalIndex)
-        {
-            if (MessageBox.Show(this, $"方案库中已存在同名方案「{edited.Name}」。是否替换它？", "方案重名",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                return;
-        }
+        if (existingIndex >= 0 && existingIndex != originalIndex &&
+            MessageBox.Show(this, $"方案库中已存在同名方案「{edited.Name}」。是否替换它？", "方案重名",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return null;
         var list = _library.ToList();
         if (originalIndex >= 0)
         {
@@ -1150,34 +730,22 @@ public sealed class SetBatchForm : Form
             if (target >= 0) list[target] = edited;
             else list.Add(edited);
         }
-        try
-        {
-            _store.SaveLibrary(list);
-        }
+        try { _store.SaveLibrary(list); }
         catch (SetSchemeStoreException ex)
         {
             MessageBox.Show(this, ex.Message, "保存方案失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
+            return null;
         }
         _library = list;
-        SelectSchemeInCombo(edited.Name);
-        Rescan();
+        return edited;
     }
 
-    private void DeleteScheme()
+    private void DeleteActiveScheme()
     {
-        var index = _library.FindIndex(s => string.Equals(s.Name, _scheme.Name, StringComparison.OrdinalIgnoreCase));
-        if (index < 0)
-        {
-            MessageBox.Show(this, "当前方案尚未保存到方案库，没有可删除的本地方案。", "删除方案", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        if (_library.Count <= 1)
-        {
-            MessageBox.Show(this, "方案库至少保留一个方案。", "删除方案", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        if (MessageBox.Show(this, $"确定删除方案「{_library[index].Name}」吗？", "删除方案",
+        if (_activeSchemeName is null) return;
+        var index = _library.FindIndex(s => string.Equals(s.Name, _activeSchemeName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0) return;
+        if (MessageBox.Show(this, $"确定删除方案「{_activeSchemeName}」吗？", "删除方案",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             return;
         var list = _library.ToList();
@@ -1189,8 +757,10 @@ public sealed class SetBatchForm : Form
             return;
         }
         _library = list;
-        SelectSchemeInCombo(_library[Math.Min(index, _library.Count - 1)].Name);
-        Rescan();
+        _activeSchemeName = null;
+        _activeScheme = SetBatchPlanner.CreateAutoScheme();
+        UpdateSchemeButton();
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
     }
 
     private void ImportScheme()
@@ -1231,14 +801,20 @@ public sealed class SetBatchForm : Form
             return;
         }
         _library = list;
-        SelectSchemeInCombo(imported.Name);
-        Rescan();
+        _activeSchemeName = imported.Name;
+        _activeScheme = imported;
+        _updatingCopies = true;
+        _numCopiesAll.Value = Math.Clamp(imported.DefaultCopies, 1, SetPrintPlanBuilder.MaxCopies);
+        _updatingCopies = false;
+        UpdateSchemeButton();
+        if (_source == SetBatchSource.Folder && !string.IsNullOrEmpty(_folderRoot)) RebuildDraft();
         MessageBox.Show(this, $"已导入方案「{imported.Name}」。", "导入方案", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    private void ExportScheme()
+    private void ExportCurrentScheme()
     {
-        if (!SetBatchPlanner.ValidateScheme(_scheme, out var error))
+        var scheme = _activeScheme with { DefaultCopies = (int)_numCopiesAll.Value };
+        if (!SetBatchPlanner.ValidateScheme(scheme, out var error))
         {
             MessageBox.Show(this, error ?? "方案无效。", "导出方案", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
@@ -1247,14 +823,14 @@ public sealed class SetBatchForm : Form
         {
             Title = "导出成套方案",
             Filter = "成套方案 (*.set-scheme.json)|*.set-scheme.json|JSON 文件 (*.json)|*.json",
-            FileName = SetSchemeStore.SuggestExportFileName(_scheme.Name),
+            FileName = SetSchemeStore.SuggestExportFileName(scheme.Name),
             AddExtension = true,
             OverwritePrompt = true,
         };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
-            _store.Export(_scheme, dlg.FileName);
+            _store.Export(scheme, dlg.FileName);
             MessageBox.Show(this, $"方案已导出：\r\n{dlg.FileName}", "导出方案", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (SetSchemeStoreException ex)
@@ -1263,15 +839,643 @@ public sealed class SetBatchForm : Form
         }
     }
 
+    // ------------------------------------------------------------------ 来源与套数
+
+    private void OnSourceChanged()
+    {
+        if (_initializing) return;
+        var picked = _rbFolder.Checked ? SetBatchSource.Folder : SetBatchSource.CurrentList;
+        if (picked == _source) return;
+        _source = picked;
+        ApplySourceUi();
+        _selectedGroupIndex = 0;
+        RebuildDraft();
+    }
+
+    private void ApplySourceUi()
+    {
+        var isFolder = _source == SetBatchSource.Folder;
+        _lblRoot.Visible = isFolder;
+        _lblFolder.Visible = isFolder;
+        _btnBrowse.Visible = isFolder;
+        _btnScheme.Visible = isFolder;
+        _lblCopiesAll.Text = isFolder ? "每组套数" : "套数";
+        _lblGroupCopies.Visible = isFolder;
+        _numCopiesGroup.Visible = isFolder;
+        _lblSourceNotice.Visible = isFolder && _currentPaths.Count > 0;
+        _lblSourceNotice.Text = _lblSourceNotice.Visible
+            ? $"主窗口现有 {_currentPaths.Count} 个文件不参与本次打印"
+            : string.Empty;
+        _tip.SetToolTip(_lblSourceNotice, _lblSourceNotice.Visible
+            ? "开始打印后主窗口列表会用于显示当前正在打印的组；开始前主列表里的文件不会被打印。"
+            : null);
+        _lblRoot.Text = string.IsNullOrEmpty(_folderRoot) ? "（未选择文件夹）" : _folderRoot;
+        _lblRoot.ForeColor = string.IsNullOrEmpty(_folderRoot) ? SystemColors.GrayText : SystemColors.ControlText;
+        _tip.SetToolTip(_lblRoot, string.IsNullOrEmpty(_folderRoot) ? null : _folderRoot);
+        UpdateSchemeButton();
+    }
+
+    private void BrowseRoot()
+    {
+        using var dlg = new FolderBrowserDialog
+        {
+            Description = "选择包含多个委托单/联络单子文件夹的父文件夹（每个子文件夹各成一组）",
+            ShowNewFolderButton = false,
+            SelectedPath = Directory.Exists(_folderRoot) ? _folderRoot : string.Empty,
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        _folderRoot = dlg.SelectedPath;
+        ApplySourceUi();
+        _selectedGroupIndex = 0;
+        RebuildDraft();
+    }
+
+    private void OnAllCopiesChanged()
+    {
+        if (_initializing || _updatingCopies || _draft is null) return;
+        var copies = (int)_numCopiesAll.Value;
+        foreach (var group in _draft.Groups) group.Copies = copies;
+        var selected = SelectedGroup;
+        if (selected is not null)
+        {
+            _updatingCopies = true;
+            _numCopiesGroup.Value = copies;
+            _updatingCopies = false;
+        }
+        if (_draft.Groups.Count > 0)
+        {
+            RefreshGroupList(_selectedGroupIndex);
+            RefreshSummary();
+        }
+    }
+
+    private void OnGroupCopiesChanged()
+    {
+        if (_updatingCopies || _draft is null) return;
+        var group = SelectedGroup;
+        if (group is null) return;
+        group.Copies = (int)_numCopiesGroup.Value;
+        RefreshGroupList(_selectedGroupIndex);
+        RefreshSummary();
+    }
+
+    // ------------------------------------------------------------------ 草稿与清单
+
+    private SetBatchGroupDraft? SelectedGroup =>
+        _draft is not null && _selectedGroupIndex >= 0 && _selectedGroupIndex < _draft.Groups.Count
+            ? _draft.Groups[_selectedGroupIndex]
+            : null;
+
+    private void RebuildDraft()
+    {
+        _scanError = null;
+        _draft = null;
+        if (_source == SetBatchSource.Folder)
+        {
+            if (!string.IsNullOrEmpty(_folderRoot))
+            {
+                try
+                {
+                    _draft = SetBatchPlanner.Scan(_folderRoot, _activeScheme);
+                    var copies = (int)_numCopiesAll.Value;
+                    foreach (var group in _draft.Groups)
+                    {
+                        group.Copies = copies;
+                        AppendUnusedAsExcludedItems(group);
+                        SetBatchPlanner.NormalizeItemOrder(group);
+                    }
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or IOException or UnauthorizedAccessException)
+                {
+                    _draft = null;
+                    _scanError = "扫描失败：" + ex.Message;
+                }
+            }
+        }
+        else
+        {
+            _draft = SetBatchPlanner.CreateManualDraft(_currentPaths, _currentRanges, (int)_numCopiesAll.Value, out var error);
+            _scanError = error;
+        }
+
+        if (_draft is not null && _draft.Groups.Count > 0)
+        {
+            if (_selectedGroupIndex < 0 || _selectedGroupIndex >= _draft.Groups.Count) _selectedGroupIndex = 0;
+        }
+        else
+        {
+            _selectedGroupIndex = -1;
+        }
+        RefreshGroupList(_selectedGroupIndex);
+        if (_draft is not null && _selectedGroupIndex >= 0 && _selectedGroupIndex < _draft.Groups.Count)
+            ShowSelectedGroup();
+        else
+            ShowEmptyState();
+        RefreshSummary();
+    }
+
+    /// <summary>把规则排除/未选用的文件也放进本组唯一清单，默认不勾选；用户可直接打勾改为打印。</summary>
+    private void AppendUnusedAsExcludedItems(SetBatchGroupDraft group)
+    {
+        if (group.Unused.Count == 0) return;
+        var nextOrder = group.Items.Count == 0 ? 0 : group.Items.Max(i => i.SortOrder) + 1;
+        foreach (var unused in group.Unused)
+        {
+            group.Items.Add(new SetBatchItemDraft
+            {
+                SortOrder = nextOrder++,
+                SlotIndex = -1,
+                SlotRole = string.Empty,
+                Required = false,
+                Path = unused.Path,
+                Kind = unused.Kind,
+                Included = false,
+                Range = DefaultRangeForKind(unused.Kind),
+                Manual = true,
+                PendingDecision = false,
+            });
+        }
+        group.Unused.Clear();
+    }
+
+    private string DefaultRangeForKind(PrintFileKind kind)
+    {
+        foreach (var slot in _activeScheme.Slots)
+            if (SetBatchDisplay.KindMatches(slot.Kind, kind)) return slot.Range;
+        return string.Empty;
+    }
+
+    private sealed record GroupRow(string Title, string Subtitle, Color SubtitleColor, string Directory);
+
+    private void RefreshGroupList(int selectIndex = -1)
+    {
+        _updatingGroups = true;
+        var topIndex = _groupList.TopIndex;
+        _groupList.BeginUpdate();
+        try
+        {
+            _groupList.Items.Clear();
+            if (_draft is not null && _draft.Groups.Count > 0)
+            {
+                var pick = selectIndex >= 0 ? selectIndex : _selectedGroupIndex;
+                pick = Math.Clamp(pick, 0, _draft.Groups.Count - 1);
+                _selectedGroupIndex = pick;
+                for (var i = 0; i < _draft.Groups.Count; i++)
+                {
+                    var group = _draft.Groups[i];
+                    var issues = SetBatchPlanner.ValidateGroup(_draft, i);
+                    var errors = issues.Where(x => x.IsError).ToList();
+                    var pendingRoles = group.Items.Where(x => x.PendingDecision)
+                        .Select(x => string.IsNullOrEmpty(x.SlotRole) ? "文件" : x.SlotRole).Distinct().ToList();
+                    var included = group.Items.Count(x => x.Included);
+                    string status;
+                    Color color;
+                    if (pendingRoles.Count > 0)
+                    {
+                        status = "需选择：" + string.Join("、", pendingRoles);
+                        color = AmberText;
+                    }
+                    else if (errors.Count > 0)
+                    {
+                        status = $"{errors.Count} 个问题";
+                        color = RedText;
+                    }
+                    else if (included == 0)
+                    {
+                        status = "没有要打印的文件";
+                        color = RedText;
+                    }
+                    else
+                    {
+                        status = "就绪";
+                        color = GreenText;
+                    }
+                    _groupList.Items.Add(new GroupRow(group.Name, $"{included} 项 · {group.Copies} 套 · {status}", color, group.Directory));
+                }
+                _groupList.SelectedIndex = _selectedGroupIndex;
+            }
+            else
+            {
+                _selectedGroupIndex = -1;
+            }
+        }
+        finally
+        {
+            _groupList.EndUpdate();
+            _updatingGroups = false;
+        }
+        if (topIndex >= 0 && topIndex < _groupList.Items.Count)
+        {
+            try { _groupList.TopIndex = topIndex; } catch (ArgumentOutOfRangeException) { }
+        }
+        _lblGroupsHeader.Text = $"套组（{_draft?.Groups.Count ?? 0}）";
+    }
+
+    private void OnGroupSelectionChanged()
+    {
+        if (_updatingGroups) return;
+        var index = _groupList.SelectedIndex;
+        if (_draft is null || index < 0 || index >= _draft.Groups.Count) return;
+        _selectedGroupIndex = index;
+        ShowSelectedGroup();
+    }
+
+    private void DrawGroupRow(object? sender, DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= _groupList.Items.Count) return;
+        if (_groupList.Items[e.Index] is not GroupRow row) return;
+        var selected = (e.State & DrawItemState.Selected) != 0;
+        using (var back = new SolidBrush(selected ? SystemColors.Highlight : Color.White))
+            e.Graphics.FillRectangle(back, e.Bounds);
+        using (var bar = new SolidBrush(row.SubtitleColor))
+            e.Graphics.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + 5, 3, Math.Max(1, e.Bounds.Height - 10));
+        var titleColor = selected ? SystemColors.HighlightText : SystemColors.ControlText;
+        var subColor = selected ? SystemColors.HighlightText : row.SubtitleColor;
+        var x = e.Bounds.X + 12;
+        var w = Math.Max(10, e.Bounds.Width - 20);
+        var lineH = Font.Height + 4;
+        var textFlags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
+        var titleRect = new Rectangle(x, e.Bounds.Y + 5, w, lineH);
+        var subRect = new Rectangle(x, e.Bounds.Y + 5 + lineH, w, lineH);
+        TextRenderer.DrawText(e.Graphics, row.Title, Font, titleRect, titleColor, textFlags);
+        TextRenderer.DrawText(e.Graphics, row.Subtitle, Font, subRect, subColor, textFlags);
+        if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
+    }
+
+    private void ShowEmptyState()
+    {
+        _lblGroupTitle.Text = _source == SetBatchSource.CurrentList ? "当前列表为空" : "清单还没有生成";
+        _tip.SetToolTip(_lblGroupTitle, null);
+        _updatingItems = true;
+        _gridItems.Rows.Clear();
+        _updatingItems = false;
+        _gridItems.Visible = false;
+        _numCopiesGroup.Enabled = false;
+        _btnIgnorePending.Visible = false;
+        string text;
+        Color bg;
+        Color fg;
+        if (!string.IsNullOrEmpty(_scanError))
+        {
+            text = _scanError;
+            bg = Color.FromArgb(253, 236, 236);
+            fg = RedText;
+        }
+        else if (_source == SetBatchSource.CurrentList)
+        {
+            text = "当前列表没有文件。\r\n可以点上面的“按文件夹生成”，或取消后先往主窗口列表添加文件。";
+            bg = Color.FromArgb(236, 244, 255);
+            fg = Color.FromArgb(30, 64, 120);
+        }
+        else if (string.IsNullOrEmpty(_folderRoot))
+        {
+            text = "选择一个父文件夹后会自动生成清单，不需要先配置规则。\r\n" +
+                   "默认每组按 Word → PDF → Excel（Excel 默认工作表 1）排序；同一类型有多个文件时会标成“需选择”，不会擅自替你决定。";
+            bg = Color.FromArgb(236, 244, 255);
+            fg = Color.FromArgb(30, 64, 120);
+        }
+        else
+        {
+            text = _draft?.Notices.FirstOrDefault()
+                   ?? "这个文件夹下没有可生成的套组。\r\n请选择包含委托单子文件夹的父文件夹，或切换到“当前列表”。";
+            bg = Color.FromArgb(255, 247, 230);
+            fg = AmberText;
+        }
+        _lblAttention.Text = text;
+        _lblAttention.BackColor = bg;
+        _lblAttention.ForeColor = fg;
+        _lblAttention.Visible = true;
+        _tip.SetToolTip(_lblAttention, text);
+        _lblItemHint.Text = string.Empty;
+        UpdateItemButtons();
+    }
+
+    private void ShowSelectedGroup()
+    {
+        var group = SelectedGroup;
+        if (_draft is null || group is null)
+        {
+            ShowEmptyState();
+            return;
+        }
+        _lblGroupTitle.Text = group.Name;
+        _tip.SetToolTip(_lblGroupTitle, string.IsNullOrEmpty(group.Directory) ? null : group.Directory);
+        _updatingCopies = true;
+        _numCopiesGroup.Value = Math.Clamp(group.Copies, 1, SetPrintPlanBuilder.MaxCopies);
+        _updatingCopies = false;
+        _numCopiesGroup.Enabled = true;
+        _gridItems.Visible = true;
+        PopulateItems(group);
+        UpdateAttention(group);
+    }
+
+    private void PopulateItems(SetBatchGroupDraft group, SetBatchItemDraft? selectItem = null)
+    {
+        _updatingItems = true;
+        try
+        {
+            _gridItems.Rows.Clear();
+            var order = 0;
+            foreach (var item in group.Items)
+            {
+                var orderText = item.Included ? (++order).ToString() : "—";
+                var rowIndex = _gridItems.Rows.Add(item.Included, orderText, item.FileName,
+                    SetBatchDisplay.KindText(item.Kind), item.Range);
+                var row = _gridItems.Rows[rowIndex];
+                row.Tag = item;
+                row.Cells[2].ToolTipText = item.Path;
+                row.Cells[4].ToolTipText = "点击修改范围；当前：" + SetPrintPlanBuilder.DescribeScope(item.Path, item.Range);
+                ApplyItemRowStyle(row, item);
+            }
+            if (_gridItems.Rows.Count > 0)
+            {
+                var pick = 0;
+                if (selectItem is not null)
+                {
+                    for (var i = 0; i < group.Items.Count; i++)
+                        if (ReferenceEquals(group.Items[i], selectItem)) { pick = i; break; }
+                }
+                _gridItems.ClearSelection();
+                _gridItems.CurrentCell = _gridItems.Rows[pick].Cells[2];
+                _gridItems.Rows[pick].Selected = true;
+            }
+        }
+        finally
+        {
+            _updatingItems = false;
+        }
+        _lblItemHint.Text = "打勾=打印；排在下方且灰显的文件不会打印。同组内打勾的文件按“顺序”依次送印。";
+        _lblItemHint.ForeColor = SystemColors.GrayText;
+        UpdateItemButtons();
+    }
+
+    private static void ApplyItemRowStyle(DataGridViewRow row, SetBatchItemDraft item)
+    {
+        if (item.PendingDecision)
+        {
+            row.DefaultCellStyle.ForeColor = AmberText;
+            row.DefaultCellStyle.BackColor = Color.FromArgb(255, 249, 235);
+        }
+        else if (!item.Included)
+        {
+            row.DefaultCellStyle.ForeColor = SystemColors.GrayText;
+            row.DefaultCellStyle.BackColor = Color.FromArgb(247, 248, 249);
+        }
+        else
+        {
+            row.DefaultCellStyle.ForeColor = SystemColors.ControlText;
+            row.DefaultCellStyle.BackColor = Color.White;
+        }
+    }
+
+    private void UpdateAttention(SetBatchGroupDraft group)
+    {
+        if (_draft is null || _selectedGroupIndex < 0) return;
+        var issues = SetBatchPlanner.ValidateGroup(_draft, _selectedGroupIndex);
+        var errors = issues.Where(i => i.IsError).Select(i => i.Message).Distinct().ToList();
+        if (errors.Count > 0)
+        {
+            var full = string.Join(Environment.NewLine, errors);
+            _lblAttention.Text = errors.Count == 1
+                ? errors[0]
+                : string.Join(Environment.NewLine, errors.Take(2)) + (errors.Count > 2 ? $" ……共 {errors.Count} 处" : string.Empty);
+            _lblAttention.BackColor = Color.FromArgb(253, 236, 236);
+            _lblAttention.ForeColor = RedText;
+            _lblAttention.Visible = true;
+            _tip.SetToolTip(_lblAttention, full);
+        }
+        else
+        {
+            _lblAttention.Visible = false;
+            _lblAttention.Text = string.Empty;
+            _tip.SetToolTip(_lblAttention, null);
+        }
+        var hasPending = group.Items.Any(i => i.PendingDecision);
+        _btnIgnorePending.Visible = hasPending;
+        _btnIgnorePending.Enabled = hasPending;
+    }
+
+    private void UpdateItemButtons()
+    {
+        var group = SelectedGroup;
+        var hasSelection = _gridItems.Visible && _gridItems.SelectedRows.Count > 0 && group is not null;
+        var rowIndex = hasSelection ? _gridItems.SelectedRows[0].Index : -1;
+        var item = hasSelection && rowIndex >= 0 && rowIndex < group!.Items.Count ? group.Items[rowIndex] : null;
+        _btnItemUp.Enabled = item is not null && item.Included && rowIndex > 0 && group!.Items[rowIndex - 1].Included;
+        _btnItemDown.Enabled = item is not null && item.Included && rowIndex + 1 < group!.Items.Count && group.Items[rowIndex + 1].Included;
+        _btnApplyRangeKind.Enabled = item is not null;
+        _btnApplyRangeKind.Text = item is null
+            ? "将本项范围应用到全部同类"
+            : $"将本项范围应用到全部{SetBatchDisplay.KindText(item.Kind)}";
+    }
+
+    private void OnItemCellValueChanged(int rowIndex, int columnIndex)
+    {
+        if (_updatingItems || columnIndex != 0) return;
+        var group = SelectedGroup;
+        if (group is null || rowIndex < 0 || rowIndex >= group.Items.Count || rowIndex >= _gridItems.Rows.Count) return;
+        var item = group.Items[rowIndex];
+        item.Included = Convert.ToBoolean(_gridItems.Rows[rowIndex].Cells[0].Value ?? false);
+        if (item.SlotIndex >= 0) SetBatchPlanner.ResolveSlotPending(group, item.SlotIndex);
+        SetBatchPlanner.NormalizeItemOrder(group);
+        if (_checkedChangePending) return;
+        _checkedChangePending = true;
+        _updatingItems = true;
+        try
+        {
+            BeginInvoke(new Action(() =>
+            {
+                _checkedChangePending = false;
+                _updatingItems = false;
+                if (IsDisposed || _draft is null) return;
+                var current = SelectedGroup;
+                if (current is null) return;
+                if (!ReferenceEquals(current, group))
+                {
+                    RefreshGroupList(_selectedGroupIndex);
+                    RefreshSummary();
+                    return;
+                }
+                PopulateItems(group, item);
+                RefreshGroupList(_selectedGroupIndex);
+                UpdateAttention(group);
+                RefreshSummary();
+            }));
+        }
+        catch (InvalidOperationException)
+        {
+            _checkedChangePending = false;
+            _updatingItems = false;
+        }
+    }
+
+    private static string NormalizeFriendlyRange(string? text)
+    {
+        var value = (text ?? string.Empty).Trim();
+        if (value is "全部" or "全部页" or "全部工作表") return string.Empty;
+        if (value.StartsWith("工作表 ", StringComparison.Ordinal)) return value[4..].Trim();
+        if (value.StartsWith("页 ", StringComparison.Ordinal)) return value[2..].Trim();
+        return value;
+    }
+
+    private void OnItemCellEndEdit(int rowIndex, int columnIndex)
+    {
+        if (_updatingItems || columnIndex != 4 || _draft is null) return;
+        var group = SelectedGroup;
+        if (group is null || rowIndex < 0 || rowIndex >= group.Items.Count || rowIndex >= _gridItems.Rows.Count) return;
+        var cell = _gridItems.Rows[rowIndex].Cells[4];
+        var value = NormalizeFriendlyRange(cell.Value?.ToString());
+        var normalized = SetPrintPlanBuilder.NormalizeRange(value);
+        group.Items[rowIndex].Range = normalized;
+        _updatingItems = true;
+        try
+        {
+            if (!Equals(cell.Value?.ToString(), normalized)) cell.Value = normalized;
+            _gridItems.InvalidateCell(cell);
+        }
+        finally
+        {
+            _updatingItems = false;
+        }
+        RefreshGroupList(_selectedGroupIndex);
+        UpdateAttention(group);
+        RefreshSummary();
+    }
+
+    private void OnItemCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
+    {
+        if (e.ColumnIndex != 4 || e.RowIndex < 0 || e.RowIndex >= _gridItems.Rows.Count) return;
+        if (_gridItems.Rows[e.RowIndex].Tag is not SetBatchItemDraft item) return;
+        e.Value = SetPrintPlanBuilder.DescribeScope(item.Path, item.Range);
+        e.FormattingApplied = true;
+    }
+
+    private void MoveItem(int delta)
+    {
+        var group = SelectedGroup;
+        if (group is null || _gridItems.SelectedRows.Count == 0) return;
+        var from = _gridItems.SelectedRows[0].Index;
+        var to = from + delta;
+        if (from < 0 || to < 0 || to >= group.Items.Count || to >= _gridItems.Rows.Count) return;
+        if (!group.Items[from].Included || !group.Items[to].Included) return;
+        var fromOrder = group.Items[from].SortOrder;
+        var toOrder = group.Items[to].SortOrder;
+        (group.Items[from], group.Items[to]) = (group.Items[to], group.Items[from]);
+        group.Items[to].SortOrder = fromOrder;
+        group.Items[from].SortOrder = toOrder;
+        var moved = group.Items[to];
+        PopulateItems(group, moved);
+        RefreshGroupList(_selectedGroupIndex);
+        UpdateAttention(group);
+        RefreshSummary();
+    }
+
+    private void ApplySelectedRangeToKind()
+    {
+        var draft = _draft;
+        var group = SelectedGroup;
+        if (draft is null || group is null || _gridItems.SelectedRows.Count == 0) return;
+        var rowIndex = _gridItems.SelectedRows[0].Index;
+        if (rowIndex < 0 || rowIndex >= group.Items.Count) return;
+        var item = group.Items[rowIndex];
+        if (!SetPrintPlanBuilder.ValidateItem(item.Path, item.Range, out var error))
+        {
+            MessageBox.Show(this, $"当前项的范围无效：{error}\r\n请先把这一项的范围改正确，再应用到全部同类项。",
+                "范围无效", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var count = SetBatchPlanner.ApplyRangeToKind(draft, item.Kind, item.Range);
+        var scope = SetPrintPlanBuilder.DescribeScope(item.Path, item.Range);
+        PopulateItems(group, item);
+        RefreshGroupList(_selectedGroupIndex);
+        UpdateAttention(group);
+        RefreshSummary();
+        _lblItemHint.Text = $"已把「{scope}」应用到全部 {count} 个 {SetBatchDisplay.KindText(item.Kind)} 项。";
+        _lblItemHint.ForeColor = GreenText;
+    }
+
+    private void IgnorePendingCandidates()
+    {
+        var group = SelectedGroup;
+        if (group is null) return;
+        var cleared = SetBatchPlanner.ResolveAllPendingAsExcluded(group);
+        if (cleared == 0) return;
+        SetBatchPlanner.NormalizeItemOrder(group);
+        PopulateItems(group);
+        RefreshGroupList(_selectedGroupIndex);
+        UpdateAttention(group);
+        RefreshSummary();
+    }
+
+    private void RefreshSummary()
+    {
+        if (_draft is null || _draft.Groups.Count == 0)
+        {
+            var text = _scanError;
+            if (string.IsNullOrEmpty(text) && _source == SetBatchSource.Folder && string.IsNullOrEmpty(_folderRoot))
+                text = "请选择一个父文件夹，或切回“当前列表”。";
+            if (string.IsNullOrEmpty(text) && _source == SetBatchSource.Folder)
+                text = "没有可打印的套组。";
+            if (string.IsNullOrEmpty(text))
+                text = "请先往主窗口添加文件，或切换到“按文件夹生成”。";
+            _lblSummary.Text = text + "\r\n处理上面的提示后即可开始打印。";
+            _lblSummary.ForeColor = _source == SetBatchSource.Folder && string.IsNullOrEmpty(_folderRoot)
+                ? SystemColors.GrayText
+                : RedText;
+            _btnStart.Enabled = false;
+            _btnStart.Text = "开始打印";
+            _tip.SetToolTip(_lblSummary, _lblSummary.Text);
+            return;
+        }
+
+        var errors = 0;
+        var includedTotal = 0;
+        long occurrences = 0;
+        var issueTexts = new List<string>();
+        for (var i = 0; i < _draft.Groups.Count; i++)
+        {
+            var group = _draft.Groups[i];
+            var issues = SetBatchPlanner.ValidateGroup(_draft, i);
+            foreach (var issue in issues.Where(x => x.IsError))
+            {
+                errors++;
+                if (issueTexts.Count < 12)
+                    issueTexts.Add($"第 {i + 1} 组「{group.Name}」：{issue.Message}");
+            }
+            var included = group.Items.Count(x => x.Included);
+            includedTotal += included;
+            occurrences += (long)included * Math.Clamp(group.Copies, 0, SetPrintPlanBuilder.MaxCopies);
+        }
+        var valid = errors == 0 && includedTotal > 0;
+        _lblSummary.Text = $"共 {_draft.Groups.Count} 组 · {includedTotal} 项 · 预计 {occurrences} 次送印\r\n" +
+                           (valid
+                               ? "校验通过，可以开始打印"
+                               : errors > 0
+                                   ? $"{errors} 处需要处理（见左侧红色套组和右侧提示），处理后才能开始"
+                                   : "没有勾选任何要打印的文件");
+        _lblSummary.ForeColor = valid ? GreenText : RedText;
+        _btnStart.Enabled = valid;
+        _btnStart.Text = valid ? $"开始打印（{occurrences} 次送印）" : "开始打印";
+        var tip = new StringBuilder(_lblSummary.Text.Replace("\r\n", "；"));
+        foreach (var message in issueTexts) tip.Append(Environment.NewLine).Append(message);
+        if (_draft.Groups.Any(g => g.Notices.Count > 0))
+        {
+            foreach (var notice in _draft.Groups.SelectMany(g => g.Notices).Distinct().Take(8))
+                tip.Append(Environment.NewLine).Append("提示：").Append(notice);
+        }
+        if (_draft.RootUnused.Count > 0)
+            tip.Append(Environment.NewLine).Append($"根目录未参与打印的文件：{_draft.RootUnused.Count} 个");
+        _tip.SetToolTip(_lblSummary, tip.ToString());
+    }
+
     private void ConfirmAndClose()
     {
         _gridItems.EndEdit();
-        _gridGroups.EndEdit();
         if (_draft is null) return;
         var plan = SetBatchPlanner.BuildPlan(_draft, out var error);
         if (plan is null)
         {
-            MessageBox.Show(this, error ?? "清单校验未通过。", "批量成套打印", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, error ?? "清单校验未通过。", "成套打印", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         Plan = plan;

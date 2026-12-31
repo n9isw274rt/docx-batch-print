@@ -23,10 +23,150 @@ public static class SetBatchPlanner
             1,
             new[]
             {
-                new SetSlotRule("Word 文档", SetSlotKind.Word, "", "", SetSlotMultiMatch.Confirm, true, ""),
+                new SetSlotRule("Word 文档", SetSlotKind.Word, "", "*j114*", SetSlotMultiMatch.Confirm, true, ""),
                 new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.Confirm, true, ""),
                 new SetSlotRule("Excel 表格", SetSlotKind.Spreadsheet, "", "", SetSlotMultiMatch.Confirm, true, "1"),
             });
+    }
+
+    /// <summary>
+    /// 自动识别方案：选文件夹后直接生成清单用（Word → PDF → Excel，Excel 默认第 1 张工作表）。
+    /// 每种类型只有一个文件时自动勾选；有多个候选时不猜，全部标为待选择；缺少某类型不报错。
+    /// </summary>
+    public static SetScheme CreateAutoScheme()
+    {
+        return new SetScheme(
+            "自动识别",
+            SetBatchGrouping.PerSubfolder,
+            1,
+            new[]
+            {
+                new SetSlotRule("Word 文档", SetSlotKind.Word, "", "*j114*", SetSlotMultiMatch.Confirm, false, ""),
+                new SetSlotRule("PDF 文档", SetSlotKind.Pdf, "", "", SetSlotMultiMatch.Confirm, false, ""),
+                new SetSlotRule("Excel 表格", SetSlotKind.Spreadsheet, "", "", SetSlotMultiMatch.Confirm, false, "1"),
+            });
+    }
+
+    /// <summary>把主窗口当前列表包成一组草稿（成套工作台“当前列表”来源）；范围/套数仍可在工作台里改。</summary>
+    public static SetBatchDraft? CreateManualDraft(IReadOnlyList<string>? paths, IReadOnlyList<string>? ranges, int copies, out string? error)
+    {
+        error = null;
+        if (paths is null || paths.Count == 0)
+        {
+            error = "当前列表没有文件；可以先添加文件，或切换到“按文件夹生成”。";
+            return null;
+        }
+        if (ranges is not null && ranges.Count != paths.Count)
+        {
+            error = "当前列表的范围数量与文件数量不一致。";
+            return null;
+        }
+        if (copies < 1 || copies > SetPrintPlanBuilder.MaxCopies)
+        {
+            error = $"套数必须在 1–{SetPrintPlanBuilder.MaxCopies} 之间。";
+            return null;
+        }
+        var draft = new SetBatchDraft
+        {
+            RootDirectory = string.Empty,
+            Scheme = CreateAutoScheme(),
+        };
+        var group = new SetBatchGroupDraft
+        {
+            Name = "当前清单",
+            Directory = string.Empty,
+            Copies = copies,
+        };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var path = paths[i];
+            if (string.IsNullOrWhiteSpace(path) || !PrintFileKinds.TryGetKind(path, out var kind))
+            {
+                error = $"第 {i + 1} 个文件为空或类型不支持。";
+                return null;
+            }
+            var full = Path.GetFullPath(path);
+            if (!seen.Add(full))
+            {
+                error = $"列表中有重复文件：{Path.GetFileName(path)}";
+                return null;
+            }
+            var range = SetPrintPlanBuilder.NormalizeRange(ranges is null ? null : ranges[i]);
+            if (!SetPrintPlanBuilder.ValidateItem(full, range, out var rangeError))
+            {
+                error = rangeError;
+                return null;
+            }
+            group.Items.Add(new SetBatchItemDraft
+            {
+                SortOrder = i,
+                SlotIndex = -1,
+                SlotRole = string.Empty,
+                Required = false,
+                Path = full,
+                Kind = kind,
+                Included = true,
+                Range = range,
+                Manual = true,
+                PendingDecision = false,
+            });
+        }
+        draft.Groups.Add(group);
+        return draft;
+    }
+
+    /// <summary>把“打勾的项按相对顺序放前面，未勾选/待选择的项放后面”，便于一组一张清单展示。</summary>
+    /// <summary>按稳定顺序显示：打勾的项按各自 SortOrder 排在前面，未勾选/待选择的排后面；打印顺序只看 SortOrder。</summary>
+    public static void NormalizeItemOrder(SetBatchGroupDraft group)
+    {
+        var ordered = group.Items.OrderBy(item => item.SortOrder)
+            .OrderByDescending(item => item.Included).ToList();
+        group.Items.Clear();
+        group.Items.AddRange(ordered);
+    }
+
+    /// <summary>某一项位的人工确认已做出：清除该位全部候选的“待确认”标记（勾选或全部不打印都算已确认）。</summary>
+    public static int ResolveSlotPending(SetBatchGroupDraft group, int slotIndex)
+    {
+        var count = 0;
+        foreach (var item in group.Items)
+        {
+            if (item.SlotIndex != slotIndex || !item.PendingDecision) continue;
+            item.PendingDecision = false;
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>“全部不打印这些候选”：清除本组全部待确认标记；未选中的可选类型不再阻塞。</summary>
+    public static int ResolveAllPendingAsExcluded(SetBatchGroupDraft group)
+    {
+        var count = 0;
+        foreach (var item in group.Items)
+        {
+            if (!item.PendingDecision) continue;
+            item.PendingDecision = false;
+            count++;
+        }
+        return count;
+    }
+
+    /// <summary>把某一项的范围应用到整批中同类型的所有项（范围字符串先规范化）。返回应用数量。</summary>
+    public static int ApplyRangeToKind(SetBatchDraft draft, PrintFileKind kind, string? range)
+    {
+        var normalized = NormalizeRange(range);
+        var count = 0;
+        foreach (var group in draft.Groups)
+        {
+            foreach (var item in group.Items)
+            {
+                if (item.Kind != kind) continue;
+                item.Range = normalized;
+                count++;
+            }
+        }
+        return count;
     }
 
     public static bool ValidateScheme(SetScheme? scheme, out string? error)
@@ -297,6 +437,7 @@ public static class SetBatchPlanner
     {
         var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var reasons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var nextSortOrder = 0;
         for (var slotIndex = 0; slotIndex < scheme.Slots.Count; slotIndex++)
         {
             var slot = scheme.Slots[slotIndex];
@@ -347,6 +488,7 @@ public static class SetBatchPlanner
                 used.Add(candidate.Path);
                 group.Items.Add(new SetBatchItemDraft
                 {
+                    SortOrder = nextSortOrder++,
                     SlotIndex = slotIndex,
                     SlotRole = role,
                     Required = slot.Required,
@@ -417,21 +559,19 @@ public static class SetBatchPlanner
         for (var slotIndex = 0; slotIndex < scheme.Slots.Count; slotIndex++)
         {
             var slot = scheme.Slots[slotIndex];
-            var slotItems = group.Items.Select((item, index) => (item, index))
-                .Where(x => x.item.SlotIndex == slotIndex).ToList();
-            var selected = slotItems.Count(x => x.item.Included);
-            if (selected > 0) continue;
-            if (slot.Required)
+            var slotItems = group.Items.Where(item => item.SlotIndex == slotIndex).ToList();
+            var selected = slotItems.Count(item => item.Included);
+            var pending = slotItems.Count(item => item.PendingDecision);
+            if (pending > 0)
             {
-                if (slotItems.Count > 0)
+                if (selected == 0)
                     issues.Add(new SetBatchIssue(groupIndex, -1, true,
-                        $"必需项位「{slot.Role}」未选择任何文件（有 {slotItems.Count} 个候选，请勾选要打印的文件）。"));
+                        $"本组有 {pending} 个「{slot.Role}」候选尚未选择：请在下方勾选要打印的文件；都不需要可点“全部不打印”。"));
+                continue;
             }
-            else if (slotItems.Any(x => x.item.PendingDecision))
-            {
-                issues.Add(new SetBatchIssue(groupIndex, -1, false,
-                    $"可选项位「{slot.Role}」有 {slotItems.Count} 个候选，未选择（不打印）。"));
-            }
+            if (selected == 0 && slot.Required && slotItems.Count > 0)
+                issues.Add(new SetBatchIssue(groupIndex, -1, true,
+                    $"必需项「{slot.Role}」未选择任何文件，请在下方勾选要打印的文件。"));
         }
         return issues;
     }
@@ -469,7 +609,7 @@ public static class SetBatchPlanner
         for (var i = 0; i < draft.Groups.Count; i++)
         {
             var group = draft.Groups[i];
-            var included = group.Items.Where(item => item.Included).ToList();
+            var included = group.Items.Where(item => item.Included).OrderBy(item => item.SortOrder).ToList();
             var paths = included.Select(item => item.Path).ToList();
             var ranges = included.Select(item => NormalizeRange(item.Range)).ToList();
             var plan = SetPrintPlanBuilder.Build(paths, ranges, group.Copies, out var groupError);

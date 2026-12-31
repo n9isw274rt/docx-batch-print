@@ -28,7 +28,6 @@ public sealed class MainForm : Form
     private Label _lblIntervalParam = null!;
     private Label _lblIntervalUnit = null!;
     private Label _lblPagesParam = null!;
-    private Button _btnSetRanges = null!;
     private readonly Dictionary<string, string> _setRanges = new(StringComparer.OrdinalIgnoreCase);
     private LinkLabel _lnkCoverSequence = null!;
     private LinkLabel _lnkBatchSet = null!;
@@ -50,7 +49,17 @@ public sealed class MainForm : Form
     private CoverPairJob? _runCoverPair;
     private CoverPairPlan? _runCoverPageSequence;
     private bool _batchRunning;
+    private bool _batchAwaitingDecision;
     private bool _setStopRequested;
+    private SetBatchProgressForm? _setBatchBoard;
+    private SetBatchPlan? _setBatchOriginalPlan;
+    private SetBatchPlan? _setBatchPendingPlan;
+    private int _setBatchSucceeded;
+    private int _setBatchFailed;
+    private int _setBatchNotStarted;
+    private int _setBatchOriginalCopies;
+    private SetBatchProgressForm? _activeBoard;
+    private int _activeBoardGroupIndex = -1;
     private bool _lastRunAllOk;
     private string _runDailyNote = string.Empty;
     private bool _runHadWarnings;
@@ -465,15 +474,10 @@ public sealed class MainForm : Form
         _lblIntervalParam = ParamLabel("间隔");
         _lblIntervalUnit = UnitLabel("秒", 6);
         _lblPagesParam = ParamLabel("页范围");
-        _btnSetRanges = NewButton("每项范围…");
-        _btnSetRanges.Margin = new Padding(2, 1, 0, 0);
-        _btnSetRanges.AccessibleName = "设置成套打印每项范围";
-        _btnSetRanges.Visible = false;
-        _btnSetRanges.Click += (_, _) => OpenSetRangesDialog();
         _dailyParams = ParamFlow(
             _lblCopiesParam, _numCopies, _lblCopiesUnit,
             _lblIntervalParam, _numInterval, _lblIntervalUnit,
-            _lblPagesParam, _txtPages, _btnSetRanges);
+            _lblPagesParam, _txtPages);
 
         // 旧封面参数（同一文档第 1 页作封皮 / 两个独立文件）
         var initialCoverSource = _cfg.CoverSource == 1 ? 1 : 0;
@@ -608,7 +612,6 @@ public sealed class MainForm : Form
         _modeHintTip.SetToolTip(_numInterval, "每份/每个作业之间的等待秒数（0=不等待，最大 600）。仅日常打印生效；设了间隔后每份单独送印，等队列清空再等待。");
         _modeHintTip.SetToolTip(_cboCoverSource, "封皮来源：同一文档 = 第 1 页作封皮；两个文件 = 单独的封皮文件 + 内容文件（文件名带「封皮」「报验」「报审」「封面」的自动认作封皮）。仅封面/内容分打生效。");
         _modeHintTip.SetToolTip(_btnSwapCover, "自动识别的封皮/内容角色不对时点这里互换。");
-        _modeHintTip.SetToolTip(_btnSetRanges, "逐项设置成套打印时每个文件打哪些页/工作表；整套按列表顺序重复。");
 
         _lnkCoverSequence = new LinkLabel
         {
@@ -630,16 +633,16 @@ public sealed class MainForm : Form
             AutoSize = true,
             Anchor = AnchorStyles.Right,
             Margin = new Padding(8, 1, 0, 0),
-            Text = "批量成套…",
+            Text = "按文件夹成套…",
             Visible = false,
             LinkBehavior = LinkBehavior.AlwaysUnderline,
             LinkColor = Color.FromArgb(0, 84, 166),
             ActiveLinkColor = Color.FromArgb(180, 30, 30),
             VisitedLinkColor = Color.FromArgb(0, 84, 166),
-            AccessibleName = "批量成套打印",
+            AccessibleName = "按文件夹生成成套清单",
         };
-        _lnkBatchSet.LinkClicked += (_, _) => OpenBatchSetDialog();
-        _modeHintTip.SetToolTip(_lnkBatchSet, "从父文件夹按规则预检多组成套任务：逐套校对文件、范围和套数后，逐组打印；方案可保存并导出/导入。");
+        _lnkBatchSet.LinkClicked += (_, _) => OpenSetBatchWorkbench(preferFolder: true);
+        _modeHintTip.SetToolTip(_lnkBatchSet, "直接打开成套工作台并切到“按文件夹生成”：选父文件夹自动生成清单，不需要先配置规则；可在清单里核对/勾选/改范围与套数，打印中查看整批进度。");
         var hintRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -833,7 +836,7 @@ public sealed class MainForm : Form
         _btnStop.Margin = new Padding(0, 0, 0, 2);
         _btnStop.Click += (_, _) =>
         {
-            if (_batchRunning && SelectedModeIndex == 3) _setStopRequested = true;
+            if (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision) _setStopRequested = true;
             _cts?.Cancel();
             _btnStop.Enabled = false;
             Log("已请求停止：当前这份送完后不再送新的。");
@@ -1131,7 +1134,6 @@ public sealed class MainForm : Form
         _lblIntervalUnit.Visible = !setMode;
         _lblPagesParam.Visible = !setMode;
         _txtPages.Visible = !setMode;
-        _btnSetRanges.Visible = setMode;
         RefreshCoverFileUi();
 
         if (!log || _log is null) return;
@@ -1321,6 +1323,12 @@ public sealed class MainForm : Form
             _lnkBatchSet.Visible = setActive;
             _lnkBatchSet.Enabled = setActive && !_running && !_batchRunning;
         }
+        if (_btnPreview is not null)
+        {
+            _btnPreview.Visible = !setActive;
+            _btnPreview.Enabled = !setActive && !_running && !_batchRunning && _list.Items.Count > 0;
+        }
+        if (_btnStart is not null) _btnStart.Text = setActive ? "成套清单…" : "开始打印";
         foreach (var control in _coverCountControls)
             control.Visible = !customActive;
         if (!dualActive || _list.Items.Count != 2) _dualSwap = false;
@@ -1369,79 +1377,21 @@ public sealed class MainForm : Form
             _btnSwapCover.Visible = dualActive;
             _btnSwapCover.Enabled = dualActive && canPair && _list.Items.Count == 2 && !_running && !_batchRunning;
         }
-        if (_btnSetRanges is not null)
-        {
-            _btnSetRanges.Visible = setActive;
-            _btnSetRanges.Enabled = setActive && _list.Items.Count > 0 && !_running && !_batchRunning;
-        }
         UpdateModeHint();
     }
 
     private string GetSetRange(string path) =>
         _setRanges.TryGetValue(path, out var range) ? range : string.Empty;
 
-    private SetPrintPlan? BuildCurrentSetPlan(IReadOnlyList<ListViewItem> items, out string? error)
-    {
-        var paths = items.Select(i => (string)i.Tag!).ToList();
-        var ranges = paths.Select(GetSetRange).ToList();
-        return SetPrintPlanBuilder.Build(paths, ranges, (int)_numCopies.Value, out error);
-    }
-
-    private void OpenSetRangesDialog()
-    {
-        if (_running || _batchRunning) return;
-        if (SelectedModeIndex != 3) return;
-        var items = _list.Items.Cast<ListViewItem>().ToList();
-        if (items.Count == 0)
-        {
-            MessageBox.Show(this, "列表是空的；先添加文件，再设置每一项的打印范围。", "成套打印范围",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
-        }
-        var paths = items.Select(i => (string)i.Tag!).ToList();
-        var current = paths.Select(GetSetRange).ToList();
-        using var dlg = new SetRangesForm(paths, current);
-        if (dlg.ShowDialog(this) != DialogResult.OK) return;
-        _setRanges.Clear();
-        for (var i = 0; i < paths.Count; i++)
-        {
-            var range = SetPrintPlanBuilder.NormalizeRange(dlg.Ranges[i]);
-            if (range.Length > 0) _setRanges[paths[i]] = range;
-        }
-        foreach (ListViewItem item in _list.Items)
-        {
-            var path = (string)item.Tag!;
-            item.ToolTipText = path + "\r\n成套范围：" + SetPrintPlanBuilder.DescribeScope(path, GetSetRange(path));
-        }
-        RefreshCoverFileUi();
-        if (BuildCurrentSetPlan(items, out var error) is { } plan)
-            Log($"成套范围已更新：{DescribeSetPlan(plan)}");
-        else
-            Log($"[错误] 成套范围无效：{error}");
-    }
-
     private static string DescribeSetOrder(SetPrintPlan plan) =>
         string.Join(" → ", plan.Items.Select(i => $"{Path.GetFileName(i.Path)}（{i.Scope}）"));
-
-    private static string DescribeSetPlan(SetPrintPlan plan) =>
-        $"{plan.Copies} 套 × {plan.Items.Count} 项：{DescribeSetOrder(plan)}";
-
-    private static string DescribeSetKinds(SetPrintPlan plan) =>
-        string.Join(" → ", plan.Items.Select(i =>
-            $"{(i.Kind == PrintFileKind.Spreadsheet ? "Excel" : i.Kind == PrintFileKind.Pdf ? "PDF" : "Word")}（{i.Scope}）"));
 
     private string BuildSetHint(out bool valid)
     {
         valid = true;
         if (_list is null || _list.Items.Count == 0)
-            return "成套打印：按列表顺序把整列当作一套并整套重复；每项可单独设置页/工作表范围，请先添加文件。";
-        var items = _list.Items.Cast<ListViewItem>().ToList();
-        if (BuildCurrentSetPlan(items, out var error) is not { } plan)
-        {
-            valid = false;
-            return "成套打印无法开始：" + error;
-        }
-        return $"成套打印：{plan.Copies} 套 × {plan.Items.Count} 项；每套 {DescribeSetKinds(plan)}；逐项等队列清空，全部成功才自动清空。";
+            return "成套打印：点右侧「成套清单…」用当前列表或选父文件夹自动生成清单；核对后开始，可保存/导入导出方案。";
+        return $"成套打印：当前列表 {_list.Items.Count} 个文件；点右侧「成套清单…」核对文件、范围和套数后开始（也可在清单里改为按文件夹生成多组）。";
     }
 
     private void UpdateModeHint()
@@ -1716,8 +1666,7 @@ public sealed class MainForm : Form
         menu.Items.Add("添加文件(&A)…", null, (_, _) => AddFilesDialog());
         menu.Items.Add("清空列表(&C)", null, (_, _) => ClearList());
         menu.Items.Add("规则与页数预览(&V)…", null, (_, _) => ShowPrintPreview());
-        menu.Items.Add("设置成套范围(&G)…", null, (_, _) => OpenSetRangesDialog());
-        menu.Items.Add("批量成套打印(&B)…", null, (_, _) => OpenBatchSetDialog());
+        menu.Items.Add("成套清单(&L)…", null, (_, _) => OpenSetBatchWorkbench(preferFolder: false));
         menu.Opening += (_, _) =>
         {
             var hasSelection = _list.SelectedItems.Count > 0;
@@ -1727,16 +1676,15 @@ public sealed class MainForm : Form
                 if (item is ToolStripSeparator) continue;
                 var text = item.Text ?? string.Empty;
                 if (text.StartsWith("添加") || text.StartsWith("清空")) item.Enabled = !busy;
-                else if (text.StartsWith("规则")) item.Enabled = !busy && _list.Items.Count > 0;
-                else if (text.StartsWith("批量成套"))
+                else if (text.StartsWith("规则"))
+                {
+                    item.Visible = SelectedModeIndex != 3;
+                    item.Enabled = !busy && SelectedModeIndex != 3 && _list.Items.Count > 0;
+                }
+                else if (text.StartsWith("成套清单"))
                 {
                     item.Visible = SelectedModeIndex == 3;
                     item.Enabled = !busy && SelectedModeIndex == 3;
-                }
-                else if (text.StartsWith("设置成套"))
-                {
-                    item.Visible = SelectedModeIndex == 3;
-                    item.Enabled = !busy && _list.Items.Count > 0;
                 }
                 else item.Enabled = !busy && hasSelection;
             }
@@ -2818,9 +2766,9 @@ public sealed class MainForm : Form
         // 空列表时开始/清空点不动；添加始终可用（打印中由 SetRunningUi 禁用）
         if (!_running)
         {
-            _btnStart.Enabled = hasItems;
+            _btnStart.Enabled = SelectedModeIndex == 3 || hasItems;
             _btnClear.Enabled = hasItems;
-            _btnPreview.Enabled = hasItems;
+            _btnPreview.Enabled = SelectedModeIndex != 3 && hasItems;
             _btnAdd.Enabled = true;
         }
         RefreshCoverFileUi();
@@ -2830,11 +2778,11 @@ public sealed class MainForm : Form
     {
         _running = running;
         var locked = running || _batchRunning;
-        _btnStart.Enabled = !locked;
-        _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3);
+        _btnStart.Enabled = !locked && (SelectedModeIndex == 3 || _list.Items.Count > 0);
+        _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision);
         _btnAdd.Enabled = !locked;
         _btnClear.Enabled = !locked;
-        _btnPreview.Enabled = !locked && _list.Items.Count > 0;
+        _btnPreview.Enabled = !locked && SelectedModeIndex != 3 && _list.Items.Count > 0;
         _btnPurge.Enabled = !locked;
         _cboPrinter.Enabled = !locked;
         _numCopies.Enabled = !locked;
@@ -2935,131 +2883,243 @@ public sealed class MainForm : Form
         return tcs.Task;
     }
 
-    private void OpenBatchSetDialog()
+    private void OpenSetBatchWorkbench(bool preferFolder)
     {
         if (_running || _batchRunning) return;
         if (SelectedModeIndex != 3)
         {
-            Log("请先切换到「成套打印」，再使用批量成套。");
+            Log("请先切换到「成套打印」，再打开成套清单。");
             return;
         }
-        var initial = string.Empty;
-        if (_list.Items.Count > 0 && _list.Items[0].Tag is string first &&
-            Path.GetDirectoryName(first) is { Length: > 0 } dir)
-            initial = dir;
-        using var dlg = new SetBatchForm(initial);
+        var paths = _list.Items.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
+        var ranges = paths.Select(GetSetRange).ToList();
+        string? initialFolder = null;
+        if (paths.Count > 0)
+        {
+            var dir = Path.GetDirectoryName(paths[0]);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                var parent = Path.GetDirectoryName(dir);
+                if (!string.IsNullOrEmpty(parent)) initialFolder = parent;
+            }
+        }
+        using var dlg = new SetBatchForm(paths, ranges, (int)_numCopies.Value, initialFolder, preferFolder);
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.Plan is null) return;
-        _ = StartSetBatchAsync(dlg.Plan);
+        var plan = dlg.Plan;
+        var board = new SetBatchProgressForm(plan);
+        WireBatchBoard(board);
+        board.Show(this);
+        _ = StartSetBatchAsync(plan, board);
+    }
+
+    private void WireBatchBoard(SetBatchProgressForm board)
+    {
+        board.StopRequested += (_, _) =>
+        {
+            if (_batchRunning && !_batchAwaitingDecision) _btnStop.PerformClick();
+        };
+        board.ContinueRequested += async (_, _) =>
+        {
+            if (!_batchRunning || !_batchAwaitingDecision || _running) return;
+            if (_setBatchPendingPlan is not { Groups.Count: > 0 } pending) return;
+            try
+            {
+                await ContinueSetBatchAsync(pending, board);
+            }
+            catch (Exception ex)
+            {
+                Log("[错误] 继续未开始的组失败：" + ex.Message);
+                if (_batchRunning) FinalizeSetBatchStopped();
+                if (!board.IsDisposed)
+                    board.ShowDecision(_setBatchSucceeded, _setBatchFailed, 0);
+            }
+        };
+        board.FinishRequested += (_, _) =>
+        {
+            if (_batchRunning && _batchAwaitingDecision) FinalizeSetBatchStopped();
+        };
     }
 
     /// <summary>
-    /// 批量成套：按确认后的组顺序逐组执行；每组复用单组成套的串行语义（逐套逐项等队列）。
-    /// 任一组失败/告警/停止即停在整个批次，不自动开始后续组；只对从未开始的组在用户确认后提供续打。
+    /// 成套打印：按确认后的组顺序逐组执行（单套当前清单也是 1 组）。
+    /// 每组内部复用 RunSetPlanCoreAsync 的逐套逐项串行语义；任一组失败/告警/停止后不自动开始后续组。
     /// </summary>
-    private async Task StartSetBatchAsync(SetBatchPlan plan)
+    private async Task StartSetBatchAsync(SetBatchPlan plan, SetBatchProgressForm board)
     {
-        if (_running || _batchRunning) return;
+        if (_running || _batchRunning)
+        {
+            board.Close();
+            return;
+        }
         if (SelectedModeIndex != 3)
         {
-            MessageBox.Show(this, "批量成套需要在「成套打印」模式下使用。", "批量成套打印", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, "成套打印需要在「成套打印」模式下使用。", "成套打印", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            board.Close();
             return;
         }
         var printer = Selected;
-        if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
+        if (printer is null)
+        {
+            MessageBox.Show("没有选中打印机。", "提示");
+            board.Close();
+            return;
+        }
         var tuning = ResolvePrinterTuning(printer.Name);
         var effectiveTimeoutSec = Math.Clamp(tuning.TimeoutSec, 10, 3600);
-        if (!ConfirmPrinterForRun(printer, effectiveTimeoutSec)) return;
-        if (_list.Items.Count > 0 &&
-            MessageBox.Show(this,
-                $"批量成套会用主列表显示当前组，并替换列表里现有的 {_list.Items.Count} 个文件（这些文件不会打印）。\r\n\r\n继续？",
-                "批量成套打印", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+        if (!ConfirmPrinterForRun(printer, effectiveTimeoutSec))
+        {
+            board.Close();
             return;
-
-        var totalGroups = plan.TotalGroups;
-        var originalCopies = (int)_numCopies.Value;
-        var succeededGroups = 0;
-        var failedGroups = 0;
-        var untouchedGroups = 0;
+        }
         _batchRunning = true;
+        _batchAwaitingDecision = false;
+        _setBatchBoard = board;
+        _setBatchOriginalPlan = plan;
+        _setBatchPendingPlan = null;
+        _setBatchSucceeded = 0;
+        _setBatchFailed = 0;
+        _setBatchNotStarted = 0;
+        _setBatchOriginalCopies = (int)_numCopies.Value;
+        _lastRunAllOk = false;
         SetRunningUi(false);
-        Log($"开始批量成套打印：{totalGroups} 组，逐组按确认的套数/项序打印 → {printer.Name}");
+        board.PrepareRun();
+        Log($"开始成套打印：{plan.TotalGroups} 组，逐组按确认的套数/项序打印 → {printer.Name}");
+        await RunSetBatchRoundAsync(plan, board);
+    }
+
+    private static int FindOriginalGroupIndex(SetBatchPlan original, SetBatchGroup group)
+    {
+        for (var i = 0; i < original.Groups.Count; i++)
+            if (ReferenceEquals(original.Groups[i], group)) return i;
+        for (var i = 0; i < original.Groups.Count; i++)
+            if (ReferenceEquals(original.Groups[i].Plan, group.Plan) &&
+                string.Equals(original.Groups[i].Name, group.Name, StringComparison.Ordinal)) return i;
+        return -1;
+    }
+
+    private async Task RunSetBatchRoundAsync(SetBatchPlan roundPlan, SetBatchProgressForm board)
+    {
+        var original = _setBatchOriginalPlan ?? roundPlan;
+        var state = new SetBatchRunState(roundPlan);
         try
         {
-            var current = plan;
-            var round = 0;
-            while (current.Groups.Count > 0)
+            while (state.TryBeginNextGroup(out var index, out var group))
             {
-                round++;
-                if (round > 1) Log($"[批量成套] 继续尚未开始的 {current.Groups.Count} 组（已完成/失败组不重打）。");
-                var state = new SetBatchRunState(current);
-                while (state.TryBeginNextGroup(out var index, out var group))
+                var originalIndex = FindOriginalGroupIndex(original, group);
+                if (originalIndex < 0) originalIndex = index;
+                board.BeginGroup(originalIndex);
+                LoadSetGroupIntoList(group);
+                _numCopies.Value = Math.Clamp(group.Plan.Copies, 1, SetPrintPlanBuilder.MaxCopies);
+                _activeBoard = board;
+                _activeBoardGroupIndex = originalIndex;
+                bool ok;
+                try { ok = await RunSetPlanCoreAsync(group.Plan, originalIndex + 1, original.Groups.Count, group.Name); }
+                catch (Exception ex)
                 {
-                    LoadSetGroupIntoList(group);
-                    _numCopies.Value = Math.Clamp(group.Plan.Copies, 1, SetPrintPlanBuilder.MaxCopies);
-                    bool ok;
-                    try { ok = await RunSetPlanCoreAsync(group.Plan, index + 1, state.Plan.Groups.Count, group.Name); }
-                    catch (Exception ex)
-                    {
-                        ok = false;
-                        Log($"[错误] 第 {index + 1}/{state.Plan.Groups.Count} 组「{group.Name}」执行异常：{ex.Message}");
-                    }
-                    state.CompleteCurrent(ok);
-                    if (ok)
-                    {
-                        succeededGroups++;
-                        Log($"[批量成套] 第 {index + 1}/{state.Plan.Groups.Count} 组「{group.Name}」完成（{group.Plan.Items.Count} 项 × {group.Plan.Copies} 套）。");
-                        continue;
-                    }
-                    failedGroups++;
-                    Log($"[批量成套] 第 {index + 1}/{state.Plan.Groups.Count} 组「{group.Name}」失败或已停止，后续套组不再自动开始。");
-                    break;
+                    ok = false;
+                    Log($"[错误] 第 {originalIndex + 1}/{original.Groups.Count} 组「{group.Name}」执行异常：{ex.Message}");
                 }
-                var continuation = state.CreateContinuationPlan();
-                if (continuation.Groups.Count == 0) break;
-                var preview = string.Join("、", continuation.Groups.Take(4).Select(g => g.Name));
-                if (continuation.Groups.Count > 4) preview += " 等";
-                var answer = MessageBox.Show(this,
-                    $"批量成套已在当前套组停止：本轮成功 {state.SucceededCount} 组，失败/停止 {state.FailedCount} 组，还有 {continuation.Groups.Count} 组尚未开始（{preview}）。\r\n\r\n" +
-                    "是否只继续打印这些尚未开始的套组？\r\n已成功和已失败的套组都不会重打；已送出的作业仍会打印。",
-                    "批量成套打印", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
-                if (answer != DialogResult.Yes)
+                finally
                 {
-                    untouchedGroups = continuation.Groups.Count;
-                    Log($"[批量成套] 已选择不继续：还有 {untouchedGroups} 组尚未开始，当前失败/停止组的列表保留。");
-                    break;
+                    _activeBoard = null;
+                    _activeBoardGroupIndex = -1;
                 }
-                current = continuation;
+                state.CompleteCurrent(ok);
+                board.CompleteGroup(originalIndex, ok);
+                if (ok)
+                {
+                    _setBatchSucceeded++;
+                    Log($"[成套] 第 {originalIndex + 1}/{original.Groups.Count} 组「{group.Name}」完成（{group.Plan.Items.Count} 项 × {group.Plan.Copies} 套）。");
+                    continue;
+                }
+                _setBatchFailed++;
+                Log($"[成套] 第 {originalIndex + 1}/{original.Groups.Count} 组「{group.Name}」失败或已停止，后续组不再自动开始。");
+                break;
             }
         }
         catch (Exception ex)
         {
-            Log("[错误] 批量成套中断：" + ex.Message);
+            Log("[错误] 成套打印批次中断：" + ex.Message);
         }
-        finally
+        var continuation = state.CreateContinuationPlan();
+        board.MarkRemainingNotStarted();
+        var total = original.Groups.Count;
+        if (_setBatchFailed == 0 && continuation.Groups.Count == 0 && _setBatchSucceeded >= total)
+        {
+            _setBatchPendingPlan = null;
+            _setBatchNotStarted = 0;
+            _batchAwaitingDecision = false;
+            board.ShowAllSucceeded(total);
+            FinalizeSetBatchSuccess(total);
+            return;
+        }
+        _setBatchPendingPlan = continuation.Groups.Count > 0 ? continuation : null;
+        _setBatchNotStarted = continuation.Groups.Count;
+        _batchAwaitingDecision = continuation.Groups.Count > 0;
+        board.ShowDecision(_setBatchSucceeded, _setBatchFailed, continuation.Groups.Count);
+        if (_batchAwaitingDecision)
         {
             _setStopRequested = false;
-            _batchRunning = false;
-            _numCopies.Value = Math.Clamp(originalCopies, 1, SetPrintPlanBuilder.MaxCopies);
             SetRunningUi(false);
-            if (_list.Items.Count == 0) UpdateCounters();
-            _ = RefreshSelectedStatusAsync(showProgress: false);
-        }
-        if (failedGroups == 0 && untouchedGroups == 0 && succeededGroups >= totalGroups)
-        {
-            _lastRunAllOk = true;
-            SetProgressText($"批量成套完成：{succeededGroups}/{totalGroups} 组");
-            Log($"[批量成套] 全部完成：{succeededGroups}/{totalGroups} 组。");
+            var names = string.Join("、", continuation.Groups.Take(4).Select(g => g.Name));
+            if (continuation.Groups.Count > 4) names += " 等";
+            SetProgressText($"成套已停在当前组：成功 {_setBatchSucceeded}/{total} 组，失败/停止 {_setBatchFailed} 组，{continuation.Groups.Count} 组未开始（{names}）");
+            Log($"[成套] 已停在当前组：成功 {_setBatchSucceeded}/{total} 组，失败/停止 {_setBatchFailed} 组，还有 {continuation.Groups.Count} 组未开始（{names}）；等待在进度窗口选择“只继续未开始的组”或“结束”。");
         }
         else
         {
-            _lastRunAllOk = false;
-            var tail = untouchedGroups > 0 ? $"，未开始 {untouchedGroups} 组" : string.Empty;
-            SetProgressText($"批量成套中断：完成 {succeededGroups}/{totalGroups} 组，失败/停止 {failedGroups} 组{tail}");
-            Log($"[批量成套] 结束：成功 {succeededGroups}/{totalGroups} 组，失败/停止 {failedGroups} 组，未开始 {untouchedGroups} 组。");
+            FinalizeSetBatchStopped();
         }
     }
 
-    /// <summary>批量成套：把当前组映射到主列表，沿用现有单集执行与进度/日志展示。</summary>
+    private async Task ContinueSetBatchAsync(SetBatchPlan continuation, SetBatchProgressForm board)
+    {
+        if (!_batchRunning || !_batchAwaitingDecision || _running) return;
+        _batchAwaitingDecision = false;
+        _setBatchPendingPlan = null;
+        _setBatchNotStarted = 0;
+        board.BeginContinuation(continuation.Groups.Count);
+        SetRunningUi(false);
+        Log($"[成套] 用户选择继续尚未开始的 {continuation.Groups.Count} 组（已完成/失败组不重打）。");
+        await RunSetBatchRoundAsync(continuation, board);
+    }
+
+    private void FinalizeSetBatchSuccess(int total)
+    {
+        _setStopRequested = false;
+        _batchRunning = false;
+        _batchAwaitingDecision = false;
+        _setBatchPendingPlan = null;
+        _setBatchBoard = null;
+        _numCopies.Value = Math.Clamp(_setBatchOriginalCopies, 1, SetPrintPlanBuilder.MaxCopies);
+        SetRunningUi(false);
+        if (_list.Items.Count == 0) UpdateCounters();
+        _ = RefreshSelectedStatusAsync(showProgress: false);
+        _lastRunAllOk = true;
+        SetProgressText($"成套完成：{total}/{total} 组");
+        Log($"[成套] 全部完成：{total}/{total} 组。");
+    }
+
+    private void FinalizeSetBatchStopped()
+    {
+        if (!_batchRunning) return;
+        var total = _setBatchOriginalPlan?.Groups.Count ?? 0;
+        _setStopRequested = false;
+        _batchRunning = false;
+        _batchAwaitingDecision = false;
+        _setBatchPendingPlan = null;
+        _setBatchBoard = null;
+        _numCopies.Value = Math.Clamp(_setBatchOriginalCopies, 1, SetPrintPlanBuilder.MaxCopies);
+        SetRunningUi(false);
+        if (_list.Items.Count == 0) UpdateCounters();
+        _ = RefreshSelectedStatusAsync(showProgress: false);
+        _lastRunAllOk = false;
+        var tail = _setBatchNotStarted > 0 ? $"，未开始 {_setBatchNotStarted} 组" : string.Empty;
+        SetProgressText($"成套中断：成功 {_setBatchSucceeded}/{total} 组，失败/停止 {_setBatchFailed} 组{tail}");
+        Log($"[成套] 结束：成功 {_setBatchSucceeded}/{total} 组，失败/停止 {_setBatchFailed} 组，未开始 {_setBatchNotStarted} 组。");
+    }
+
+    /// <summary>成套：把当前组映射到主列表，沿用现有单集执行与进度/日志展示。</summary>
     private void LoadSetGroupIntoList(SetBatchGroup group)
     {
         _list.BeginUpdate();
@@ -3090,41 +3150,8 @@ public sealed class MainForm : Form
         UpdateCounters();
         SetRunningUi(false);
         RefreshCoverFileUi();
-        Log($"[批量成套] 当前组「{group.Name}」：{group.Plan.Copies} 套 × {group.Plan.Items.Count} 项；顺序：{DescribeSetOrder(group.Plan)}");
+        Log($"[成套] 当前组「{group.Name}」：{group.Plan.Copies} 套 × {group.Plan.Items.Count} 项；顺序：{DescribeSetOrder(group.Plan)}");
     }
-
-    /// <summary>
-    /// 单列表成套打印的入口：确认打印机后进入单组成套执行。
-    /// </summary>
-    private async Task StartSetPrintAsync(IReadOnlyList<ListViewItem> items)
-    {
-        if (_running || _batchRunning) return;
-        _lastRunAllOk = false;
-        var printer = Selected;
-        if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
-        var plan = BuildCurrentSetPlan(items, out var planError);
-        if (plan is null)
-        {
-            MessageBox.Show(this, planError ?? "成套打印规则无效。", "成套打印", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-        var tuning = ResolvePrinterTuning(printer.Name);
-        var effectiveTimeoutSec = Math.Clamp(tuning.TimeoutSec, 10, 3600);
-        if (!ConfirmPrinterForRun(printer, effectiveTimeoutSec)) return;
-        _batchRunning = true;
-        SetRunningUi(false);
-        try
-        {
-            await RunSetPlanCoreAsync(plan);
-        }
-        finally
-        {
-            _batchRunning = false;
-            SetRunningUi(false);
-            if (_list.Items.Count == 0) UpdateCounters();
-        }
-    }
-
     /// <summary>
     /// 执行单组成套计划：列表顺序就是一套内顺序，每项用各自范围，整套重复 N 套。
     /// 逐项复用现有单任务串行引擎（每次完成后才送下一项）；任一项失败/停止即不再送后续项和后续套。
@@ -3189,6 +3216,13 @@ public sealed class MainForm : Form
                 {
                     var item = _list.Items[i];
                     var planItem = plan.Items[i];
+                    if (_activeBoard is not null && _activeBoardGroupIndex >= 0)
+                    {
+                        var boardGroupNo = _setBatchOriginalPlan is not null ? _activeBoardGroupIndex + 1 : groupNumber;
+                        var boardGroupCount = _setBatchOriginalPlan?.Groups.Count ?? groupCount;
+                        _activeBoard.UpdateItem(_activeBoardGroupIndex, boardGroupNo, boardGroupCount,
+                            set, copies, i + 1, plan.Items.Count, Path.GetFileName(planItem.Path), planItem.Scope, planItem.Path);
+                    }
                     var context = new SetPrintItemContext(set, copies, i + 1, plan.Items.Count, planItem.Pages, planItem.Scope,
                         groupNumber, groupCount, groupName);
                     _runSetLabel = context.LogPrefix;
@@ -3268,6 +3302,11 @@ public sealed class MainForm : Form
     {
         if (_running) return;
         if (_batchRunning && overrideFilePair is null && setContext is null) return;
+        if (setContext is null && SelectedModeIndex == 3)
+        {
+            OpenSetBatchWorkbench(preferFolder: false);
+            return;
+        }
         _lastRunAllOk = false;
         var isRemainder = overridePairPlan is not null || overrideSameDocPlan is not null;
 
@@ -3278,11 +3317,6 @@ public sealed class MainForm : Form
 
         var printer = Selected;
         if (printer is null) { MessageBox.Show("没有选中打印机。", "提示"); return; }
-        if (setContext is null && SelectedModeIndex == 3)
-        {
-            await StartSetPrintAsync(items);
-            return;
-        }
         if (overrideFilePair is null && overridePairPlan is null && overrideSameDocPlan is null &&
             items.Count > 2 && SelectedModeIndex == 1 && CoverSourceIndex == 1)
         {
@@ -3555,7 +3589,7 @@ public sealed class MainForm : Form
                             MessageBoxDefaultButton.Button1) == DialogResult.Yes)
                         reprint = remainder;
                 }
-                else
+                else if (setContext is null)
                 {
                     MessageBox.Show(this, $"有 {summary.Failed} 份失败，详情见日志。", "完成", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
@@ -3570,7 +3604,7 @@ public sealed class MainForm : Form
         catch (Exception ex)
         {
             Log("[错误] " + ex.Message);
-            MessageBox.Show(ex.Message, "打印失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (setContext is null) MessageBox.Show(ex.Message, "打印失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
@@ -3582,9 +3616,9 @@ public sealed class MainForm : Form
             // 跑完后保留进度条和 x / y，别一结束就清空，用户还得知道刚刚打了多少
             var hasItems = _list.Items.Count > 0;
             var locked = _running || _batchRunning;
-            _btnStart.Enabled = hasItems && !locked;
+            _btnStart.Enabled = (SelectedModeIndex == 3 || hasItems) && !locked;
             _btnClear.Enabled = hasItems && !locked;
-            _btnPreview.Enabled = hasItems && !locked;
+            _btnPreview.Enabled = SelectedModeIndex != 3 && hasItems && !locked;
             if (_runTotal > 0)
             {
                 _bar.Maximum = Math.Max(1, _runTotal);
@@ -3868,8 +3902,18 @@ public sealed class MainForm : Form
 
         if (_batchRunning)
         {
-            MessageBox.Show(this, "正在批量/成套打印，请先点「停止」或等当前步骤结束后再关闭。", "正在打印",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            if (_batchAwaitingDecision && _setBatchBoard is { IsDisposed: false } board)
+            {
+                if (board.WindowState == FormWindowState.Minimized) board.WindowState = FormWindowState.Normal;
+                board.Activate();
+                MessageBox.Show(this, "成套打印正在等待你的选择：请在“成套打印 · 进度”窗口点「只继续未开始的组」或「结束并保留当前组」。",
+                    "成套打印", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show(this, "正在批量/成套打印，请先点「停止」或等当前步骤结束后再关闭。", "正在打印",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
             e.Cancel = true;
             return;
         }

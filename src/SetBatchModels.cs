@@ -56,6 +56,8 @@ public sealed class SetBatchGroupDraft
 /// <summary>预检草稿里的一个可打印项；Included 由规则初选并可人工切换。</summary>
 public sealed class SetBatchItemDraft
 {
+    /// <summary>规则/手工顺序的稳定排序值：打勾只决定是否打印，不打乱“Word→PDF→Excel”等项位顺序。</summary>
+    public int SortOrder { get; set; }
     public int SlotIndex { get; set; } = -1;
     public string SlotRole { get; set; } = string.Empty;
     public bool Required { get; set; }
