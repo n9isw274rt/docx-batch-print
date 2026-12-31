@@ -2,42 +2,6 @@
 
 面向需要修改代码的开发者。使用者请参阅 [README](../README.md)。
 
-## 说明模式演示与界面现代化（未发版，2026-12-31 第三轮）
-
-### 1. 入口与窗口结构
-
-- 右栏下方恢复独立「说明」按钮（`MainForm._btnHelp`，顺序为 说明 / 关于 / 设置）；删除上一轮临时放在打印设置提示行的 `_lnkPreview` 链接。空列表和成套打印模式都能打开，只有打印/批次期间禁用（`RefreshCoverFileUi`/`SetRunningUi`/`StartPrintingAsync` finally 同步）。右键菜单改为「说明…(&H)」，Opening 时 `StartsWith("说明")` 联动为所有模式可用。
-- `ShowPrintPreview()`（原规则预览）替换为 `OpenInstructions()`：先快照当前模式、文件列表和 `PrintPreviewInput`，再打开 `InstructionForm`；`PrintPreviewForm.cs` 删除，不再保留第二套预览窗口。`InstructionForm` 构造签名 `(int currentModeIndex, IReadOnlyList<string>? paths = null, PrintPreviewInput? previewInput = null)`，空列表/成套模式时「本次核对」不发读取任务。
-- 新窗口 `src/InstructionForm.cs`：`UiFormFit.Configure(900×640, 最小 740×540)`；标题+副标题、三页 TabControl（模式演示 / 本次核对 / 常见问题）、只读页脚和关闭按钮。100%/150% 通过 `UiFormsProbe`/`HelpUiProbe` 与截图核对；最小尺寸下左右区域各自可滚动，不裁切按钮。
-
-### 2. 模式演示（默认页签）
-
-- 新增 `src/ModeDemo.cs` 纯计算模型 `ModeDemoBuilder.Build(ModeDemoRequest)`（不读文件/网络/注册表/设置，不启动 WPS/Excel/PDF，不打印）：`ModeDemoKind`（Daily/Cover/PageGrouped/Set）、`ModeDemoTone`、`ModeDemoRequest`、`ModeDemoBlock`、`ModeDemoGroup`、`ModeDemoResult(Rule, Explanation, Summary, Groups, Warning)`。
-- 规则复用真实纯逻辑：日常用 `PrintPlanBuilder.ParsePageRanges`（Word/PDF 的页 vs Excel 的“工作表”单位）；封面默认规则用 `CoverPairPlanBuilder.Build`/`PhysicalPages`，模板用 `CoverSequenceParser.Parse`（固定示例 `皮皮皮内皮皮内皮内` = 6皮3内 3-2-1）、`DescribeSteps`；封皮按页用 `PrintPlanBuilder.Build(PrintRule.PageGrouped(...))` 的分段；成套用 `SetPrintPlanBuilder.Build`/`EnumerateOccurrences`。因此演示的示例数字与真实规则一致，不维护第二套算法。
-- 演示页：顶部四个模式按钮（当前模式默认选中）；左侧「示例参数」和规则/解释；右侧粗体摘要 + 两列送印块（`DemoBlockControl` 自绘圆角色块，按 Tone 区分 Word/Pdf/Sheet/Cover/Content）。参数：日常（份数 1–4、是否填示例范围 2-3）、封面/内容（同一文档/两个文件、示例页数 2–8、封皮 P/内容 N 1–4、默认规则/6皮3内模板）、封皮按页（总页数 2–8、K 1–L−1、每页 P 1–4、内容 N 1–3）、成套（套数 1–3）。改参数即时重建结果；模式切换最大同步耗时见探针输出（应远小于 100ms）。
-- 示例（5 页、P=4/N=3）：默认规则 7 块 ≈ 16 页（先补 1 张封皮，再重复 3 遍封皮→内容）；模板 6 步 ≈ 18 页；封皮按页 L=5/K=3/P=4/N=1 为 4 块 ≈ 14 页；成套 3 项×2 套 = 6 个打印作业。`Copies/ContentCopies/K` 越界或 N>P 时 Builder 负责 clamp 并给 Warning；UI 也约束数值范围。解释文字折叠在「详细说明」里，避免左栏一开始就成文字墙。
-- UI 细节：`_paramStack` 复用同一批 Label 与四个参数面板，切模式只清/加重建引用；结果块 `DemoBlockControl` 用当前 `Font` + `UiTheme.Scale(this,…)` 绘制，`DpiChanged` 后 `BeginInvoke(UpdateWrapWidths + RefreshDemo)` 重新构建，避免 150% 下参数字体/块尺寸不匹配。成套与空列表的「本次核对」只显示说明占位，不冒充真实清单。
-
-### 3. 本次核对与常见问题
-
-- 本次核对：切换到页签时才 `Task.Run(() => PrintPreviewBuilder.Build(paths, input))`，期间显示“正在读取文件页数…”；结果放入只读 RichTextBox，可一键复制。失败只显示在占位区，不弹窗打断刚打开说明的人。空列表/成套模式分别用自定义占位文案（成套提示去「成套清单…」核对）。`PrintPreviewBuilder.Build` 首行改为“DocxPrint 本次打印核对（估算）· 时间”；原有页数/配对/模板/节流计算与测试保持不变。
-- 常见问题：7 条 FAQ（方式区别、页数估算、点停止仍出纸、未自动清空、Excel 工作表范围、找不到 WPS/PDF、显示可打印却未出纸），用 RichTextBox 粗体问题 + 次要色答案呈现，可滚动不截断。
-
-### 4. 轻量视觉系统与反馈
-
-- 新增 `src/UiTheme.cs`：Canvas `#F4F6F9`、Surface 白、Border/Divider、TextPrimary/TextSecondary、Accent `#2563EB`（hover/pressed 更深）、Succes/Warning/Danger 语义色及浅底；`StyleButton(Primary/Secondary/Danger)` 统一 Flat 按钮的 hover/pressed/disabled；`StyleLink` 统一 hover 下划线；`RoundRect`；`PolishDialogButtons` 让已构建的对话框 AcceptButton 为主按钮（SettingsForm/ExternalToolsForm/UpdateForm 已接入；说明窗口和主窗自建按钮直接调用 StyleButton）。
-- 主窗口：画布浅灰、面板白色、打印设置白卡片；右栏 开始打印/成套清单 用 Primary（启用时 Accent 实心），停止 Danger 轮廓，次按钮白底细边；`_btnRefresh`/`_btnSwapCover` 等同样式。日志/列表边线仍保留但换色。`NewButton` 本身仍返回默认按钮，由调用方决定是否 Style（别重复套样式）。
-- 空列表从两行灰字 Label 改为可选 Panel `_lblEmpty`：Accent 浅色“Word · Excel · PDF”胶囊、标题“把文件或文件夹拖到这里”、说明、主按钮「选择文件…」+ 次按钮「按文件夹成套…」；双击空白、右键菜单、拖放高亮、`PositionEmptyHint`（只盖表头下方）保持。`_emptyStateSurfaces` 负责拖入高亮时一起变色，`_emptyMenuTargets` 负责 ContextMenuStrip 赋值。
-- 反馈：`ShowToast(message, success)` 在窗口底部居中显示 2.8 秒圆角提示（成功绿/信息深灰），不抢焦点、不替代错误详情/日志；接入 AddPaths（已添加/未找到支持文件）、ClearList、AutoClearAfterFullSuccess、AutoClearAfterSetPrintSuccess。`Dispose` 停止计时器。
-- 设置/外部工具/更新页与说明窗口使用同一按钮层级；未改任何打印、拖放、快捷键语义。主窗最小 880×520、150% 最小 1320×780 继续由探针断言。
-
-### 5. 测试与探针（2026-12-31 第三轮）
-
-- 新增 `ModeDemoTests`（18 个测试方法/40 个用例）覆盖四模式、日常全部/部分页、封面 P/N、同一/两个文件、模板、封皮按页边界与越界 Warning、成套套数、文本洁净性；`tests\DocxPrint.Tests` 总数为 **488**（上一轮 448 + 40），含原有 `PrintPreviewTests` 全部通过（只改首行文案，无断言依赖）。
-- `out/HelpUiProbe`：实例化 `InstructionForm`，实际切换四模式、拨模板、展开详细说明、切到三个页签、模拟 150% 与最小尺寸；检查封面 16 页/模板 18 页、空列表和成套占位、只读核对文本、150% 最小页签不越界；**全部断言通过**，模式切换同步耗时最大约 **86ms**（首次切页构建控件，之后更低）。`out/UiTweakProbe` 扩展检查：右栏 `_btnHelp`、真实点击打开-定时关闭说明窗口、Toast 边界、空状态面板、设置/更新交互；全部 PASS。`out/UiFormsProbe` 增加 Help 并用新样式截图（Help 100% 900×640、150% 1358×979）。`BatchSmoke` 退出码 0（17 组等既有场景通过）。
-- 最终验证：在仓库默认路径运行 `tools\check.ps1` 通过（Release 0 警告、**488 项测试全部通过**、格式通过）。本轮未修改 `PrintEngine`/`Spooler`/队列逻辑，**未重跑真实三格式打印回归**（上一轮 3/3 的真实打印证据仍是当前打印链路的最后一次真机验证）；本地包由本轮提交构建，校验值见 `out/single`、`out/selfcontained` 的 `SHA256SUMS.txt`/`build-info.json`；未 push、未发版。`UiFormsProbe`/`HelpUiProbe`/`UiTweakProbe` 的运行说明见 `docs/TECH-DEBT.md` TD-08。
-- 文档与截图：README 的说明章节改为三页签，新增 `docs/screenshot-help-demo.png`/`screenshot-help-check.png`；重生成 `docs/screenshot.png`（空状态+新主题）、三张设置页、外部工具截图；已删除不再引用的 `docs/screenshot-print-preview.png`。
-
 ## 内部一致性修复与界面微调（未发版，2026-12-31 第二轮）
 
 ### 1. 队列等待取消语义
@@ -252,10 +216,7 @@ src/
 ├─ UpdateInstaller.cs  就地更新（解压、覆盖、重启）
 ├─ ExternalTools.cs / ExternalToolsForm.cs  Word/表格 ProgID/进程名与 PDFXEdit 路径的解析、探测与覆盖对话框
 ├─ PrintChainDiagnostics.cs / PrintChainDiagnosticsForm.cs  只读打印链路诊断（Spooler/队列/端口/网络/建议）
-├─ PrintPreview.cs  本次核对：只读规则/页数估算报告（原规则预览数据层）
-├─ ModeDemo.cs      说明→模式演示：四模式示例送印块/摘要的纯计算（复用纯计划规则）
-├─ InstructionForm.cs 说明窗口：模式演示 / 本次核对 / 常见问题
-├─ UiTheme.cs       轻量原生视觉：主色/语义色、主/次/危险按钮状态、圆角、对话框按钮层级
+├─ PrintPreview.cs / PrintPreviewForm.cs  只读规则与页数估算预览
 ├─ SettingsTransfer.cs  设置深拷贝/导出/校验导入/原子安装
 ├─ SettingsForm.cs   三页 Tab 设置对话框：打印与队列 / 日志·更新·配置 / 高级调度（含按打印机配置档），恢复默认、导入导出
 ├─ DeviceDetailsForm.cs  打印机详情窗（含打印链路诊断入口）

@@ -206,7 +206,6 @@ public sealed class UpdateForm : Form
 
         AcceptButton = _btnInstall;
         CancelButton = _btnLater;
-        UiTheme.PolishDialogButtons(this);
 
         ApplyIdleStatus(sizeText);
 

@@ -334,7 +334,6 @@ public sealed class SettingsForm : Form
             Margin = new Padding(2, 8, 12, 0),
         };
         dataLink.LinkClicked += (_, _) => OpenDataDir();
-        UiTheme.StyleLink(dataLink);
 
         var reset = new Button
         {
@@ -370,7 +369,6 @@ public sealed class SettingsForm : Form
         Controls.Add(root);
         AcceptButton = ok;
         CancelButton = cancel;
-        UiTheme.PolishDialogButtons(this);
     }
 
     private void SyncAutoInstall()
