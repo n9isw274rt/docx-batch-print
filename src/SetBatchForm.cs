@@ -19,6 +19,12 @@ public sealed class SetBatchForm : Form
     private static readonly Color GreenText = Color.FromArgb(0, 110, 60);
     private static readonly Color AmberText = Color.FromArgb(146, 64, 14);
     private static readonly Color RedText = Color.Firebrick;
+    private static readonly Color BorderSoft = Color.FromArgb(0xC2, 0xC9, 0xD2);
+    private static readonly Color ToggleCheckedBack = Color.FromArgb(226, 240, 255);
+    private static readonly Color ToggleCheckedBorder = Color.FromArgb(0, 84, 166);
+    private static readonly Color ToggleCheckedText = Color.FromArgb(0, 60, 120);
+    private static readonly Color GridHeaderBack = Color.FromArgb(0xF3, 0xF5, 0xF7);
+    private static readonly Color RowSelectBack = Color.FromArgb(226, 240, 255);
 
     private readonly SetSchemeStore _store;
     private readonly IReadOnlyList<string> _currentPaths;
@@ -44,6 +50,7 @@ public sealed class SetBatchForm : Form
     private readonly Label _lblSourceNotice;
     private readonly Label _lblGroupsHeader;
     private readonly ListBox _groupList;
+    private readonly Label _lblGroupHint;
     private readonly Label _lblGroupTitle;
     private readonly Label _lblAttention;
     private readonly DataGridView _gridItems;
@@ -61,6 +68,9 @@ public sealed class SetBatchForm : Form
     private readonly Label _lblItemHint;
     private readonly Label _lblSummary;
     private readonly Button _btnStart;
+    private readonly Panel _emptyPanel;
+    private readonly Label _lblEmptyTitle;
+    private readonly Label _lblEmptyBody;
 
     private List<SetScheme> _library = new();
     private SetScheme _activeScheme = SetBatchPlanner.CreateAutoScheme();
@@ -110,123 +120,176 @@ public sealed class SetBatchForm : Form
         UiFormFit.Configure(this, new Size(1040, 640), new Size(900, 560));
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-        Button SmallButton(string text, int minWidth = 72) => new()
+        Button FitButton(string text, int minWidth = 0)
         {
-            Text = text,
-            AutoSize = true,
-            MinimumSize = new Size(minWidth, 0),
-            Margin = new Padding(0, 0, 6, 0),
-        };
+            var width = Math.Max(minWidth, TextRenderer.MeasureText(text, Font).Width + 24);
+            return new Button
+            {
+                Text = text,
+                AutoSize = false,
+                Size = new Size(width, 28),
+                Margin = new Padding(0, 0, 6, 0),
+                TextAlign = ContentAlignment.MiddleCenter,
+            };
+        }
         _initialFolders = initialFolders?.ToList() ?? new List<string>();
         _initialFiles = initialFiles?.ToList() ?? new List<string>();
 
-        // ---------- 顶部：来源 / 文件夹 / 方案 / 套数 ----------
-        _rbCurrentList = new RadioButton
+        // ---------- 顶部：来源 / 方案 / 文件夹 / 套数 ----------
+        var sourceFontWidth = Font;
+        RadioButton SourceToggle(string text) => new()
         {
-            Text = $"当前列表（{_currentPaths.Count}）",
-            AutoSize = true,
-            Margin = new Padding(0, 2, 12, 2),
+            Text = text,
+            Appearance = Appearance.Button,
+            FlatStyle = FlatStyle.Flat,
+            AutoSize = false,
+            Height = 28,
+            Width = TextRenderer.MeasureText(text, sourceFontWidth).Width + 28,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(0, 0, 6, 0),
+            FlatAppearance = { BorderSize = 1 },
+            Cursor = Cursors.Hand,
         };
-        _rbFolder = new RadioButton
-        {
-            Text = "按文件夹生成",
-            AutoSize = true,
-            Margin = new Padding(0, 2, 4, 2),
-        };
+        _rbCurrentList = SourceToggle($"当前列表（{_currentPaths.Count}）");
+        _rbFolder = SourceToggle("按文件夹生成");
         _rbCurrentList.Checked = _source == SetBatchSource.CurrentList;
         _rbFolder.Checked = _source == SetBatchSource.Folder;
-        _rbCurrentList.CheckedChanged += (_, _) => OnSourceChanged();
-        _rbFolder.CheckedChanged += (_, _) => OnSourceChanged();
+        _rbCurrentList.CheckedChanged += (_, _) => { ApplySourceToggleLook(); OnSourceChanged(); };
+        _rbFolder.CheckedChanged += (_, _) => { ApplySourceToggleLook(); OnSourceChanged(); };
         var sourceFlow = new FlowLayoutPanel
         {
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = false,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 0, 10, 0),
+            Margin = new Padding(0),
         };
         sourceFlow.Controls.Add(_rbCurrentList);
         sourceFlow.Controls.Add(_rbFolder);
+
+        var lblScheme = new Label
+        {
+            Text = "方案",
+            AutoSize = true,
+            ForeColor = SystemColors.GrayText,
+            Anchor = AnchorStyles.Left,
+            Margin = new Padding(0, 5, 4, 0),
+        };
+        _btnScheme = new Button
+        {
+            Text = SetBatchPlanner.DefaultSchemeName + " ▾",
+            AutoSize = false,
+            Width = 176,
+            Height = 28,
+            AutoEllipsis = true,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(8, 0, 6, 0),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White,
+            Margin = new Padding(0),
+            FlatAppearance =
+            {
+                BorderSize = 1,
+                BorderColor = BorderSoft,
+                MouseOverBackColor = Color.FromArgb(0xF0, 0xF3, 0xF7),
+                MouseDownBackColor = Color.FromArgb(0xE2, 0xE8, 0xF0),
+            },
+            AccessibleName = "成套规则方案菜单",
+        };
+        _btnScheme.Click += (_, _) => ShowSchemeMenu();
+        var schemeFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(0),
+        };
+        schemeFlow.Controls.Add(lblScheme);
+        schemeFlow.Controls.Add(_btnScheme);
+        var headerRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 3,
+            RowCount = 1,
+            Margin = new Padding(0, 0, 0, 8),
+        };
+        headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerRow.Controls.Add(sourceFlow, 0, 0);
+        headerRow.Controls.Add(schemeFlow, 2, 0);
 
         _lblFolder = new Label
         {
             Text = "文件夹",
             AutoSize = true,
+            ForeColor = SystemColors.GrayText,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 6, 0),
+            Margin = new Padding(0, 5, 6, 0),
         };
         _lblRoot = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 24,
-            AutoEllipsis = true,
-            TextAlign = ContentAlignment.MiddleLeft,
-            Margin = new Padding(0, 1, 8, 1),
-            Text = "（未选择）",
-        };
-        _btnBrowse = SmallButton("选择文件夹…", 96);
-        _btnBrowse.Margin = new Padding(0, 0, 8, 0);
-        _btnBrowse.Click += (_, _) => BrowseRoot();
-        _btnScheme = new Button
-        {
-            Text = $"方案：{SetBatchPlanner.DefaultSchemeName} ▾",
-            AutoSize = false,
-            Width = 250,
             Height = 28,
             AutoEllipsis = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White,
+            Padding = new Padding(8, 0, 8, 0),
             TextAlign = ContentAlignment.MiddleLeft,
             Margin = new Padding(0),
-            AccessibleName = "成套规则方案菜单",
+            Text = "（未选择）",
         };
-        _btnScheme.Click += (_, _) => ShowSchemeMenu();
-        var sourceRow = new TableLayoutPanel
+        _btnBrowse = FitButton("选择文件夹…", 100);
+        _btnBrowse.Margin = new Padding(8, 0, 14, 0);
+        _btnBrowse.Click += (_, _) => BrowseRoot();
+        var folderGroup = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 5,
+            ColumnCount = 3,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 4),
+            Margin = new Padding(0),
         };
-        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        sourceRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        sourceRow.Controls.Add(sourceFlow, 0, 0);
-        sourceRow.Controls.Add(_lblFolder, 1, 0);
-        sourceRow.Controls.Add(_lblRoot, 2, 0);
-        sourceRow.Controls.Add(_btnBrowse, 3, 0);
-        sourceRow.Controls.Add(_btnScheme, 4, 0);
+        folderGroup.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        folderGroup.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        folderGroup.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        folderGroup.Controls.Add(_lblFolder, 0, 0);
+        folderGroup.Controls.Add(_lblRoot, 1, 0);
+        folderGroup.Controls.Add(_btnBrowse, 2, 0);
 
         _lblCopiesAll = new Label
         {
             Text = "套数",
             AutoSize = true,
+            ForeColor = SystemColors.GrayText,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 4, 4, 0),
+            Margin = new Padding(0, 5, 4, 0),
         };
         _numCopiesAll = new NumericUpDown
         {
             Minimum = 1,
             Maximum = SetPrintPlanBuilder.MaxCopies,
             Value = Math.Clamp(currentCopies, 1, SetPrintPlanBuilder.MaxCopies),
-            Width = 62,
+            Width = 64,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 3, 4, 0),
+            Margin = new Padding(0, 2, 4, 0),
             AccessibleName = "套数（应用到全部组）",
         };
         _numCopiesAll.ValueChanged += (_, _) => OnAllCopiesChanged();
-        _lblCopiesAllUnit = new Label { Text = "套", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 4, 14, 0) };
+        _lblCopiesAllUnit = new Label { Text = "套", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 5, 0, 0) };
         _numCopiesGroup = new NumericUpDown
         {
             Minimum = 1,
             Maximum = SetPrintPlanBuilder.MaxCopies,
             Value = 1,
-            Width = 62,
+            Width = 64,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 3, 4, 0),
+            Margin = new Padding(0, 2, 0, 0),
             AccessibleName = "当前组套数",
         };
         _numCopiesGroup.ValueChanged += (_, _) => OnGroupCopiesChanged();
@@ -238,18 +301,30 @@ public sealed class SetBatchForm : Form
             Margin = new Padding(0, 4, 0, 0),
             Visible = false,
         };
-        var copiesRow = new FlowLayoutPanel
+        var copiesFlow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(12, 0, 0, 0),
+        };
+        copiesFlow.Controls.Add(_lblCopiesAll);
+        copiesFlow.Controls.Add(_numCopiesAll);
+        copiesFlow.Controls.Add(_lblCopiesAllUnit);
+        var contextRow = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = new Padding(0, 0, 0, 4),
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = new Padding(0),
         };
-        copiesRow.Controls.Add(_lblCopiesAll);
-        copiesRow.Controls.Add(_numCopiesAll);
-        copiesRow.Controls.Add(_lblCopiesAllUnit);
-        copiesRow.Controls.Add(_lblSourceNotice);
+        contextRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        contextRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        contextRow.Controls.Add(folderGroup, 0, 0);
+        contextRow.Controls.Add(copiesFlow, 1, 0);
 
         var top = new TableLayoutPanel
         {
@@ -257,30 +332,34 @@ public sealed class SetBatchForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
-            RowCount = 2,
-            Margin = new Padding(0, 0, 0, 6),
+            RowCount = 3,
+            Margin = new Padding(0, 0, 0, 8),
         };
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        top.Controls.Add(sourceRow, 0, 0);
-        top.Controls.Add(copiesRow, 0, 1);
+        top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        top.Controls.Add(headerRow, 0, 0);
+        top.Controls.Add(contextRow, 0, 1);
+        top.Controls.Add(_lblSourceNotice, 0, 2);
 
         // ---------- 左侧：套组列表（两行卡片：名称 + 状态摘要） ----------
         _lblGroupsHeader = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 22,
+            Height = 24,
             TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font(Font, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x2B, 0x36, 0x44),
             Text = "套组（0）",
-            Margin = new Padding(0, 0, 0, 3),
+            Margin = new Padding(0, 0, 0, 6),
         };
         _groupList = new ListBox
         {
             Dock = DockStyle.Fill,
             DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = 48,
+            ItemHeight = 52,
             IntegralHeight = false,
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Color.White,
@@ -289,6 +368,24 @@ public sealed class SetBatchForm : Form
         };
         _groupList.DrawItem += DrawGroupRow;
         _groupList.SelectedIndexChanged += (_, _) => OnGroupSelectionChanged();
+        _lblGroupHint = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+            BackColor = Color.White,
+            ForeColor = SystemColors.GrayText,
+            Visible = false,
+            Text = "还没有套组",
+        };
+        var groupHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+        };
+        groupHost.Controls.Add(_groupList);
+        groupHost.Controls.Add(_lblGroupHint);
+        _lblGroupHint.BringToFront();
         _groupList.MouseMove += (_, e) =>
         {
             var index = _groupList.IndexFromPoint(e.Location);
@@ -303,44 +400,66 @@ public sealed class SetBatchForm : Form
         {
             if (e.KeyCode == Keys.Delete) { e.Handled = true; DeleteSelectedGroup(); }
         };
-        _btnAddFolder = SmallButton("添加文件夹…", 96);
+        _btnAddFolder = FitButton("添加文件夹…", 102);
         _btnAddFolder.Click += (_, _) => AddFolderDialog();
-        _btnNewGroup = SmallButton("新建空组", 78);
+        _btnNewGroup = FitButton("新建空组", 84);
+        _btnNewGroup.Margin = new Padding(0);
         _btnNewGroup.Click += (_, _) => AddEmptyGroup();
-        _btnGroupUp = SmallButton("上移", 54);
-        _btnGroupUp.Margin = new Padding(10, 0, 4, 0);
+        _btnGroupUp = FitButton("上移", 58);
         _btnGroupUp.Click += (_, _) => MoveGroup(-1);
-        _btnGroupDown = SmallButton("下移", 54);
-        _btnGroupDown.Margin = new Padding(0, 0, 4, 0);
+        _btnGroupDown = FitButton("下移", 58);
         _btnGroupDown.Click += (_, _) => MoveGroup(1);
-        _btnDeleteGroup = SmallButton("删除本组", 76);
+        _btnDeleteGroup = FitButton("删除本组", 82);
+        _btnDeleteGroup.Margin = new Padding(0);
         _btnDeleteGroup.Click += (_, _) => DeleteSelectedGroup();
-        var groupButtons = new FlowLayoutPanel
+        var groupButtonsTop = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 8, 0, 0),
+        };
+        groupButtonsTop.Controls.Add(_btnAddFolder);
+        groupButtonsTop.Controls.Add(_btnNewGroup);
+        var groupButtonsBottom = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            WrapContents = false,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 0, 0),
+        };
+        groupButtonsBottom.Controls.Add(_btnGroupUp);
+        groupButtonsBottom.Controls.Add(_btnGroupDown);
+        groupButtonsBottom.Controls.Add(_btnDeleteGroup);
+        var groupButtons = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = true,
-            Margin = new Padding(0, 6, 0, 0),
+            ColumnCount = 1,
+            RowCount = 2,
+            Margin = new Padding(0),
         };
-        groupButtons.Controls.Add(_btnAddFolder);
-        groupButtons.Controls.Add(_btnNewGroup);
-        groupButtons.Controls.Add(_btnGroupUp);
-        groupButtons.Controls.Add(_btnGroupDown);
-        groupButtons.Controls.Add(_btnDeleteGroup);
+        groupButtons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        groupButtons.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        groupButtons.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        groupButtons.Controls.Add(groupButtonsTop, 0, 0);
+        groupButtons.Controls.Add(groupButtonsBottom, 0, 1);
         var left = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 3,
-            Margin = new Padding(0, 0, 10, 0),
+            Margin = new Padding(0, 0, 12, 0),
         };
         left.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         left.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         left.Controls.Add(_lblGroupsHeader, 0, 0);
-        left.Controls.Add(_groupList, 0, 1);
+        left.Controls.Add(groupHost, 0, 1);
         left.Controls.Add(groupButtons, 0, 2);
 
         // ---------- 右侧：当前组的唯一一张文件清单 ----------
@@ -351,6 +470,8 @@ public sealed class SetBatchForm : Form
             Height = 28,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
+            Font = new Font(Font, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x2B, 0x36, 0x44),
             Text = "还没有清单",
             Margin = new Padding(0, 0, 8, 0),
         };
@@ -358,8 +479,9 @@ public sealed class SetBatchForm : Form
         {
             Text = "本组套数",
             AutoSize = true,
+            ForeColor = SystemColors.GrayText,
             Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 5, 4, 0),
+            Margin = new Padding(0, 6, 4, 0),
         };
         var groupHeader = new TableLayoutPanel
         {
@@ -368,7 +490,7 @@ public sealed class SetBatchForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 3,
             RowCount = 1,
-            Margin = new Padding(0, 0, 0, 4),
+            Margin = new Padding(0, 0, 0, 6),
         };
         groupHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         groupHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -381,11 +503,11 @@ public sealed class SetBatchForm : Form
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 58,
+            Height = 46,
             TextAlign = ContentAlignment.MiddleLeft,
-            BackColor = Color.FromArgb(253, 236, 236),
+            BackColor = Color.FromArgb(253, 240, 239),
             ForeColor = RedText,
-            Padding = new Padding(8, 4, 8, 4),
+            Padding = new Padding(10, 4, 10, 4),
             Margin = new Padding(0, 0, 0, 6),
             Visible = false,
         };
@@ -403,10 +525,28 @@ public sealed class SetBatchForm : Form
             EditMode = DataGridViewEditMode.EditOnKeystrokeOrF2,
             BackgroundColor = Color.White,
             BorderStyle = BorderStyle.FixedSingle,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { WrapMode = DataGridViewTriState.False },
+            EnableHeadersVisualStyles = false,
+            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+            ColumnHeadersHeight = 32,
+            ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single,
+            GridColor = Color.FromArgb(0xE6, 0xE9, 0xED),
+            ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
+            {
+                BackColor = GridHeaderBack,
+                ForeColor = Color.FromArgb(0x3A, 0x45, 0x52),
+                SelectionBackColor = GridHeaderBack,
+                SelectionForeColor = Color.FromArgb(0x3A, 0x45, 0x52),
+                WrapMode = DataGridViewTriState.False,
+                Padding = new Padding(4, 0, 4, 0),
+            },
+            DefaultCellStyle = new DataGridViewCellStyle
+            {
+                SelectionBackColor = RowSelectBack,
+                SelectionForeColor = Color.FromArgb(0x1F, 0x29, 0x33),
+                Padding = new Padding(6, 0, 6, 0),
+            },
             AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None,
-            RowTemplate = { Height = 44, MinimumHeight = 26 },
+            RowTemplate = { Height = 40, MinimumHeight = 26 },
             Margin = new Padding(0),
             AccessibleName = "当前组的全部文件",
         };
@@ -470,17 +610,64 @@ public sealed class SetBatchForm : Form
         };
         _gridItems.DataError += (_, e) => e.ThrowException = false;
 
-        _btnAddFiles = SmallButton("添加文件…", 84);
+        _emptyPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Margin = new Padding(0),
+            Visible = false,
+            AccessibleName = "空清单提示",
+        };
+        _lblEmptyTitle = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Height = 30,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font(Font.FontFamily, Font.Size + 2.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x2B, 0x36, 0x44),
+            Margin = new Padding(0, 0, 0, 6),
+            Text = "还没有清单",
+        };
+        _lblEmptyBody = new Label
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = false,
+            Height = 62,
+            TextAlign = ContentAlignment.MiddleCenter,
+            ForeColor = Color.FromArgb(0x5A, 0x65, 0x72),
+            Margin = new Padding(0),
+        };
+        var emptyLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 4,
+            BackColor = Color.White,
+            Padding = new Padding(30, 20, 30, 20),
+        };
+        emptyLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 38f));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        emptyLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 62f));
+        emptyLayout.Controls.Add(_lblEmptyTitle, 0, 1);
+        emptyLayout.Controls.Add(_lblEmptyBody, 0, 2);
+        _emptyPanel.Controls.Add(emptyLayout);
+
+        _btnAddFiles = FitButton("添加文件…", 94);
         _btnAddFiles.Click += (_, _) => AddFilesDialog();
-        _btnDeleteItem = SmallButton("移除所选", 78);
+        _btnDeleteItem = FitButton("移除所选", 84);
         _btnDeleteItem.Click += (_, _) => DeleteSelectedItem();
-        _btnItemUp = SmallButton("上移");
+        _btnItemUp = FitButton("上移", 58);
         _btnItemUp.Click += (_, _) => MoveItem(-1);
-        _btnItemDown = SmallButton("下移");
+        _btnItemDown = FitButton("下移", 58);
         _btnItemDown.Click += (_, _) => MoveItem(1);
-        _btnApplyRangeKind = SmallButton("将本项范围应用到全部同类", 170);
+        _btnApplyRangeKind = FitButton("将本项范围应用到全部同类", 180);
+        _btnApplyRangeKind.Margin = new Padding(0);
         _btnApplyRangeKind.Click += (_, _) => ApplySelectedRangeToKind();
-        _btnIgnorePending = SmallButton("全部不打印待选择项", 150);
+        _btnIgnorePending = FitButton("全部不打印待选择项", 160);
         _btnIgnorePending.Click += (_, _) => IgnorePendingCandidates();
         _btnIgnorePending.Visible = false;
         var itemButtons = new FlowLayoutPanel
@@ -489,7 +676,7 @@ public sealed class SetBatchForm : Form
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             WrapContents = true,
-            Margin = new Padding(0, 6, 0, 2),
+            Margin = new Padding(0, 8, 0, 4),
         };
         itemButtons.Controls.Add(_btnAddFiles);
         itemButtons.Controls.Add(_btnDeleteItem);
@@ -502,13 +689,21 @@ public sealed class SetBatchForm : Form
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 22,
+            Height = 20,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = SystemColors.GrayText,
             Text = "打勾=打印；未勾选灰显不打印。可把文件夹拖进窗口添加套组、把文件拖进当前组；Delete 移除选中文件（不动磁盘）。",
             Margin = new Padding(0, 0, 0, 0),
         };
+
+        var contentHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+        };
+        contentHost.Controls.Add(_gridItems);
+        contentHost.Controls.Add(_emptyPanel);
 
         var right = new TableLayoutPanel
         {
@@ -525,7 +720,7 @@ public sealed class SetBatchForm : Form
         right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         right.Controls.Add(groupHeader, 0, 0);
         right.Controls.Add(_lblAttention, 0, 1);
-        right.Controls.Add(_gridItems, 0, 2);
+        right.Controls.Add(contentHost, 0, 2);
         right.Controls.Add(itemButtons, 0, 3);
         right.Controls.Add(_lblItemHint, 0, 4);
 
@@ -536,8 +731,8 @@ public sealed class SetBatchForm : Form
             RowCount = 1,
             Margin = new Padding(0, 0, 0, 6),
         };
-        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36f));
-        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64f));
+        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 34f));
+        main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 66f));
         main.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         main.Controls.Add(left, 0, 0);
         main.Controls.Add(right, 1, 0);
@@ -549,24 +744,21 @@ public sealed class SetBatchForm : Form
             AutoSize = false,
             Height = 42,
             TextAlign = ContentAlignment.MiddleLeft,
+            ForeColor = SystemColors.GrayText,
             Text = "选择文件夹后自动生成清单。",
-            Margin = new Padding(0, 0, 8, 0),
+            Margin = new Padding(0, 0, 12, 0),
         };
-        var btnCancel = new Button
-        {
-            Text = "取消",
-            AutoSize = true,
-            MinimumSize = new Size(84, 0),
-            DialogResult = DialogResult.Cancel,
-            Margin = new Padding(0, 0, 8, 0),
-        };
+        var btnCancel = FitButton("取消", 88);
+        btnCancel.Height = 32;
+        btnCancel.DialogResult = DialogResult.Cancel;
+        btnCancel.Margin = new Padding(0, 0, 8, 0);
         _btnStart = new Button
         {
             Text = "开始打印",
             // 固定尺寸：每次勾选只改按钮文字，不能因 AutoSize 触发底部/整窗反复重排。
             AutoSize = false,
-            Size = new Size(230, 32),
-            MinimumSize = new Size(230, 32),
+            Size = new Size(220, 32),
+            MinimumSize = new Size(220, 32),
             TextAlign = ContentAlignment.MiddleCenter,
             Enabled = false,
             Margin = new Padding(0),
@@ -596,21 +788,30 @@ public sealed class SetBatchForm : Form
         bottom.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bottom.Controls.Add(_lblSummary, 0, 0);
         bottom.Controls.Add(bottomButtons, 1, 0);
+        var bottomSep = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 1,
+            BackColor = Color.FromArgb(0xDD, 0xE2, 0xE8),
+            Margin = new Padding(0, 0, 0, 10),
+        };
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 3,
-            Padding = new Padding(12, 10, 12, 10),
+            RowCount = 4,
+            Padding = new Padding(14, 12, 14, 12),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(top, 0, 0);
         root.Controls.Add(main, 0, 1);
-        root.Controls.Add(bottom, 0, 2);
+        root.Controls.Add(bottomSep, 0, 2);
+        root.Controls.Add(bottom, 0, 3);
         Controls.Add(root);
         CancelButton = btnCancel;
 
@@ -698,13 +899,13 @@ public sealed class SetBatchForm : Form
 
     private void UpdateGroupItemHeight()
     {
-        var h = Math.Max(48, (int)Math.Ceiling(Font.GetHeight() * 2.6));
+        var h = Math.Max(52, (int)Math.Ceiling(Font.GetHeight() * 2.6));
         if (_groupList.ItemHeight != h) _groupList.ItemHeight = h;
     }
 
     private void UpdateItemRowHeight()
     {
-        var h = Math.Max(32, (int)Math.Ceiling(Font.GetHeight() * 2.6));
+        var h = Math.Max(40, (int)Math.Ceiling(Font.GetHeight() * 2.6));
         if (_gridItems.RowTemplate.Height != h) _gridItems.RowTemplate.Height = h;
         foreach (DataGridViewRow row in _gridItems.Rows)
             if (row.Height != h) row.Height = h;
@@ -734,10 +935,35 @@ public sealed class SetBatchForm : Form
     private void UpdateSchemeButton()
     {
         var name = _activeSchemeName ?? SetBatchPlanner.DefaultSchemeName;
-        _btnScheme.Text = $"方案：{name} ▾";
+        _btnScheme.Text = $"{name} ▾";
         _tip.SetToolTip(_btnScheme, _activeSchemeName is null
             ? "当前使用内置默认规则「华锦签证」：Word（默认排除 *j114*）→ PDF（全部文件、全部页）→ Excel（默认工作表 1）。\r\n点击可保存为可复用方案、编辑高级规则、重新生成文件夹套组或导入/导出方案。"
             : $"当前方案：{_activeSchemeName}\r\n{SetBatchDisplay.GroupingText(_activeScheme.Grouping)} · 默认 {_activeScheme.DefaultCopies} 套 · {_activeScheme.Slots.Count} 个项位。\r\n点击可切换方案、另存/编辑规则、重新生成文件夹套组或导入/导出。");
+    }
+
+    /// <summary>来源切换按钮与主窗口模式按钮同款：选中蓝边浅蓝底，未选中灰边。</summary>
+    private void ApplySourceToggleLook()
+    {
+        foreach (var rb in new[] { _rbCurrentList, _rbFolder })
+        {
+            rb.BackColor = rb.Checked ? ToggleCheckedBack : SystemColors.Control;
+            rb.ForeColor = rb.Checked ? ToggleCheckedText : SystemColors.ControlText;
+            rb.FlatAppearance.BorderColor = rb.Checked ? ToggleCheckedBorder : BorderSoft;
+            rb.FlatAppearance.CheckedBackColor = rb.BackColor;
+            rb.FlatAppearance.MouseOverBackColor = rb.Checked
+                ? Color.FromArgb(214, 232, 251)
+                : Color.FromArgb(240, 243, 247);
+            rb.FlatAppearance.MouseDownBackColor = Color.FromArgb(203, 223, 247);
+        }
+    }
+
+    /// <summary>只有多组来源且当前有选中套组时才显示「本组套数」。</summary>
+    private void UpdateGroupCopiesVisibility()
+    {
+        var multiGroup = _source is SetBatchSource.Folder or SetBatchSource.Custom || (_draft?.Groups.Count ?? 0) > 1;
+        var visible = multiGroup && SelectedGroup is not null;
+        _lblGroupCopies.Visible = visible;
+        _numCopiesGroup.Visible = visible;
     }
 
     private void ShowSchemeMenu()
@@ -1071,13 +1297,13 @@ public sealed class SetBatchForm : Form
         var isFolder = _source == SetBatchSource.Folder;
         var isCustom = _source == SetBatchSource.Custom;
         var multiGroup = isFolder || isCustom || (_draft?.Groups.Count ?? 0) > 1;
+        ApplySourceToggleLook();
         _lblRoot.Visible = isFolder;
         _lblFolder.Visible = isFolder;
         _btnBrowse.Visible = isFolder;
         _btnScheme.Visible = true;
         _lblCopiesAll.Text = multiGroup ? "每组套数" : "套数";
-        _lblGroupCopies.Visible = multiGroup;
-        _numCopiesGroup.Visible = multiGroup;
+        UpdateGroupCopiesVisibility();
         _lblSourceNotice.Visible = (isFolder && _currentPaths.Count > 0) || isCustom;
         if (isCustom)
         {
@@ -1732,6 +1958,15 @@ public sealed class SetBatchForm : Form
             try { _groupList.TopIndex = topIndex; } catch (ArgumentOutOfRangeException) { }
         }
         _lblGroupsHeader.Text = $"套组（{_draft?.Groups.Count ?? 0}）";
+        var empty = _draft is null || _draft.Groups.Count == 0;
+        _lblGroupHint.Visible = empty;
+        _lblGroupHint.Text = _source == SetBatchSource.Custom
+            ? "还没有套组\r\n把文件夹或文件拖到这里，或点下方「添加文件夹…」「新建空组」"
+            : _source == SetBatchSource.Folder
+                ? "还没有套组\r\n选择父文件夹后会自动生成"
+                : "还没有套组";
+        if (empty) _lblGroupHint.BringToFront();
+        _groupList.Invalidate();
         UpdateGroupButtons();
     }
 
@@ -1750,20 +1985,22 @@ public sealed class SetBatchForm : Form
         if (e.Index < 0 || e.Index >= _groupList.Items.Count) return;
         if (_groupList.Items[e.Index] is not GroupRow row) return;
         var selected = (e.State & DrawItemState.Selected) != 0;
-        using (var back = new SolidBrush(selected ? SystemColors.Highlight : Color.White))
-            e.Graphics.FillRectangle(back, e.Bounds);
-        using (var bar = new SolidBrush(row.SubtitleColor))
-            e.Graphics.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + 5, 3, Math.Max(1, e.Bounds.Height - 10));
-        var titleColor = selected ? SystemColors.HighlightText : SystemColors.ControlText;
-        var subColor = selected ? SystemColors.HighlightText : row.SubtitleColor;
-        var x = e.Bounds.X + 12;
-        var w = Math.Max(10, e.Bounds.Width - 20);
+        var bounds = e.Bounds;
+        using (var back = new SolidBrush(selected ? RowSelectBack : Color.White))
+            e.Graphics.FillRectangle(back, bounds);
+        using (var sep = new Pen(Color.FromArgb(0xEE, 0xF1, 0xF4)))
+            e.Graphics.DrawLine(sep, bounds.Left + 10, bounds.Bottom - 1, bounds.Right - 10, bounds.Bottom - 1);
+        using (var bar = new SolidBrush(selected ? ToggleCheckedBorder : row.SubtitleColor))
+            e.Graphics.FillRectangle(bar, bounds.X + 6, bounds.Y + 9, 3, Math.Max(1, bounds.Height - 18));
+        var titleColor = selected ? ToggleCheckedText : Color.FromArgb(0x2B, 0x36, 0x44);
+        var subColor = selected ? ToggleCheckedText : row.SubtitleColor;
+        var x = bounds.X + 18;
+        var w = Math.Max(10, bounds.Width - 28);
         var lineH = Font.Height + 4;
+        var top = bounds.Y + Math.Max(4, (bounds.Height - lineH * 2) / 2);
         var textFlags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-        var titleRect = new Rectangle(x, e.Bounds.Y + 5, w, lineH);
-        var subRect = new Rectangle(x, e.Bounds.Y + 5 + lineH, w, lineH);
-        TextRenderer.DrawText(e.Graphics, row.Title, Font, titleRect, titleColor, textFlags);
-        TextRenderer.DrawText(e.Graphics, row.Subtitle, Font, subRect, subColor, textFlags);
+        TextRenderer.DrawText(e.Graphics, row.Title, Font, new Rectangle(x, top, w, lineH), titleColor, textFlags);
+        TextRenderer.DrawText(e.Graphics, row.Subtitle, Font, new Rectangle(x, top + lineH, w, lineH), subColor, textFlags);
         if ((e.State & DrawItemState.Focus) != 0) e.DrawFocusRectangle();
     }
 
@@ -1771,57 +2008,62 @@ public sealed class SetBatchForm : Form
     {
         _lblGroupTitle.Text = _source == SetBatchSource.CurrentList ? "当前列表为空"
             : _source == SetBatchSource.Custom ? "清单为空"
-            : "清单还没有生成";
+            : "还没有生成清单";
+        _lblGroupTitle.ForeColor = SystemColors.GrayText;
         _tip.SetToolTip(_lblGroupTitle, null);
         _updatingItems = true;
         _gridItems.Rows.Clear();
         _updatingItems = false;
         _gridItems.Visible = false;
+        _emptyPanel.Visible = true;
+        _lblAttention.Visible = false;
+        _lblAttention.Text = string.Empty;
         _numCopiesGroup.Enabled = false;
         _btnIgnorePending.Visible = false;
-        string text;
-        Color bg;
-        Color fg;
+        string title;
+        string body;
+        Color titleColor;
         if (!string.IsNullOrEmpty(_scanError))
         {
-            text = _scanError;
-            bg = Color.FromArgb(253, 236, 236);
-            fg = RedText;
+            title = "无法读取文件夹";
+            body = _scanError;
+            titleColor = RedText;
         }
         else if (_source == SetBatchSource.CurrentList)
         {
-            text = "当前列表没有文件。\r\n可以点“按文件夹生成”，或直接把文件夹/文件拖进来；也可以取消后先往主窗口列表添加文件。";
-            bg = Color.FromArgb(236, 244, 255);
-            fg = Color.FromArgb(30, 64, 120);
+            title = "当前列表为空";
+            body = "切到「按文件夹生成」并选择文件夹，或直接把文件夹/文件拖进窗口；\r\n也可以取消后先往主窗口列表添加文件。";
+            titleColor = Color.FromArgb(0x2B, 0x36, 0x44);
         }
         else if (_source == SetBatchSource.Custom)
         {
-            text = "清单为空：把文件夹拖进窗口，每个文件夹会自动成为一个套组；也可以点左下方「添加文件夹…」或「新建空组」。\r\n把文件拖进当前套组即可加入打印项。";
-            bg = Color.FromArgb(236, 244, 255);
-            fg = Color.FromArgb(30, 64, 120);
+            title = "清单为空";
+            body = "把文件夹拖进窗口，每个文件夹自动成为一个套组；\r\n也可以点左下方「添加文件夹…」或「新建空组」，再把文件拖进当前套组。";
+            titleColor = Color.FromArgb(0x2B, 0x36, 0x44);
         }
         else if (string.IsNullOrEmpty(_folderRoot))
         {
-            text = "选择一个父文件夹后会自动生成清单，不需要先配置规则。\r\n" +
-                   "默认每组按 Word → PDF → Excel（Excel 默认工作表 1）排序；同一类型有多个文件时会标成“需选择”，不会擅自替你决定。";
-            bg = Color.FromArgb(236, 244, 255);
-            fg = Color.FromArgb(30, 64, 120);
+            title = "还没有生成清单";
+            body = "点「选择文件夹…」选择父文件夹，或直接把文件夹/文件拖进窗口，不需要先配置规则。\r\n" +
+                   "默认按 Word → PDF → Excel（Excel 默认工作表 1）排序；\r\n" +
+                   "同一类型有多个文件时会标成「需选择」，不会擅自替你决定。";
+            titleColor = Color.FromArgb(0x2B, 0x36, 0x44);
         }
         else
         {
-            text = _draftDirty
-                ? "清单已清空：可继续拖入文件夹/文件，或点左下方「添加文件夹…」「新建空组」；也可切换来源重新生成。"
+            title = _draftDirty ? "清单已清空" : "没有可打印的套组";
+            body = _draftDirty
+                ? "可继续拖入文件夹/文件，或点左下方「添加文件夹…」「新建空组」；\r\n也可切换来源重新生成。"
                 : _draft?.Notices.FirstOrDefault()
-                  ?? "这个文件夹下没有可生成的套组。\r\n请选择包含委托单子文件夹的父文件夹，也可直接拖入文件夹/文件，或切换到“当前列表”。";
-            bg = Color.FromArgb(255, 247, 230);
-            fg = AmberText;
+                  ?? "这个文件夹下没有可生成的套组。\r\n请选择包含委托单子文件夹的父文件夹，也可直接拖入文件夹/文件，或切换到「当前列表」。";
+            titleColor = AmberText;
         }
-        _lblAttention.Text = text;
-        _lblAttention.BackColor = bg;
-        _lblAttention.ForeColor = fg;
-        _lblAttention.Visible = true;
-        _tip.SetToolTip(_lblAttention, text);
+        _lblEmptyTitle.Text = title;
+        _lblEmptyTitle.ForeColor = titleColor;
+        _lblEmptyBody.Text = body;
+        _tip.SetToolTip(_emptyPanel, body);
         _lblItemHint.Text = string.Empty;
+        UpdateGroupCopiesVisibility();
         UpdateItemButtons();
         UpdateGroupButtons();
     }
@@ -1835,12 +2077,15 @@ public sealed class SetBatchForm : Form
             return;
         }
         _lblGroupTitle.Text = group.Name;
+        _lblGroupTitle.ForeColor = Color.FromArgb(0x2B, 0x36, 0x44);
         _tip.SetToolTip(_lblGroupTitle, string.IsNullOrEmpty(group.Directory) ? null : group.Directory);
         _updatingCopies = true;
         _numCopiesGroup.Value = Math.Clamp(group.Copies, 1, SetPrintPlanBuilder.MaxCopies);
         _updatingCopies = false;
         _numCopiesGroup.Enabled = true;
+        _emptyPanel.Visible = false;
         _gridItems.Visible = true;
+        UpdateGroupCopiesVisibility();
         PopulateItems(group);
         UpdateAttention(group);
     }
@@ -1962,8 +2207,8 @@ public sealed class SetBatchForm : Form
             _lblAttention.Text = errors.Count == 1
                 ? errors[0]
                 : string.Join(Environment.NewLine, errors.Take(2)) + (errors.Count > 2 ? $" ……共 {errors.Count} 处" : string.Empty);
-            _lblAttention.BackColor = Color.FromArgb(253, 236, 236);
-            _lblAttention.ForeColor = RedText;
+            _lblAttention.BackColor = Color.FromArgb(253, 240, 239);
+            _lblAttention.ForeColor = Color.FromArgb(0xA1, 0x2A, 0x2A);
             _lblAttention.Visible = true;
             _tip.SetToolTip(_lblAttention, full);
         }

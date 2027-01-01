@@ -72,36 +72,46 @@ public sealed class SetBatchProgressForm : Form
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 30,
+            Height = 32,
             TextAlign = ContentAlignment.MiddleLeft,
-            Font = new Font(Font, FontStyle.Bold),
+            Font = new Font(Font.FontFamily, Font.Size + 1.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x2B, 0x36, 0x44),
             Text = $"共 {_rows.Count} 组 · 准备开始…",
             Margin = new Padding(0, 0, 0, 4),
         };
         _bar = new ProgressBar
         {
             Dock = DockStyle.Fill,
-            Height = 14,
+            Height = 12,
             Maximum = Math.Max(1, _rows.Count),
             Value = 0,
-            Margin = new Padding(0, 0, 0, 8),
+            Margin = new Padding(0, 0, 0, 10),
         };
         _lblCurrent = new Label
         {
             Dock = DockStyle.Fill,
             AutoSize = false,
-            Height = 44,
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
-            ForeColor = Color.FromArgb(40, 40, 40),
+            ForeColor = Color.FromArgb(0x2B, 0x36, 0x44),
             Text = "准备开始…",
-            Margin = new Padding(0, 0, 0, 6),
+            Margin = new Padding(0),
         };
+        var currentBox = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 56,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(12, 6, 12, 6),
+            Margin = new Padding(0, 0, 0, 10),
+        };
+        currentBox.Controls.Add(_lblCurrent);
         _list = new ListBox
         {
             Dock = DockStyle.Fill,
             DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = 48,
+            ItemHeight = 52,
             IntegralHeight = false,
             SelectionMode = SelectionMode.None,
             TabStop = false,
@@ -113,13 +123,18 @@ public sealed class SetBatchProgressForm : Form
         _list.DrawItem += DrawRow;
         foreach (var row in _rows) _list.Items.Add(row);
 
-        Button MakeButton(string text, int minWidth = 84) => new()
+        Button MakeButton(string text, int minWidth = 84)
         {
-            Text = text,
-            AutoSize = true,
-            MinimumSize = new Size(minWidth, 0),
-            Margin = new Padding(0, 0, 8, 0),
-        };
+            var width = Math.Max(minWidth, TextRenderer.MeasureText(text, Font).Width + 24);
+            return new Button
+            {
+                Text = text,
+                AutoSize = false,
+                Size = new Size(width, 32),
+                Margin = new Padding(0, 0, 8, 0),
+                TextAlign = ContentAlignment.MiddleCenter,
+            };
+        }
         _btnStop = MakeButton("停止", 96);
         _btnStop.Margin = new Padding(0);
         _btnStop.AccessibleName = "停止成套打印";
@@ -181,19 +196,26 @@ public sealed class SetBatchProgressForm : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 2,
             RowCount = 1,
-            Margin = new Padding(0, 8, 0, 0),
+            Margin = new Padding(0, 10, 0, 0),
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.Controls.Add(leftButtons, 0, 0);
         footer.Controls.Add(rightButtons, 1, 0);
+        var footerSep = new Panel
+        {
+            Dock = DockStyle.Fill,
+            Height = 1,
+            BackColor = Color.FromArgb(0xDD, 0xE2, 0xE8),
+            Margin = new Padding(0, 0, 0, 0),
+        };
 
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 5,
-            Padding = new Padding(12, 10, 12, 10),
+            RowCount = 6,
+            Padding = new Padding(16, 14, 16, 14),
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -201,11 +223,13 @@ public sealed class SetBatchProgressForm : Form
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.Controls.Add(_lblHeading, 0, 0);
         root.Controls.Add(_bar, 0, 1);
-        root.Controls.Add(_lblCurrent, 0, 2);
+        root.Controls.Add(currentBox, 0, 2);
         root.Controls.Add(_list, 0, 3);
-        root.Controls.Add(footer, 0, 4);
+        root.Controls.Add(footerSep, 0, 4);
+        root.Controls.Add(footer, 0, 5);
         Controls.Add(root);
         FormClosing += OnBoardClosing;
     }
@@ -230,7 +254,7 @@ public sealed class SetBatchProgressForm : Form
 
     private void UpdateRowHeight()
     {
-        var h = Math.Max(48, (int)Math.Ceiling(Font.GetHeight() * 2.6));
+        var h = Math.Max(52, (int)Math.Ceiling(Font.GetHeight() * 2.6));
         if (_list.ItemHeight != h) _list.ItemHeight = h;
     }
 
@@ -247,16 +271,20 @@ public sealed class SetBatchProgressForm : Form
     {
         if (e.Index < 0 || e.Index >= _list.Items.Count) return;
         if (_list.Items[e.Index] is not BoardRow row) return;
-        using (var back = new SolidBrush(Color.White)) e.Graphics.FillRectangle(back, e.Bounds);
+        var bounds = e.Bounds;
+        using (var back = new SolidBrush(Color.White)) e.Graphics.FillRectangle(back, bounds);
+        using (var sep = new Pen(Color.FromArgb(0xEE, 0xF1, 0xF4)))
+            e.Graphics.DrawLine(sep, bounds.Left + 10, bounds.Bottom - 1, bounds.Right - 10, bounds.Bottom - 1);
         using (var bar = new SolidBrush(StateColor(row.State)))
-            e.Graphics.FillRectangle(bar, e.Bounds.X, e.Bounds.Y + 5, 3, Math.Max(1, e.Bounds.Height - 10));
-        var x = e.Bounds.X + 12;
-        var w = Math.Max(10, e.Bounds.Width - 20);
+            e.Graphics.FillRectangle(bar, bounds.X + 6, bounds.Y + 9, 3, Math.Max(1, bounds.Height - 18));
+        var x = bounds.X + 18;
+        var w = Math.Max(10, bounds.Width - 28);
         var lineH = Font.Height + 4;
+        var top = bounds.Y + Math.Max(4, (bounds.Height - lineH * 2) / 2);
         var textFlags = TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
-        TextRenderer.DrawText(e.Graphics, row.Name, Font, new Rectangle(x, e.Bounds.Y + 5, w, lineH),
-            SystemColors.ControlText, textFlags);
-        TextRenderer.DrawText(e.Graphics, row.Detail, Font, new Rectangle(x, e.Bounds.Y + 5 + lineH, w, lineH),
+        TextRenderer.DrawText(e.Graphics, row.Name, Font, new Rectangle(x, top, w, lineH),
+            Color.FromArgb(0x2B, 0x36, 0x44), textFlags);
+        TextRenderer.DrawText(e.Graphics, row.Detail, Font, new Rectangle(x, top + lineH, w, lineH),
             StateColor(row.State), textFlags);
     }
 
