@@ -832,28 +832,28 @@ public sealed class MainForm : Form
 
         // ---------- 右侧操作栏：开始/停止 + 添加/清空 + 关于/设置/更多 ----------
         // 只占列表/日志右侧一列；顶部设备行和打印设置保持整宽，底部只留进度和更新状态。
-        Button RailButton(string text, bool primary = false)
+        const int RailPrimaryHeight = 42;
+        const int RailButtonHeight = 30;
+        Button RailButton(string text, int height = RailButtonHeight, bool primary = false)
         {
             var b = NewButton(text);
             b.AutoSize = false;
             b.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            // 主按钮（开始/停止）保持 48；次按钮 25 并收紧上下间距，保证 880×520 最小窗也能完整放下整列。
-            b.Height = Sc(primary ? 48 : 25);
+            // 主操作（开始/停止）42，其余按钮统一 30；间距靠 Margin 分组，保证 880×520 最小窗也能完整放下整列。
+            b.Height = Sc(height);
             b.TextAlign = ContentAlignment.MiddleCenter;
-            b.Margin = new Padding(0, 0, 0, 2);
+            b.Margin = new Padding(0);
             if (primary) b.Font = new Font(b.Font, FontStyle.Bold);
             return b;
         }
 
-        _btnStart = RailButton("开始打印", primary: true);
-        // 稍微下移 2px：按钮顶部与左侧文件列表的顶边对齐
-        _btnStart.Margin = new Padding(0, Sc(2), 0, 2);
+        _btnStart = RailButton("开始打印", RailPrimaryHeight, primary: true);
+        _btnStart.Margin = new Padding(0, 0, 0, Sc(6));
         _btnStart.Click += async (_, _) => await StartPrintingAsync(null);
 
-        _btnStop = RailButton("停止");
-        _btnStop.Height = Sc(48);   // 与「开始打印」同尺寸
+        _btnStop = RailButton("停止", RailPrimaryHeight);
         _btnStop.Enabled = false;
-        _btnStop.Margin = new Padding(0, 0, 0, 2);
+        _btnStop.Margin = new Padding(0, 0, 0, Sc(14));
         _btnStop.Click += (_, _) =>
         {
             if (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision) _setStopRequested = true;
@@ -863,17 +863,14 @@ public sealed class MainForm : Form
         };
 
         _btnAdd = RailButton("添加文件…");
-        _btnAdd.Margin = new Padding(0, 0, 0, 2);
+        _btnAdd.Margin = new Padding(0, 0, 0, Sc(6));
         _btnAdd.Click += (_, _) => AddFilesDialog();
 
         _btnClear = RailButton("清空列表");
-        _btnClear.Height = Sc(36);
-        _btnClear.Margin = new Padding(0, 0, 0, 2);
+        _btnClear.Margin = new Padding(0, 0, 0, Sc(14));
         _btnClear.Click += (_, _) => ClearList();
 
         _btnPurge = RailButton("清空打印队列");
-        _btnPurge.Height = _btnClear.Height;
-        _btnPurge.Margin = new Padding(0, 0, 0, 2);
         _btnPurge.Click += (_, _) => PurgeQueue();
 
         var rail = new TableLayoutPanel
@@ -891,21 +888,21 @@ public sealed class MainForm : Form
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 添加文件
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空列表
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
-        rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 关于
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 设置
+        rail.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 弹性空白（放在底部，按钮组不贴底）
 
         var railSep = new Panel
         {
             Height = 1,
             Dock = DockStyle.Fill,
             BackColor = Color.FromArgb(0xD0, 0xD5, 0xDB),
-            Margin = new Padding(0, 1, 0, 1),
+            Margin = new Padding(0, 0, 0, Sc(8)),
         };
 
         var btnAbout = RailButton("关于");
-        btnAbout.Margin = new Padding(0, 0, 0, 1);
+        btnAbout.Margin = new Padding(0, 0, 0, Sc(6));
         btnAbout.Click += (_, _) =>
         {
             using var dlg = new AboutForm();
@@ -914,7 +911,6 @@ public sealed class MainForm : Form
         };
 
         var btnSettings = RailButton("设置");
-        btnSettings.Margin = new Padding(0, 0, 0, 1);
         btnSettings.Click += (_, _) => OpenSettings();
 
         rail.Controls.Add(_btnStart, 0, 0);
@@ -922,9 +918,9 @@ public sealed class MainForm : Form
         rail.Controls.Add(_btnAdd, 0, 2);
         rail.Controls.Add(_btnClear, 0, 3);
         rail.Controls.Add(_btnPurge, 0, 4);
-        rail.Controls.Add(railSep, 0, 6);
-        rail.Controls.Add(btnAbout, 0, 7);
-        rail.Controls.Add(btnSettings, 0, 8);
+        rail.Controls.Add(railSep, 0, 5);
+        rail.Controls.Add(btnAbout, 0, 6);
+        rail.Controls.Add(btnSettings, 0, 7);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -1027,7 +1023,7 @@ public sealed class MainForm : Form
             Margin = new Padding(0),
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(128)));
+        body.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, Sc(140)));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         body.Controls.Add(_splitGrid, 0, 0);
         body.Controls.Add(rail, 1, 0);
