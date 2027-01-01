@@ -833,13 +833,13 @@ public sealed class MainForm : Form
         // ---------- 右侧操作栏：开始/停止 + 添加/清空 + 关于/设置/更多 ----------
         // 只占列表/日志右侧一列；顶部设备行和打印设置保持整宽，底部只留进度和更新状态。
         const int RailPrimaryHeight = 42;
-        const int RailButtonHeight = 30;
+        const int RailButtonHeight = 32;
         Button RailButton(string text, int height = RailButtonHeight, bool primary = false)
         {
             var b = NewButton(text);
             b.AutoSize = false;
             b.Anchor = AnchorStyles.Left | AnchorStyles.Right;
-            // 主操作（开始/停止）42，其余按钮统一 30；间距靠 Margin 分组，保证 880×520 最小窗也能完整放下整列。
+            // 主操作（开始/停止）42，其余按钮统一 32；组间留白 + 分隔线分层，保证 880×520 最小窗也能完整放下整列。
             b.Height = Sc(height);
             b.TextAlign = ContentAlignment.MiddleCenter;
             b.Margin = new Padding(0);
@@ -853,7 +853,7 @@ public sealed class MainForm : Form
 
         _btnStop = RailButton("停止", RailPrimaryHeight);
         _btnStop.Enabled = false;
-        _btnStop.Margin = new Padding(0, 0, 0, Sc(14));
+        _btnStop.Margin = new Padding(0, 0, 0, Sc(16));
         _btnStop.Click += (_, _) =>
         {
             if (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision) _setStopRequested = true;
@@ -867,7 +867,7 @@ public sealed class MainForm : Form
         _btnAdd.Click += (_, _) => AddFilesDialog();
 
         _btnClear = RailButton("清空列表");
-        _btnClear.Margin = new Padding(0, 0, 0, Sc(14));
+        _btnClear.Margin = new Padding(0, 0, 0, Sc(6));
         _btnClear.Click += (_, _) => ClearList();
 
         _btnPurge = RailButton("清空打印队列");
@@ -878,7 +878,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 9,
-            Margin = new Padding(8, 0, 0, 0),
+            Margin = new Padding(10, 0, 4, 0),
             Padding = new Padding(0, 0, 0, 6),
             BackColor = SystemColors.Control,
         };
@@ -897,8 +897,8 @@ public sealed class MainForm : Form
         {
             Height = 1,
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(0xD0, 0xD5, 0xDB),
-            Margin = new Padding(0, 0, 0, Sc(8)),
+            BackColor = Color.FromArgb(0xC2, 0xC9, 0xD2),
+            Margin = new Padding(2, Sc(16), 2, Sc(12)),
         };
 
         var btnAbout = RailButton("关于");
