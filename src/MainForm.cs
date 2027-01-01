@@ -77,7 +77,6 @@ public sealed class MainForm : Form
     private int _dragStartLogHeight;
     private Button _btnStart = null!;
     private Button _btnStop = null!;
-    private Button _btnAdd = null!;
     private Button _btnClear = null!;
     private LinkLabel _lnkPreview = null!;
     private Button _btnPurge = null!;
@@ -862,10 +861,6 @@ public sealed class MainForm : Form
             Log("已请求停止：当前这份送完后不再送新的。");
         };
 
-        _btnAdd = RailButton("添加文件…");
-        _btnAdd.Margin = new Padding(0, 0, 0, Sc(6));
-        _btnAdd.Click += (_, _) => AddFilesDialog();
-
         _btnClear = RailButton("清空列表");
         _btnClear.Margin = new Padding(0, 0, 0, Sc(6));
         _btnClear.Click += (_, _) => ClearList();
@@ -877,7 +872,7 @@ public sealed class MainForm : Form
         {
             Dock = DockStyle.Fill,
             ColumnCount = 1,
-            RowCount = 9,
+            RowCount = 8,
             Margin = new Padding(10, 0, 4, 0),
             Padding = new Padding(0, 0, 0, 6),
             BackColor = SystemColors.Control,
@@ -885,7 +880,6 @@ public sealed class MainForm : Form
         rail.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 开始打印
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 停止
-        rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 添加文件
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空列表
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 清空打印队列
         rail.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 分隔线
@@ -915,12 +909,11 @@ public sealed class MainForm : Form
 
         rail.Controls.Add(_btnStart, 0, 0);
         rail.Controls.Add(_btnStop, 0, 1);
-        rail.Controls.Add(_btnAdd, 0, 2);
-        rail.Controls.Add(_btnClear, 0, 3);
-        rail.Controls.Add(_btnPurge, 0, 4);
-        rail.Controls.Add(railSep, 0, 5);
-        rail.Controls.Add(btnAbout, 0, 6);
-        rail.Controls.Add(btnSettings, 0, 7);
+        rail.Controls.Add(_btnClear, 0, 2);
+        rail.Controls.Add(_btnPurge, 0, 3);
+        rail.Controls.Add(railSep, 0, 4);
+        rail.Controls.Add(btnAbout, 0, 5);
+        rail.Controls.Add(btnSettings, 0, 6);
 
         // ---------- 底部：左边进度/当前文件，右边更新状态（按钮都在右栏） ----------
         var bottom = new TableLayoutPanel
@@ -2837,13 +2830,12 @@ public sealed class MainForm : Form
         SetProgressText($"{_list.Items.Count} 个文件");
         _lblEmpty.Visible = !hasItems;
 
-        // 空列表时开始/清空点不动；添加始终可用（打印中由 SetRunningUi 禁用）
+        // 空列表时开始/清空点不动
         if (!_running)
         {
             _btnStart.Enabled = SelectedModeIndex == 3 || hasItems;
             _btnClear.Enabled = hasItems;
             _lnkPreview.Enabled = SelectedModeIndex != 3 && hasItems;
-            _btnAdd.Enabled = true;
         }
         RefreshCoverFileUi();
     }
@@ -2854,7 +2846,6 @@ public sealed class MainForm : Form
         var locked = running || _batchRunning;
         _btnStart.Enabled = !locked && (SelectedModeIndex == 3 || _list.Items.Count > 0);
         _btnStop.Enabled = running || (_batchRunning && SelectedModeIndex == 3 && !_batchAwaitingDecision);
-        _btnAdd.Enabled = !locked;
         _btnClear.Enabled = !locked;
         _lnkPreview.Enabled = !locked && SelectedModeIndex != 3 && _list.Items.Count > 0;
         _btnPurge.Enabled = !locked;
