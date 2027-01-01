@@ -794,6 +794,7 @@ public sealed class MainForm : Form
             Dock = DockStyle.Fill,
             ColumnCount = 1,
             RowCount = 3,
+            Margin = new Padding(0),
             Padding = new Padding(0),
             BackColor = Color.FromArgb(0xE1, 0xE5, 0xEA),   // 分隔条看得见，才知道能拖
         };
