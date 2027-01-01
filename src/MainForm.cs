@@ -354,42 +354,34 @@ public sealed class MainForm : Form
         lblMode.Margin = new Padding(0, 4, 8, 3);
 
         var initialMode = Math.Clamp(_cfg.PrintMode, 0, 3);
-        _rbModeDaily = new RadioButton
+        RadioButton ModeButton(string text, bool isChecked, string accessibleName) => new()
         {
-            Text = "日常打印",
-            AutoSize = true,
-            Checked = initialMode == 0,
-            Margin = new Padding(0, 2, 10, 0),
-            AccessibleName = "打印模式：日常打印",
+            Text = text,
+            Appearance = Appearance.Button,
+            FlatStyle = FlatStyle.Flat,
+            AutoSize = false,
+            Height = Sc(28),
+            Width = TextRenderer.MeasureText(text, Font).Width + Sc(22),
+            Checked = isChecked,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Margin = new Padding(0, Sc(2), Sc(4), 0),
+            FlatAppearance = { BorderSize = 1 },
+            AccessibleName = accessibleName,
+            Cursor = Cursors.Hand,
         };
-        _rbModeCover = new RadioButton
-        {
-            Text = "封面/内容分打",
-            AutoSize = true,
-            Checked = initialMode == 1,
-            Margin = new Padding(0, 2, 10, 0),
-            AccessibleName = "打印模式：封面/内容分打",
-        };
-        _rbModePage = new RadioButton
-        {
-            Text = "封皮按页分打",
-            AutoSize = true,
-            Checked = initialMode == 2,
-            Margin = new Padding(0, 2, 0, 0),
-            AccessibleName = "打印模式：封皮按页分打",
-        };
-        _rbModeSet = new RadioButton
-        {
-            Text = "成套打印",
-            AutoSize = true,
-            Checked = initialMode == 3,
-            Margin = new Padding(0, 2, 0, 0),
-            AccessibleName = "打印模式：成套打印",
-        };
+        _rbModeDaily = ModeButton("日常打印", initialMode == 0, "打印模式：日常打印");
+        _rbModeCover = ModeButton("封面/内容分打", initialMode == 1, "打印模式：封面/内容分打");
+        _rbModePage = ModeButton("封皮按页分打", initialMode == 2, "打印模式：封皮按页分打");
+        _rbModeSet = ModeButton("成套打印", initialMode == 3, "打印模式：成套打印");
         _rbModeDaily.CheckedChanged += OnModeRadioChanged;
         _rbModeCover.CheckedChanged += OnModeRadioChanged;
         _rbModePage.CheckedChanged += OnModeRadioChanged;
         _rbModeSet.CheckedChanged += OnModeRadioChanged;
+        foreach (var rb in new[] { _rbModeDaily, _rbModeCover, _rbModePage, _rbModeSet })
+        {
+            rb.EnabledChanged += (_, _) => ApplyModeButtonLook(rb);
+            ApplyModeButtonLook(rb);
+        }
 
         var modeFlow = new FlowLayoutPanel
         {
@@ -1103,10 +1095,34 @@ public sealed class MainForm : Form
         if (sender is RadioButton { Checked: false }) return;
         if (_batchRunning) return;
 
+        foreach (var rb in new[] { _rbModeDaily, _rbModeCover, _rbModePage, _rbModeSet })
+            ApplyModeButtonLook(rb);
         ApplyModeUi(log: true);
         // 切换即保存：即使随后异常退出/被杀，下次启动仍能沿用该模式；模式参数在关闭时统一保存
         _cfg.PrintMode = SelectedModeIndex;
         PersistConfig();
+    }
+
+    /// <summary>模式按钮用 Flat 按钮模拟分段单选：选中态蓝边浅蓝底，未选中灰边；禁用时统一灰字。</summary>
+    private static void ApplyModeButtonLook(RadioButton rb)
+    {
+        var checkedOn = rb.Checked && rb.Enabled;
+        rb.BackColor = rb.Enabled
+            ? (rb.Checked ? Color.FromArgb(226, 240, 255) : SystemColors.Control)
+            : (rb.Checked ? Color.FromArgb(233, 237, 242) : SystemColors.Control);
+        rb.ForeColor = !rb.Enabled
+            ? SystemColors.GrayText
+            : (rb.Checked ? Color.FromArgb(0, 60, 120) : SystemColors.ControlText);
+        rb.FlatAppearance.BorderColor = checkedOn
+            ? Color.FromArgb(0, 84, 166)
+            : (rb.Enabled ? Color.FromArgb(0xC2, 0xC9, 0xD2) : Color.FromArgb(0xD5, 0xDA, 0xE0));
+        rb.FlatAppearance.CheckedBackColor = rb.BackColor;
+        rb.FlatAppearance.MouseOverBackColor = rb.Enabled
+            ? (rb.Checked ? Color.FromArgb(214, 232, 251) : Color.FromArgb(240, 243, 247))
+            : rb.BackColor;
+        rb.FlatAppearance.MouseDownBackColor = rb.Enabled
+            ? Color.FromArgb(203, 223, 247)
+            : rb.BackColor;
     }
 
     /// <summary>切换模式时只切换参数面板和提示；三段始终占位，顶部高度不变，列表不跳动。</summary>
